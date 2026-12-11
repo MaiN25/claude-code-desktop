@@ -14,6 +14,7 @@ const { randomUUID } = require('node:crypto');
 const { resolveProfile } = require('./profiles');
 const { claudeBinary } = require('./cli-binary');
 const { replyBudget, capReply, DEFAULT_WINDOW } = require('./reply-cap');
+const procs = require('./procs');
 
 let sdkPromise = null;
 /** Load (once) the ESM Agent SDK from CommonJS. */
@@ -173,6 +174,16 @@ class Conversation {
           const text = String(chunk).trim();
           if (text) this.#emit({ kind: 'stderr', text });
         },
+        // Started in its own process group, so stopping the chat also stops
+        // the MCP servers and commands it started.
+        spawnClaudeCodeProcess: (opts) =>
+          procs.spawnTracked(opts, {
+            onSpawn: (pid) => (this.pid = pid),
+            onStderr: (chunk) => {
+              const text = chunk.trim();
+              if (text) this.#emit({ kind: 'stderr', text });
+            },
+          }),
       },
     });
 
@@ -504,6 +515,8 @@ class Conversation {
     } catch {
       /* already closed */
     }
+    // close() ends stdin and lets the CLI exit; make sure its whole tree goes.
+    if (this.pid) procs.killTree(this.pid, 3000);
   }
 }
 

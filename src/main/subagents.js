@@ -16,6 +16,7 @@
 
 const { resolveProfile, modelFor } = require('./profiles');
 const { claudeBinary } = require('./cli-binary');
+const procs = require('./procs');
 
 let sdkPromise = null;
 const sdk = () => (sdkPromise ||= import('@anthropic-ai/claude-agent-sdk'));
@@ -50,6 +51,7 @@ async function runNow({ prompt, system, model = 'haiku', tools = [], cwd, profil
   const executable = claudeBinary();
   const abortController = new AbortController();
   const timer = setTimeout(() => abortController.abort(), timeoutMs);
+  let pid = null;
 
   try {
     const q = query({
@@ -70,6 +72,7 @@ async function runNow({ prompt, system, model = 'haiku', tools = [], cwd, profil
         persistSession: false,
         maxTurns,
         abortController,
+        spawnClaudeCodeProcess: (opts) => procs.spawnTracked(opts, { onSpawn: (p) => (pid = p) }),
         // `tools` is the whole tool set and `allowedTools` approves exactly
         // those, so no permission callback is needed (the SDK warns if one
         // is set alongside: it would never be asked).
@@ -86,6 +89,7 @@ async function runNow({ prompt, system, model = 'haiku', tools = [], cwd, profil
     return { text: text.trim(), costUsd };
   } finally {
     clearTimeout(timer);
+    if (pid) procs.killTree(pid, 1500);
   }
 }
 

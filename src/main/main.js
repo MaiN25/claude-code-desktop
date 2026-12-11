@@ -48,6 +48,12 @@ const watch = require('./watch');
 const desktopGroups = require('./desktop-groups');
 const { Conversation } = require('./runner');
 const subagents = require('./subagents');
+const procs = require('./procs');
+const archive = require('./archive');
+const worktrees = require('./worktrees');
+
+/** True when a chat with this session id is running in this window. */
+const sessionRunning = (sessionId) => [...conversations.values()].some((c) => c.sessionId === sessionId && !c.disposed);
 
 /* ---------------------- sub-agent results cache ---------------------- */
 
@@ -165,7 +171,12 @@ function createWindow() {
     }, 400);
   });
 
+  mainWindow.on('close', (event) => {
+    if (!okToStopChats('Close')) event.preventDefault();
+  });
+
   mainWindow.on('closed', () => {
+    stopConfirmed = false;
     mainWindow = null;
   });
 
@@ -285,6 +296,8 @@ function buildMenu() {
         { label: 'Expand All Steps', accelerator: 'Alt+CmdOrCtrl+]', click: () => send('menu:expand-steps') },
         { type: 'separator' },
         { label: 'Review Inactive Chats…', click: () => send('menu:review-stale') },
+        { label: 'Compress Archived Chats…', click: () => send('menu:compress-archived') },
+        { label: 'Clean Up Worktrees…', click: () => send('menu:worktrees') },
         {
           label: 'Show Archived Chats',
           type: 'checkbox',
@@ -408,6 +421,71 @@ ipcMain.handle('providers:sign-in', (_e, { id }) => {
   const script = `tell application "Terminal" to do script ${JSON.stringify(cmd)}`;
   execFile('osascript', ['-e', script, '-e', 'tell application "Terminal" to activate'], () => {});
   return { ok: true, command: cmd };
+});
+
+/* ---------------------------- compressed archive ---------------------------- */
+
+ipcMain.handle('archive:list', () => ({ ok: true, items: archive.listCompressed() }));
+
+ipcMain.handle('archive:compress', async (_e, { items } = {}) => {
+  const results = [];
+  for (const item of Array.isArray(items) ? items : []) {
+    if (sessionRunning(item.sessionId)) {
+      results.push({ key: `${item.profileId}:${item.sessionId}`, ok: false, error: 'It is open; close it first.' });
+      continue;
+    }
+    try {
+      results.push({ key: `${item.profileId}:${item.sessionId}`, ok: true, ...(await archive.compressChat(item)) });
+    } catch (err) {
+      results.push({ key: `${item.profileId}:${item.sessionId}`, ok: false, error: err.message });
+    }
+  }
+  send('sessions:changed');
+  return { ok: true, results, items: archive.listCompressed() };
+});
+
+ipcMain.handle('archive:restore', async (_e, { key }) => {
+  try {
+    const entry = await archive.restoreChat(key);
+    send('sessions:changed');
+    return { ok: true, entry, items: archive.listCompressed() };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+/* --------------------------------- worktrees --------------------------------- */
+
+ipcMain.handle('worktrees:scan', async () => {
+  try {
+    const list = await sessions.listAll({ limit: 300 });
+    const running = new Set([...conversations.values()].filter((c) => !c.disposed).map((c) => c.cwd));
+    return { ok: true, ...(await worktrees.scan(list, { running })) };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+ipcMain.handle('worktrees:remove', async (_e, { items, deleteBranches } = {}) => {
+  try {
+    return { ok: true, results: await worktrees.remove(items || [], { deleteBranches: Boolean(deleteBranches) }) };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+ipcMain.handle('app:badge', (_e, { text } = {}) => {
+  if (process.platform === 'darwin' && app.dock) app.dock.setBadge(String(text || ''));
+  return { ok: true };
+});
+
+ipcMain.handle('app:focus', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+  return { ok: true };
 });
 
 ipcMain.handle('prefs:set', (_e, patch) => {
@@ -753,6 +831,10 @@ app.whenReady().then(() => {
       console.error('[icon] dock icon failed:', err.message);
     }
   }
+  // A crash or force-quit last time can leave CLI processes and their MCP
+  // servers running with no window to stop them.
+  const swept = procs.sweepOrphans();
+  if (swept) console.log(`[procs] stopped ${swept} process group(s) left by a previous run`);
   const booted = loadPrefs();
   sidebarMode = booted.sidebarMode || 'recent';
   archivedShown = Boolean(booted.showArchived);
@@ -783,11 +865,48 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('before-quit', () => {
+/**
+ * Quitting or closing the window stops every chat; ask first when some are
+ * still working. Returns true when it is fine to go ahead.
+ */
+let stopConfirmed = false;
+function okToStopChats(verb) {
+  const running = [...conversations.values()].filter((c) => c.busy).length;
+  if (!running || stopConfirmed) return true;
+  const choice = dialog.showMessageBoxSync(mainWindow || undefined, {
+    type: 'warning',
+    buttons: [`${verb} anyway`, 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    message: `${running} chat${running === 1 ? ' is' : 's are'} still working.`,
+    detail: `${verb === 'Quit' ? 'Quitting' : 'Closing the window'} stops them. Their history so far is saved and can be resumed.`,
+  });
+  if (choice !== 0) return false;
+  stopConfirmed = true;
+  return true;
+}
+
+app.on('before-quit', (event) => {
+  if (!okToStopChats('Quit')) {
+    event.preventDefault();
+    return;
+  }
   if (stopWatching) {
     stopWatching();
     stopWatching = null;
   }
   for (const conversation of conversations.values()) conversation.dispose();
   conversations.clear();
+});
+
+// Give every process group a moment to exit on its own, then kill what is left.
+let reaped = false;
+app.on('will-quit', (event) => {
+  if (reaped || !procs.trackedCount()) return;
+  event.preventDefault();
+  procs.killAll(1500).finally(() => {
+    reaped = true;
+    procs.killAllNow();
+    app.quit();
+  });
 });

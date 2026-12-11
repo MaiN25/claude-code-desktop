@@ -2404,3 +2404,74 @@ pre.quoted {
 .pf-pattern { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
 .pf-row { display: flex; gap: 6px; }
 .pf-row .input { flex: 1; }
+
+/* --------------------------- background chats --------------------------- */
+
+.bg-chat {
+  display: grid;
+  grid-template-columns: 10px 1fr;
+  column-gap: 8px;
+  align-items: center;
+  width: calc(100% - 12px);
+  margin: 0 6px 2px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bg-chat:hover { background: var(--panel-2); }
+.bg-dot { grid-row: 1 / 3; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.bg-chat.working .bg-dot { animation: bg-pulse 1.4s ease-in-out infinite; }
+.bg-chat.needs-you .bg-dot { background: var(--warn); }
+.bg-chat.done .bg-dot { background: var(--ok); }
+.bg-chat.error .bg-dot { background: var(--danger); }
+.bg-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bg-status { grid-column: 2; font-size: 11.5px; color: var(--muted); }
+.bg-chat.needs-you .bg-status { color: var(--warn); }
+@keyframes bg-pulse { 50% { opacity: 0.35; } }
+.bg-chat { grid-template-columns: 10px 1fr auto; }
+.bg-status { grid-column: 2 / 4; }
+.bg-close { color: var(--faint); font-size: 11px; padding: 0 2px; visibility: hidden; }
+.bg-chat:hover .bg-close { visibility: visible; }
+.bg-close:hover { color: var(--danger); }
+
+/* ------------------------- compressed and worktrees ------------------------- */
+
+.compressed-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: calc(100% - 12px);
+  margin: 0 6px 2px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.compressed-row:hover { background: var(--panel-2); color: var(--text); }
+.worktrees-sheet { width: min(760px, calc(100vw - 48px)); }
+.wt-list { max-height: 60vh; overflow: auto; margin: 10px 0 14px; }
+.wt-row {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  column-gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+.wt-row:hover { background: var(--panel-2); }
+.wt-row input { grid-row: 1 / 4; margin-top: 3px; }
+.wt-name { font-family: var(--mono); font-size: 12.5px; }
+.wt-meta { grid-column: 2; font-size: 11.5px; color: var(--muted); }
+.wt-why { grid-column: 2; font-size: 11.5px; color: var(--warn); }
+.wt-why:empty { display: none; }
+.wt-row.keep { opacity: 0.7; cursor: default; }
+.wt-branches { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; }

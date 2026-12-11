@@ -63,6 +63,12 @@ const state = {
   effort: null,
   /** Models the backend offers, filled once a chat is attached. */
   models: [],
+  /** Chats in the compressed archive: [{ key, title, cwd, before, after, ... }]. */
+  compressed: [],
+  /** Chats still running in the background: conversationId -> parked view. */
+  views: new Map(),
+  /** True while a parked chat's buffered events are replayed on return. */
+  replayingBuffer: false,
   /** Search inside chats: { term, loading, hits, picks } or null. */
   textSearch: null,
   /** Connectors switched off: chat key (or `new`) -> server names. */
@@ -1864,6 +1870,10 @@ function sessionMenuItems(session) {
     action: () => setArchived([key], !archived),
   });
   items.push({
+    label: 'Compress and archive…',
+    action: () => compressSessions([session]),
+  });
+  items.push({
     label: session.aiSummary ? 'Refresh summary' : 'Summarize chat',
     action: async () => {
       const result = await bridge.summarizeChat({ profileId: session.profileId, sessionId: session.sessionId });
@@ -2884,6 +2894,8 @@ function renderSessions() {
   const scrollWas = dom.sessionList.scrollTop;
   state.shownThisPass = new Set();
   dom.sessionList.innerHTML = '';
+  if (!flat) renderBackgroundChats();
+  if (!flat && state.showArchived) renderCompressed();
   dom.sessionList.classList.toggle('browsing', state.sidebarMode === 'group');
   // Searching inside a drilled-in level would hide matches elsewhere, so a
   // search always lands back on a flat result list.
@@ -3915,8 +3927,7 @@ function setBusy(busy) {
 }
 
 async function newChat({ keepFolder = true, notice } = {}) {
-  if (!(await okToLeave())) return;
-  if (state.conversationId) await bridge.disposeConversation({ conversationId: state.conversationId });
+  await leaveCurrent();
   state.conversationId = null;
   state.pendingResume = null;
   state.activeSessionId = null;
@@ -3948,21 +3959,24 @@ async function newChat({ keepFolder = true, notice } = {}) {
 
 /** Open a stored chat: show its history and subsessions, resume on next send. */
 /** Leaving a chat mid-reply stops that reply, so ask first. */
-async function okToLeave() {
-  if (!state.busy) return true;
-  return askConfirm('Stop the running reply?', 'Claude is still working in this chat. Leaving stops it.', 'Stop and leave');
-}
-
-async function openSession(session) {
-  if (!(await okToLeave())) return;
-  state.lastCost = 0;
-  state.totalCost = 0;
-  state.nudged = false;
-  renderSpend();
+/** Leave the open chat: a running one keeps going in the background, an idle one is closed. */
+async function leaveCurrent() {
+  if (parkCurrentChat()) return;
   if (state.conversationId) {
     await bridge.disposeConversation({ conversationId: state.conversationId });
     state.conversationId = null;
   }
+}
+
+async function openSession(session) {
+  if (state.conversationId && state.activeSessionId === session.sessionId && state.activeProfileId === session.profileId) return;
+  const parked = findView((v) => v.saved.activeSessionId === session.sessionId && (v.saved.activeProfileId || v.saved.profileId) === session.profileId);
+  if (parked) return resumeParked(parked);
+  await leaveCurrent();
+  state.lastCost = 0;
+  state.totalCost = 0;
+  state.nudged = false;
+  renderSpend();
   clearMessages();
   clearBanner();
   setBusy(false);
@@ -4077,6 +4091,358 @@ async function send() {
   autoScroll(true);
 }
 
+/* --------------------------- background chats --------------------------- */
+
+// Everything that belongs to one open chat. Parking a chat moves these, and
+// its transcript nodes, aside; returning to it puts them back and replays
+// whatever arrived meanwhile through the normal event handler.
+const VIEW_FIELDS = [
+  'conversationId', 'activeSessionId', 'activeProfileId', 'profileId', 'cwd', 'pendingResume',
+  'lanes', 'toolIndex', 'subsessions', 'pendingTasks', 'orphanCards', 'agentIndex',
+  'busy', 'queuedCount', 'totalCost', 'lastCost', 'model', 'toolCount', 'contextUsage',
+  'connectors', 'outputs', 'bgTasks', 'nudged', 'stopping', 'permissionMode', 'models', 'modelsFor',
+];
+
+const findView = (test) => [...state.views.values()].find(test) || null;
+
+function currentTitle() {
+  const s = state.sessionsByKey.get(`${state.activeProfileId || state.profileId}:${state.activeSessionId}`);
+  return s?.title || dom.messages.querySelector('.bubble-user')?.textContent?.slice(0, 60) || 'New chat';
+}
+
+/** Move a running chat aside so the window can show another. Returns false when idle. */
+function parkCurrentChat() {
+  if (!state.conversationId || !state.busy) return false;
+  const view = { saved: {}, buffered: [], status: 'working', title: currentTitle(), since: Date.now() };
+  for (const field of VIEW_FIELDS) view.saved[field] = state[field];
+  view.nodes = [...dom.messages.childNodes].filter((n) => n !== dom.emptyState);
+  for (const n of view.nodes) n.remove();
+  state.views.set(state.conversationId, view);
+  // Fresh containers for whatever opens next; the parked chat keeps its own.
+  state.conversationId = null;
+  state.lanes = new Map();
+  state.toolIndex = new Map();
+  state.subsessions = new Map();
+  state.pendingTasks = new Map();
+  state.orphanCards = new Map();
+  state.agentIndex = [];
+  state.queuedCount = 0;
+  state.busy = false;
+  updateBadge();
+  return true;
+}
+
+/** Return to a parked chat: its transcript, its panels, then what it did meanwhile. */
+async function resumeParked(view) {
+  await leaveCurrent();
+  clearMessages();
+  dom.emptyState.hidden = true;
+  for (const n of view.nodes) dom.messages.appendChild(n);
+  for (const field of VIEW_FIELDS) state[field] = view.saved[field];
+  state.views.delete(view.saved.conversationId);
+  dom.permissionMode.value = state.permissionMode;
+  if (state.cwd) await setCwd(state.cwd);
+  setBusy(state.busy);
+  state.replayingBuffer = true;
+  try {
+    for (const event of view.buffered) handleConversationEvent(event);
+  } finally {
+    state.replayingBuffer = false;
+  }
+  renderOutputs();
+  renderBackgroundTasks();
+  renderConnectors();
+  renderContextUsage();
+  renderStatusLine();
+  renderSpend();
+  renderModelPicker();
+  renderProfileSwitch();
+  restoreDraft();
+  updateBadge();
+  renderSessions();
+  autoScroll(true);
+  pinToBottom(600);
+}
+
+/** An event for a chat that is not on screen: keep it, and say if it needs you. */
+function bufferEvent(view, event) {
+  view.buffered.push(event);
+  const s = view.saved;
+  if (event.kind === 'init') s.activeSessionId = event.sessionId;
+  if (event.kind === 'permission-request') {
+    view.status = 'needs-you';
+    notify('Claude needs your OK', `${view.title}: ${event.toolName}`, view);
+  } else if (event.kind === 'turn-end') {
+    if (typeof event.costUsd === 'number') {
+      recordSpend(Math.max(0, event.costUsd - (s.lastCost || 0)), event.usage);
+      renderSpend();
+      event.spent = true;
+    }
+    if (s.queuedCount > 0) {
+      s.queuedCount -= 1;
+    } else {
+      view.status = event.isError ? 'error' : 'done';
+      s.busy = false;
+      notify(event.isError ? 'Reply stopped with an error' : 'Reply finished', view.title, view);
+    }
+  } else if (event.kind === 'error' || event.kind === 'closed') {
+    view.status = event.kind === 'error' ? 'error' : view.status === 'working' ? 'done' : view.status;
+    s.busy = false;
+  }
+  updateBadge();
+  renderSessions();
+}
+
+function routeConversationEvent(event) {
+  if (state.conversationId && event.conversationId === state.conversationId) return handleConversationEvent(event);
+  const view = state.views.get(event.conversationId);
+  if (view) return bufferEvent(view, event);
+  // Nothing on screen yet: notices sent while a chat is starting.
+  if (!state.conversationId) handleConversationEvent(event);
+}
+
+const VIEW_STATUS = {
+  working: 'Working…',
+  'needs-you': 'Needs your OK',
+  done: 'Finished',
+  error: 'Stopped with an error',
+};
+
+/** The sidebar's "In the background" rows, above everything else. */
+function renderBackgroundChats() {
+  if (!state.views.size) return;
+  sectionHeader('In the background');
+  for (const view of state.views.values()) {
+    const row = node('button', `bg-chat ${view.status}`);
+    const dot = node('span', 'bg-dot');
+    const title = node('span', 'bg-title');
+    title.textContent = view.title;
+    const status = node('span', 'bg-status');
+    status.textContent = VIEW_STATUS[view.status] || view.status;
+    const close = node('span', 'bg-close');
+    close.textContent = '✕';
+    close.title = view.status === 'working' ? 'Stop and close this chat' : 'Close this chat';
+    close.setAttribute('role', 'button');
+    close.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeParked(view);
+    });
+    row.append(dot, title, close, status);
+    row.title = `${view.title}\n${status.textContent} · started ${relativeTime(view.since)}`;
+    row.addEventListener('click', () => resumeParked(view));
+    dom.sessionList.appendChild(row);
+  }
+}
+
+/**
+ * Close a background chat: its CLI and everything that CLI started are
+ * stopped, and its transcript nodes are let go. Its history stays on disk.
+ */
+async function closeParked(view) {
+  if (view.status === 'working') {
+    const ok = await askConfirm('Stop this chat?', `"${view.title}" is still working. Closing stops it; its history so far is saved.`, 'Stop and close');
+    if (!ok) return;
+  }
+  state.views.delete(view.saved.conversationId);
+  view.nodes = [];
+  view.buffered = [];
+  await bridge.disposeConversation({ conversationId: view.saved.conversationId });
+  updateBadge();
+  renderSessions();
+}
+
+/** Dock badge: background chats that finished or need you. */
+function updateBadge() {
+  const waiting = [...state.views.values()].filter((v) => v.status !== 'working').length;
+  bridge.setBadge({ text: waiting ? String(waiting) : '' });
+}
+
+function notify(title, body, view = null) {
+  try {
+    const n = new Notification(title, { body, silent: false });
+    n.onclick = () => {
+      bridge.focusWindow();
+      if (view && state.views.has(view.saved.conversationId)) resumeParked(view);
+    };
+  } catch {
+    /* notifications unavailable: the sidebar and badge still say it */
+  }
+}
+
+/* ---------------------------- compressed archive ---------------------------- */
+
+const bytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
+
+async function refreshCompressed() {
+  const r = await bridge.listCompressed();
+  state.compressed = r.ok ? r.items : [];
+}
+
+/**
+ * Compress chats you are done with: their transcripts shrink to about a third
+ * and they leave Claude Code's and Claude Desktop's lists until restored.
+ */
+async function compressSessions(list) {
+  const items = list.filter((s) => !(state.activeSessionId === s.sessionId && state.conversationId));
+  if (!items.length) return showBanner('Nothing to compress.', list.length ? 'Close the open chat first.' : 'Archive some chats first.');
+  const size = items.reduce((n, s) => n + (s.fileSize || 0), 0);
+  const ok = await askConfirm(
+    `Compress ${items.length} chat${items.length === 1 ? '' : 's'}?`,
+    `Their transcripts${size ? ` (about ${bytes(size)})` : ''} are gzipped in place to roughly a third. They disappear from Claude Code and Claude Desktop until you restore them from Archived → Compressed. Each file is checked before its original is removed.`,
+    'Compress',
+  );
+  if (!ok) return;
+  showBanner(`Compressing ${items.length} chat${items.length === 1 ? '' : 's'}…`);
+  const r = await bridge.compressChats({
+    items: items.map((s) => ({ profileId: s.profileId, sessionId: s.sessionId, title: s.title, cwd: s.cwd, lastModified: s.lastModified })),
+  });
+  state.compressed = r.items || [];
+  const done = r.results.filter((x) => x.ok);
+  const failed = r.results.filter((x) => !x.ok);
+  const saved = done.reduce((n, x) => n + (x.before - x.after), 0);
+  showBanner(
+    `Compressed ${done.length} chat${done.length === 1 ? '' : 's'}, freeing ${bytes(saved)}.`,
+    failed.length ? `${failed.length} not compressed: ${failed[0].error}` : 'Find them under Archived → Compressed.',
+  );
+  state.sidebarSig = '';
+  refreshSessions();
+}
+
+async function restoreCompressed(item) {
+  showBanner(`Restoring "${item.title}"…`);
+  const r = await bridge.restoreChat({ key: item.key });
+  if (!r.ok) return showBanner(r.error, r.remedy);
+  clearBanner();
+  state.compressed = r.items || [];
+  state.sidebarSig = '';
+  await refreshSessions();
+  const session = state.sessionsByKey.get(item.key);
+  if (session) openSession(session);
+}
+
+function renderCompressed() {
+  if (!state.compressed.length) return;
+  const saved = state.compressed.reduce((n, c) => n + (c.before - c.after), 0);
+  sectionHeader(`Compressed · ${bytes(saved)} saved`);
+  for (const item of [...state.compressed].sort((a, b) => b.lastModified - a.lastModified)) {
+    const row = node('button', 'compressed-row');
+    const title = node('span', 'bg-title');
+    title.textContent = item.title;
+    const meta = node('span', 'bg-status');
+    meta.textContent = `${bytes(item.after)} · was ${bytes(item.before)} · click to restore`;
+    row.append(title, meta);
+    row.title = `${item.title}\n${tilde(item.cwd || '')}`;
+    row.addEventListener('click', () => restoreCompressed(item));
+    dom.sessionList.appendChild(row);
+  }
+}
+
+/* --------------------------------- worktrees --------------------------------- */
+
+/**
+ * Worktrees chats left behind, grouped by repo. Safe ones (nothing uncommitted,
+ * nothing unpushed, no chat running in them) are ticked; the rest say why not.
+ */
+async function openWorktrees() {
+  const backdrop = node('div', 'providers-backdrop');
+  const sheet = node('div', 'providers-sheet worktrees-sheet');
+  backdrop.appendChild(sheet);
+  document.body.appendChild(backdrop);
+  const close = () => backdrop.remove();
+  backdrop.addEventListener('mousedown', (e) => e.target === backdrop && close());
+  backdrop.addEventListener('keydown', (e) => e.key === 'Escape' && close());
+  const head = node('div', 'providers-head');
+  const h = node('h2');
+  h.textContent = 'Clean up worktrees';
+  const x = node('button', 'icon-btn');
+  x.textContent = '✕';
+  x.addEventListener('click', close);
+  head.append(h, x);
+  const sub = node('p', 'muted small');
+  sub.textContent = 'Scanning the repos your chats used…';
+  sheet.append(head, sub);
+
+  const data = await bridge.scanWorktrees();
+  if (!data.ok) return (sub.textContent = data.error);
+  const removable = data.items.filter((i) => i.action !== 'keep');
+  sub.textContent = data.items.length
+    ? `${data.items.length} worktree${data.items.length === 1 ? '' : 's'} in ${data.repos} repo${data.repos === 1 ? '' : 's'}. ${removable.length} can go safely, freeing about ${bytes(data.removableBytes)}. Only clean worktrees whose commits are all on a remote are offered.`
+    : 'No worktrees besides your main checkouts. Nothing to clean.';
+
+  const picked = new Set(removable);
+  const list = node('div', 'wt-list');
+  const byRepo = new Map();
+  for (const item of data.items) {
+    if (!byRepo.has(item.repo)) byRepo.set(item.repo, []);
+    byRepo.get(item.repo).push(item);
+  }
+  for (const [repo, items] of byRepo) {
+    const label = node('div', 'session-group');
+    label.textContent = tilde(repo);
+    list.appendChild(label);
+    for (const item of items.sort((a, b) => (a.action === 'keep') - (b.action === 'keep') || (b.size || 0) - (a.size || 0))) {
+      const row = node('label', `wt-row ${item.action}`);
+      const box = node('input');
+      box.type = 'checkbox';
+      box.checked = picked.has(item);
+      box.disabled = item.action === 'keep';
+      box.addEventListener('change', () => {
+        if (box.checked) picked.add(item);
+        else picked.delete(item);
+        update();
+      });
+      const name = node('span', 'wt-name');
+      name.textContent = item.path.includes('/.claude/worktrees/') ? item.path.split('/.claude/worktrees/')[1] : tilde(item.path);
+      const meta = node('span', 'wt-meta');
+      const bits = [item.branch || (item.detached ? 'detached' : ''), item.size ? bytes(item.size) : '', item.action === 'prune' ? 'folder already gone' : ''];
+      if (item.chats.length) bits.push(`${item.chats.length} chat${item.chats.length === 1 ? '' : 's'}: ${item.chats[0].title}`);
+      meta.textContent = bits.filter(Boolean).join(' · ');
+      const why = node('span', 'wt-why');
+      why.textContent = item.reasons.join(', ');
+      row.append(box, name, meta, why);
+      list.appendChild(row);
+    }
+  }
+  sheet.appendChild(list);
+
+  const actions = node('div', 'pf-actions');
+  const branches = node('label', 'wt-branches');
+  const bbox = node('input');
+  bbox.type = 'checkbox';
+  branches.append(bbox, document.createTextNode(' Also delete their branches when merged'));
+  const spacer = node('div', 'spacer');
+  const go = node('button', 'btn btn-accent btn-sm');
+  const update = () => {
+    const n = picked.size;
+    const size = [...picked].reduce((t, i) => t + (i.size || 0), 0);
+    go.textContent = n ? `Remove ${n} (${bytes(size)})` : 'Remove';
+    go.disabled = !n;
+  };
+  update();
+  go.addEventListener('click', async () => {
+    const items = [...picked];
+    const ok = await askConfirm(
+      `Remove ${items.length} worktree${items.length === 1 ? '' : 's'}?`,
+      'Their folders are deleted with `git worktree remove` (never forced). Each is re-checked for unpushed commits first. Chat history is not touched.',
+      'Remove worktrees',
+    );
+    if (!ok) return;
+    go.disabled = true;
+    go.textContent = 'Removing…';
+    const r = await bridge.removeWorktrees({ items: items.map(({ repo, path, branch }) => ({ repo, path, branch })), deleteBranches: bbox.checked });
+    if (!r.ok) return (sub.textContent = r.error);
+    const done = r.results.filter((x) => x.ok).length;
+    const failed = r.results.filter((x) => !x.ok);
+    close();
+    showBanner(
+      `Removed ${done} worktree${done === 1 ? '' : 's'}.`,
+      failed.length ? `${failed.length} kept: ${failed[0].error}` : 'Their chats keep their history; opening one runs from the nearest folder that still exists.',
+    );
+  });
+  actions.append(branches, spacer, go);
+  sheet.appendChild(actions);
+}
+
 /* ------------------------------- drafts ------------------------------- */
 
 // What you were typing, per chat, so opening another chat and coming back
@@ -4133,8 +4499,7 @@ function addAttachments(paths) {
 
 /* ------------------------------- events ------------------------------- */
 
-bridge.onConversationEvent((event) => {
-  if (state.conversationId && event.conversationId !== state.conversationId) return;
+function handleConversationEvent(event) {
   const lane = event.lane || MAIN_LANE;
 
   switch (event.kind) {
@@ -4183,6 +4548,7 @@ bridge.onConversationEvent((event) => {
       break;
     case 'permission-request':
       addPermissionRequest(event);
+      if (!document.hasFocus() && !state.replayingBuffer) notify('Claude needs your OK', `${currentTitle()}: ${event.toolName}`);
       break;
     case 'turn-end':
       for (const key of state.lanes.keys()) sealStream(key);
@@ -4195,12 +4561,13 @@ bridge.onConversationEvent((event) => {
         state.lastCost = event.costUsd;
         state.totalCost = event.costUsd;
         addTurnFooter({ ...event, costUsd: turnCost });
-        recordSpend(turnCost, event.usage);
+        if (!event.spent) recordSpend(turnCost, event.usage);
         renderSpend();
       } else {
         addTurnFooter(event);
       }
       finishTurnGroup(MAIN_LANE, event.durationMs);
+      if (!document.hasFocus() && !state.replayingBuffer && !state.queuedCount) notify('Reply finished', currentTitle());
       if (state.queuedCount > 0) {
         // The next queued message is now its own turn; stay busy for it.
         state.queuedCount -= 1;
@@ -4233,7 +4600,9 @@ bridge.onConversationEvent((event) => {
     default:
       break;
   }
-});
+}
+
+bridge.onConversationEvent(routeConversationEvent);
 
 bridge.onMenuCommand((command) => {
   if (command === 'review-stale') promptStale({ manual: true });
@@ -4249,6 +4618,8 @@ bridge.onMenuCommand((command) => {
   else if (command === 'mode-project') setSidebarMode('project');
   else if (command === 'mode-group') setSidebarMode('group');
   else if (command === 'providers') openProviders(state.profileId);
+  else if (command === 'compress-archived') compressSessions(state.sessions.filter(isArchived));
+  else if (command === 'worktrees') openWorktrees();
   else if (command === 'collapse-sidebar') collapseSidebar();
   else if (command === 'expand-groups') expandGroups();
   else if (command === 'collapse-steps') setTranscriptOpen(false);
@@ -4481,6 +4852,7 @@ document.addEventListener('click', (e) => {
   renderContextUsage();
   renderStatusLine();
   renderSpend();
+  refreshCompressed();
   await refreshSessions();
   dom.input.focus();
   // Offer to tidy idle chats once the list is on screen, never before. What

@@ -1,0 +1,179 @@
+'use strict';
+/**
+ * Every Claude Code process this app starts, and how it is stopped.
+ *
+ * A CLI process starts its own children: MCP servers, Bash commands, hooks.
+ * Closing its stdin (what the SDK does) ends the CLI, but a child that ignores
+ * the hang-up lives on, and if the app is force-quit or crashes, the CLI
+ * itself does. So each CLI is started as the leader of its own process group,
+ * stopped by signalling the whole group (SIGTERM, then SIGKILL after a grace
+ * period), and recorded in a file so a later launch can clean up what a crash
+ * left behind.
+ */
+
+const { spawn, execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+/** pid -> { command, startedAt } */
+const live = new Map();
+
+function dataDir() {
+  if (process.env.CCD_DATA_DIR) return process.env.CCD_DATA_DIR;
+  try {
+    const { app } = require('electron');
+    if (app && typeof app.getPath === 'function') return app.getPath('userData');
+  } catch {
+    /* not under Electron */
+  }
+  return path.join(os.homedir(), 'Library', 'Application Support', 'Claude Code');
+}
+
+const REGISTRY = () => path.join(dataDir(), 'children.json');
+
+/** Write the registry atomically: a torn file would lose track of processes. */
+function persist() {
+  try {
+    const file = REGISTRY();
+    const tmp = `${file}.tmp`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify([...live.entries()].map(([pid, info]) => ({ pid, ...info }))));
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    console.error('[procs] registry write failed:', err.message);
+  }
+}
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Signal a whole process group, falling back to the single process. */
+function signalGroup(pid, signal) {
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch {
+    try {
+      process.kill(pid, signal);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/**
+ * Stop a process and everything it started: SIGTERM to the group now, SIGKILL
+ * to whatever is left after `graceMs`. Resolves once it is gone (or killed).
+ */
+function killTree(pid, graceMs = 2500) {
+  if (!pid) return Promise.resolve();
+  signalGroup(pid, 'SIGTERM');
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const tick = setInterval(() => {
+      if (!alive(pid)) {
+        clearInterval(tick);
+        live.delete(pid);
+        persist();
+        resolve();
+      } else if (Date.now() - started > graceMs) {
+        clearInterval(tick);
+        signalGroup(pid, 'SIGKILL');
+        live.delete(pid);
+        persist();
+        resolve();
+      }
+    }, 100);
+  });
+}
+
+/**
+ * A `spawnClaudeCodeProcess` for the SDK: the same process it would start,
+ * but in its own group, tracked, with `kill` reaching the whole group and
+ * stderr forwarded (the SDK does not read it from a custom spawn).
+ */
+function spawnTracked(options, { onStderr = null, onSpawn = null } = {}) {
+  const child = spawn(options.command, options.args, {
+    cwd: options.cwd,
+    env: options.env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    detached: true,
+  });
+  if (child.pid) {
+    live.set(child.pid, { command: options.command, startedAt: Date.now() });
+    persist();
+    onSpawn?.(child.pid);
+  }
+  child.stderr?.on('data', (chunk) => onStderr?.(String(chunk)));
+  const leaderKill = child.kill.bind(child);
+  child.kill = (signal = 'SIGTERM') => (child.pid ? signalGroup(child.pid, signal) : leaderKill(signal));
+  // The SDK aborts this signal after its own grace window; take the group with it.
+  options.signal?.addEventListener('abort', () => child.pid && killTree(child.pid, 1500));
+  child.on('exit', () => {
+    // The leader is gone; give its children a moment, then make sure.
+    if (child.pid) {
+      const pid = child.pid;
+      setTimeout(() => {
+        signalGroup(pid, 'SIGTERM');
+        live.delete(pid);
+        persist();
+      }, 1000);
+    }
+  });
+  return child;
+}
+
+/** Stop every tracked process. Used on quit. */
+function killAll(graceMs = 1500) {
+  return Promise.all([...live.keys()].map((pid) => killTree(pid, graceMs)));
+}
+
+/** Synchronous last resort for quit: SIGKILL every group still alive. */
+function killAllNow() {
+  for (const pid of live.keys()) if (alive(pid)) signalGroup(pid, 'SIGKILL');
+  live.clear();
+  persist();
+}
+
+/**
+ * Clean up after a crash or force-quit: any recorded process still alive,
+ * whose command line is still the one recorded (a reused pid is left alone),
+ * is stopped with its group. Returns how many were stopped.
+ */
+function sweepOrphans() {
+  let records = [];
+  try {
+    records = JSON.parse(fs.readFileSync(REGISTRY(), 'utf8'));
+  } catch {
+    return 0;
+  }
+  let stopped = 0;
+  for (const { pid, command } of Array.isArray(records) ? records : []) {
+    if (!pid || !alive(pid)) continue;
+    let cmdline = '';
+    try {
+      cmdline = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+    } catch {
+      continue;
+    }
+    if (!command || !cmdline.startsWith(command)) continue;
+    signalGroup(pid, 'SIGTERM');
+    setTimeout(() => alive(pid) && signalGroup(pid, 'SIGKILL'), 2000);
+    stopped += 1;
+  }
+  live.clear();
+  persist();
+  return stopped;
+}
+
+const trackedCount = () => live.size;
+
+module.exports = { spawnTracked, killTree, killAll, killAllNow, sweepOrphans, trackedCount, signalGroup };
