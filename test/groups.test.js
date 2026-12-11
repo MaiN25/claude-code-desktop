@@ -1,0 +1,127 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+
+const G = require('../src/renderer/groups');
+
+const g = (id, name, parentId = null, sessions = []) => ({ id, name, parentId, sessions });
+
+test('childGroups splits roots from subgroups', () => {
+  const groups = [g('a', 'A'), g('b', 'B', 'a'), g('c', 'C', 'a'), g('d', 'D')];
+  assert.deepStrictEqual(
+    G.childGroups(groups, null).map((x) => x.id),
+    ['a', 'd'],
+  );
+  assert.deepStrictEqual(
+    G.childGroups(groups, 'a').map((x) => x.id),
+    ['b', 'c'],
+  );
+  assert.deepStrictEqual(G.childGroups(groups, 'b'), []);
+});
+
+test('groupPath names a group by its ancestry', () => {
+  const groups = [g('a', 'Payouts'), g('b', 'Reviews', 'a'), g('c', 'PR 9', 'b')];
+  assert.strictEqual(G.groupPath(groups, groups[2]), 'Payouts / Reviews / PR 9');
+  assert.strictEqual(G.groupPath(groups, groups[0]), 'Payouts');
+});
+
+test('inSubtree covers the group itself and any depth below', () => {
+  const groups = [g('a', 'A'), g('b', 'B', 'a'), g('c', 'C', 'b'), g('d', 'D')];
+  const [a, b, c, d] = groups;
+  assert.ok(G.inSubtree(groups, a, a), 'a group contains itself');
+  assert.ok(G.inSubtree(groups, c, a), 'a grandchild is inside');
+  assert.ok(!G.inSubtree(groups, a, c), 'and not the other way round');
+  assert.ok(!G.inSubtree(groups, d, a));
+});
+
+test('subtreeKeys gathers chats from the whole branch', () => {
+  const groups = [g('a', 'A', null, ['s1']), g('b', 'B', 'a', ['s2']), g('c', 'C', 'b', ['s3']), g('d', 'D', null, ['s4'])];
+  assert.deepStrictEqual([...G.subtreeKeys(groups, groups[0])].sort(), ['s1', 's2', 's3']);
+  assert.deepStrictEqual([...G.subtreeKeys(groups, groups[2])], ['s3']);
+});
+
+test('groupTargets lists groups depth-first', () => {
+  const groups = [g('a', 'A'), g('b', 'B', 'a'), g('c', 'C', 'b'), g('d', 'D')];
+  assert.deepStrictEqual(
+    G.groupTargets(groups).map((x) => x.id),
+    ['a', 'b', 'c', 'd'],
+  );
+});
+
+test('groupTargets excludes a group and its own subtree', () => {
+  // Nothing may be filed into its own descendant, so those are not offered.
+  const groups = [g('a', 'A'), g('b', 'B', 'a'), g('c', 'C', 'b'), g('d', 'D')];
+  assert.deepStrictEqual(
+    G.groupTargets(groups, { exclude: groups[0] }).map((x) => x.id),
+    ['d'],
+  );
+});
+
+test('normalizeGroups defaults a missing parentId to the top level', () => {
+  const out = G.normalizeGroups([{ id: 'a', name: 'A', sessions: ['s1'] }]);
+  assert.deepStrictEqual(out, [{ id: 'a', name: 'A', parentId: null, sessions: ['s1'] }]);
+});
+
+test('normalizeGroups drops a parentId that points nowhere', () => {
+  const out = G.normalizeGroups([g('a', 'A', 'gone')]);
+  assert.strictEqual(out[0].parentId, null);
+});
+
+test('normalizeGroups breaks a two-group cycle', () => {
+  // Without this the recursive render would never terminate.
+  const out = G.normalizeGroups([g('a', 'A', 'b'), g('b', 'B', 'a')]);
+  const roots = G.childGroups(out, null);
+  assert.strictEqual(roots.length, 1, 'exactly one of the pair becomes a root');
+  assert.strictEqual(G.groupTargets(out).length, 2, 'both stay reachable');
+});
+
+test('normalizeGroups breaks a longer cycle and a self-parent', () => {
+  const cycle = G.normalizeGroups([g('a', 'A', 'c'), g('b', 'B', 'a'), g('c', 'C', 'b')]);
+  assert.strictEqual(G.groupTargets(cycle).length, 3);
+  const self = G.normalizeGroups([g('a', 'A', 'a')]);
+  assert.strictEqual(self[0].parentId, null);
+});
+
+test('normalizeGroups rejects malformed entries', () => {
+  const out = G.normalizeGroups([
+    null,
+    { name: 'no id' },
+    { id: 'x', name: '  ' },
+    { id: 'ok', name: 'Fine', sessions: ['s1', 7, null, 's2'] },
+  ]);
+  assert.strictEqual(out.length, 1);
+  assert.deepStrictEqual(out[0].sessions, ['s1', 's2']);
+});
+
+test('normalizeGroups keeps the first of duplicate ids', () => {
+  const out = G.normalizeGroups([g('a', 'First'), g('a', 'Second')]);
+  assert.deepStrictEqual(out.map((x) => x.name), ['First']);
+});
+
+test('normalizeGroups leaves a session in only one group', () => {
+  const out = G.normalizeGroups([g('a', 'A', null, ['s1', 's2']), g('b', 'B', null, ['s1'])]);
+  assert.deepStrictEqual(out[0].sessions, ['s1', 's2']);
+  assert.deepStrictEqual(out[1].sessions, []);
+});
+
+test('normalizeGroups tolerates a non-array', () => {
+  assert.deepStrictEqual(G.normalizeGroups(undefined), []);
+  assert.deepStrictEqual(G.normalizeGroups({}), []);
+});
+
+test('a deep chain stays walkable without hanging', () => {
+  const groups = [];
+  for (let i = 0; i < 200; i++) groups.push(g(`g${i}`, `G${i}`, i ? `g${i - 1}` : null, [`s${i}`]));
+  const out = G.normalizeGroups(groups);
+  assert.strictEqual(out.length, 200);
+  // Depth is capped, so these answer rather than spin.
+  assert.ok(G.groupPath(out, out[199]).length > 0);
+  assert.ok(G.subtreeKeys(out, out[0]).size > 0);
+});
+
+test('normalizeGroups keeps the Claude Desktop link fields', () => {
+  const { normalizeGroups } = require('../src/renderer/groups');
+  const [g] = normalizeGroups([{ id: 'g1', name: 'A', sessions: [], fromDesktop: 'cg-1', desktopIds: ['cg-1', 'cg-2', 7] }]);
+  assert.equal(g.fromDesktop, 'cg-1');
+  assert.deepEqual(g.desktopIds, ['cg-1', 'cg-2']);
+});

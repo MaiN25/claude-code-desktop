@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self';" />
+    <title>Claude Code</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <div class="workspace">
+        <aside id="sidebar" class="sidebar">
+          <div class="sidebar-head">
+            <button id="new-chat" class="nav-row">
+              <span class="nav-glyph" aria-hidden="true">+</span>
+              <span class="nav-label">New chat</span>
+              <span class="kbd">⌘N</span>
+            </button>
+          </div>
+          <div class="sidebar-filter">
+            <div class="search-row">
+              <span class="nav-glyph" aria-hidden="true">⌕</span>
+              <input id="session-search" class="search-input" type="search" placeholder="Search chats · Enter searches inside" autocomplete="off" />
+            </div>
+          </div>
+          <div class="sidebar-modes-row">
+            <div id="sidebar-modes" class="sidebar-modes" role="group" aria-label="Group chats by">
+              <button data-mode="recent" class="active">Recent</button>
+              <button data-mode="project">Project</button>
+              <button data-mode="group">Groups</button>
+            </div>
+            <button id="collapse-all" class="btn btn-ghost btn-sm icon-only" title="Collapse all (⌥⌘←)" aria-label="Collapse all">⊟</button>
+            <button id="new-group" class="btn btn-ghost btn-sm icon-only" title="New group" aria-label="New group">+</button>
+          </div>
+          <nav id="session-list" class="session-list" aria-label="Chat history"></nav>
+          <div class="sidebar-foot">
+            <span id="session-count" class="muted small"></span>
+            <button id="refresh-sessions" class="btn btn-ghost btn-sm" title="Reload chat history">Refresh</button>
+          </div>
+        </aside>
+
+        <div id="sidebar-resizer" class="resizer" role="separator" aria-orientation="vertical"
+             aria-label="Resize sidebar" tabindex="0" title="Drag to resize · double-click to reset"></div>
+
+        <main class="main">
+          <header class="topbar">
+            <div class="topbar-row">
+              <div id="profile-switch" class="segmented" role="group" aria-label="Claude backend"></div>
+              <button id="cwd-btn" class="chip" title="Working directory for this chat">
+                <span class="chip-label">Folder</span>
+                <span id="cwd-text" class="chip-value">~</span>
+              </button>
+              <div class="spacer"></div>
+              <button id="fold-btn" class="icon-btn" title="Collapse all steps (⌥⌘[) · ⌥-click to expand all">⊟</button>
+              <button id="theme-btn" class="icon-btn" title="Theme: follow system (⌘⇧L)">◐</button>
+              <button id="panel-btn" class="icon-btn" title="Toggle info panel (⌘I)">☰</button>
+            </div>
+          </header>
+
+          <section id="messages" class="messages" aria-live="polite">
+            <div id="empty-state" class="empty">
+              <h1>Claude Code</h1>
+              <p class="muted">Pick a backend and a folder, then start typing. Your CLI chats are in the sidebar.</p>
+            </div>
+          </section>
+
+          <footer class="composer-wrap">
+            <div id="banner" class="banner" hidden></div>
+            <div id="attachments" class="attachments" hidden></div>
+            <div id="composer" class="composer">
+              <button id="attach-btn" class="icon-btn" title="Attach files">+</button>
+              <textarea id="input" class="textarea" rows="1" placeholder="Reply to Claude…"></textarea>
+              <button id="send-btn" class="send-btn" title="Send (Enter)" aria-label="Send">↑</button>
+              <button id="stop-btn" class="send-btn stop" title="Stop (⌘.)" aria-label="Stop" hidden>■</button>
+            </div>
+            <div class="composer-meta">
+              <span id="status-line" class="composer-hint">Enter to send · Shift+Enter for a new line</span>
+              <span id="composer-model" class="composer-model" hidden></span>
+              <select id="model-select" class="meta-select" title="Model for this chat. Switching mid-chat re-reads the history uncached, so pick before you start.">
+                <option value="">Default model</option>
+              </select>
+              <select id="effort-select" class="meta-select" title="How hard Claude thinks. Lower effort uses fewer tokens.">
+                <option value="">Default effort</option>
+                <option value="low">Low effort</option>
+                <option value="medium">Medium effort</option>
+                <option value="high">High effort</option>
+                <option value="xhigh">Extra-high effort</option>
+                <option value="max">Max effort</option>
+              </select>
+              <select id="permission-mode" class="meta-select" title="How tool permissions are handled">
+                <option value="default">Ask each time</option>
+                <option value="acceptEdits">Auto-accept edits</option>
+                <option value="plan">Plan mode</option>
+                <option value="bypassPermissions">Bypass (no prompts)</option>
+              </select>
+            </div>
+          </footer>
+          <div id="menu" class="menu" role="menu" hidden></div>
+
+    <div id="dialog" class="dialog-backdrop" hidden>
+      <form id="dialog-form" class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+        <header class="dialog-head">
+          <h2 id="dialog-title" class="dialog-title"></h2>
+          <p id="dialog-body" class="dialog-body" hidden></p>
+        </header>
+        <div class="dialog-content">
+          <input id="dialog-input" class="input" type="text" autocomplete="off" spellcheck="false" />
+          <div id="dialog-listwrap" class="dialog-listwrap" hidden>
+            <div class="dialog-listbar">
+              <span id="dialog-selected" class="dialog-selected"></span>
+              <button type="button" id="dialog-toggle-all" class="link-btn">Select none</button>
+            </div>
+            <div id="dialog-list" class="dialog-list"></div>
+          </div>
+        </div>
+        <footer class="dialog-actions">
+          <button type="button" id="dialog-extra" class="btn btn-ghost" hidden></button>
+          <div class="spacer"></div>
+          <button type="button" id="dialog-cancel" class="btn btn-ghost">Cancel</button>
+          <button type="submit" id="dialog-ok" class="btn btn-accent">Save</button>
+        </footer>
+      </form>
+    </div>
+
+    <div id="drop-overlay" class="drop-overlay" hidden><span>Drop files to attach</span></div>
+        </main>
+
+        <div id="panel-resizer" class="resizer" role="separator" aria-orientation="vertical"
+             aria-label="Resize info panel" tabindex="0" title="Drag to resize · double-click to reset"></div>
+
+        <aside id="panel" class="panel" aria-label="Session info">
+          <div class="panel-section">
+            <div class="panel-title">Environment</div>
+            <div class="panel-row">
+              <span class="glyph">▣</span>
+              <span class="value">This computer</span>
+              <span id="env-backend" class="trail"></span>
+            </div>
+            <div class="panel-row">
+              <span class="glyph">▤</span>
+              <span id="env-project" class="value">—</span>
+              <span id="env-parent" class="trail"></span>
+            </div>
+            <div class="panel-row dim">
+              <span class="glyph">⑂</span>
+              <span id="env-branch" class="value">—</span>
+            </div>
+            <div class="panel-row dim">
+              <span class="glyph">◎</span>
+              <span id="env-model" class="value">—</span>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="panel-title">
+              <span>Context</span>
+              <button id="ctx-refresh" class="btn btn-ghost btn-sm" title="Recount context">↻</button>
+            </div>
+            <div class="ctx-head">
+              <span id="ctx-pct" class="ctx-pct">—</span>
+              <span id="ctx-tokens" class="ctx-tokens"></span>
+            </div>
+            <div id="ctx-bar" class="ctx-bar"></div>
+            <div id="ctx-list" class="ctx-list"></div>
+            <div class="ctx-foot">
+              <span id="ctx-until" class="muted small"></span>
+              <button id="compact-btn" class="btn btn-sm">Compact session</button>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="panel-title">
+              <span>Spend</span>
+              <span class="muted small" title="Estimated by Claude Code from token counts; your provider may bill differently">estimated</span>
+            </div>
+            <div id="spend"></div>
+          </div>
+
+          <div class="panel-section">
+            <div class="panel-title">
+              <span>Connectors</span>
+              <button id="mcp-refresh" class="btn btn-ghost btn-sm" title="Re-check connectors">↻</button>
+            </div>
+            <div id="connectors"><div class="panel-empty">Start a chat to see connectors.</div></div>
+          </div>
+
+          <div class="panel-section">
+            <div class="panel-title">Background tasks</div>
+            <div id="bg-tasks"><div class="panel-empty">None running.</div></div>
+          </div>
+
+          <div class="panel-section">
+            <div class="panel-title">Outputs</div>
+            <div id="outputs"><div class="panel-empty">Files Claude writes appear here.</div></div>
+          </div>
+
+          <div class="panel-section">
+            <div class="toggle-row">
+              <span>Keep computer awake</span>
+              <button id="keep-awake" class="switch" role="switch" aria-checked="false" aria-label="Keep computer awake"></button>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <footer id="statusline" class="statusline">
+        <span class="status-item"><span id="sl-dot" class="status-dot"></span><span id="sl-state">idle</span></span>
+        <span class="status-item"><span class="status-key">model</span><span id="sl-model">—</span></span>
+        <span class="status-item"><span class="status-key">ctx</span><span id="sl-meter" class="meter"><span class="meter-fill"></span></span><span id="sl-ctx">—</span></span>
+        <span class="status-item"><span class="status-key">tools</span><span id="sl-tools">—</span></span>
+        <span class="status-item"><span class="status-key">cost</span><span id="sl-cost">$0.0000</span></span>
+        <span class="status-item grow"><span class="status-key">cwd</span><span id="sl-cwd">~</span></span>
+        <span class="status-item"><span id="sl-branch"></span></span>
+      </footer>
+    </div>
+    <script src="markdown.js"></script>
+    <script src="groups.js"></script>
+    <script src="steps.js"></script>
+    <script src="diff.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

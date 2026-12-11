@@ -1,0 +1,429 @@
+'use strict';
+/**
+ * Providers: where a chat's requests go, and with which credentials.
+ *
+ * Any number can be set up, of these kinds:
+ *  - claude-ai  the Claude subscription login held by the CLI in its config folder
+ *  - api-key    an Anthropic API key
+ *  - bedrock    Amazon Bedrock, through an AWS profile or the default chain
+ *  - vertex     Google Vertex AI, through gcloud application credentials
+ *  - gateway    any Anthropic-compatible endpoint: a base URL, a bearer token,
+ *               model names and optional extra headers
+ *
+ * Providers are data in `providers.json` beside the app's prefs, never code.
+ * A secret (API key, gateway token) is either stored encrypted with Electron's
+ * safeStorage, whose key lives in the macOS Keychain, or read at start time
+ * from a Keychain item you name. Secrets never reach the renderer.
+ *
+ * Each provider can keep its own CLAUDE_CONFIG_DIR, so its history and login
+ * stay apart, and can borrow the MCP servers and plugin settings of the
+ * default config so both offer the same connectors.
+ */
+
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const HOME = os.homedir();
+const DEFAULT_CONFIG_DIR = path.join(HOME, '.claude');
+
+const TYPES = {
+  'claude-ai': { label: 'Claude subscription', secret: false },
+  'api-key': { label: 'Anthropic API key', secret: true },
+  bedrock: { label: 'Amazon Bedrock', secret: false },
+  vertex: { label: 'Google Vertex AI', secret: false },
+  gateway: { label: 'Custom gateway', secret: true },
+};
+
+/**
+ * Variables stripped from every child env before a provider sets its own, so
+ * one provider's settings in the shell cannot redirect another's requests.
+ */
+const OVERRIDES = [
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_MODEL',
+  'ANTHROPIC_SMALL_FAST_MODEL',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  'ANTHROPIC_CUSTOM_HEADERS',
+  'ANTHROPIC_VERTEX_PROJECT_ID',
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS',
+  'CLOUD_ML_REGION',
+  'CLAUDE_CONFIG_DIR',
+];
+
+class ProfileError extends Error {
+  constructor(message, { remedy } = {}) {
+    super(message);
+    this.name = 'ProfileError';
+    this.remedy = remedy;
+  }
+}
+
+/* ------------------------------- storage ------------------------------- */
+
+function electron() {
+  try {
+    const e = require('electron');
+    return typeof e === 'object' ? e : null;
+  } catch {
+    return null;
+  }
+}
+
+function dataDir() {
+  const app = electron()?.app;
+  try {
+    if (app) return app.getPath('userData');
+  } catch {
+    /* not ready: fall through */
+  }
+  return path.join(HOME, 'Library', 'Application Support', 'Claude Code');
+}
+
+const PROVIDERS_FILE = () => path.join(dataDir(), 'providers.json');
+
+const DEFAULTS = [{ id: 'ai', label: 'claude.ai', type: 'claude-ai', configDir: DEFAULT_CONFIG_DIR, fields: {} }];
+
+let cache = null;
+
+function readProviders() {
+  if (cache) return cache;
+  try {
+    const list = JSON.parse(fs.readFileSync(PROVIDERS_FILE(), 'utf8'));
+    cache = Array.isArray(list) && list.length ? list : DEFAULTS.map((p) => ({ ...p }));
+  } catch {
+    cache = DEFAULTS.map((p) => ({ ...p }));
+  }
+  return cache;
+}
+
+function writeProviders(list) {
+  fs.mkdirSync(dataDir(), { recursive: true });
+  fs.writeFileSync(PROVIDERS_FILE(), JSON.stringify(list, null, 2), { mode: 0o600 });
+  cache = list;
+}
+
+/* ------------------------------- secrets ------------------------------- */
+
+function encryptSecret(text) {
+  const safe = electron()?.safeStorage;
+  if (!safe?.isEncryptionAvailable()) throw new ProfileError('Secure storage is not available on this Mac.');
+  return safe.encryptString(text).toString('base64');
+}
+
+function decryptSecret(blob) {
+  const safe = electron()?.safeStorage;
+  if (!blob || !safe?.isEncryptionAvailable()) return '';
+  try {
+    return safe.decryptString(Buffer.from(blob, 'base64'));
+  } catch {
+    return '';
+  }
+}
+
+/** Read a generic password from the login Keychain by its item (service) name. */
+function keychainItem(service) {
+  if (!service) return '';
+  try {
+    return execFileSync('security', ['find-generic-password', '-s', service, '-w'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+/** A provider's secret: stored encrypted, else a named Keychain item. */
+function secretOf(provider) {
+  return decryptSecret(provider.secret) || keychainItem(provider.keychainItem);
+}
+
+/* ------------------------------- sharing ------------------------------- */
+
+function readJsonOr(file, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+/** Write JSON at mode 600: these files can carry MCP server tokens. */
+function writePrivateJson(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(data, null, 2), { mode: 0o600 });
+  try {
+    fs.chmodSync(file, 0o600);
+  } catch {
+    /* best effort */
+  }
+}
+
+/**
+ * Copy the default config's MCP servers and plugin settings into a provider's
+ * own config folder, and return the CLI flags that load them.
+ */
+function shareDefaultConfig(configDir) {
+  const warnings = [];
+  const extraArgs = {};
+  const main = readJsonOr(path.join(HOME, '.claude.json'), null);
+  if (main) {
+    const file = path.join(configDir, 'shared-mcp.json');
+    writePrivateJson(file, { mcpServers: main.mcpServers ?? {} });
+    extraArgs['mcp-config'] = file;
+  } else {
+    warnings.push('Could not copy MCP servers from ~/.claude.json; starting without them.');
+  }
+  const settings = readJsonOr(path.join(DEFAULT_CONFIG_DIR, 'settings.json'), null);
+  if (settings) {
+    const shared = {};
+    for (const key of ['enabledPlugins', 'extraKnownMarketplaces', 'pluginConfigs']) {
+      if (key in settings) shared[key] = settings[key];
+    }
+    const file = path.join(configDir, 'shared-plugin-settings.json');
+    writePrivateJson(file, shared);
+    extraArgs.settings = file;
+  } else {
+    warnings.push('Could not copy plugin settings from ~/.claude/settings.json; starting without them.');
+  }
+  return { extraArgs, warnings };
+}
+
+/**
+ * A subscription login must not be sent to another endpoint. If the config's
+ * settings.json routes requests elsewhere, refuse rather than leak it.
+ */
+function redirectIn(configDir) {
+  const env = readJsonOr(path.join(configDir, 'settings.json'), {})?.env || {};
+  return env.ANTHROPIC_BASE_URL || (env.ANTHROPIC_AUTH_TOKEN ? 'a token set in settings.json' : '');
+}
+
+/* ------------------------------- resolve ------------------------------- */
+
+const configDirOf = (provider) => provider.configDir || DEFAULT_CONFIG_DIR;
+
+function listProfiles() {
+  return readProviders().map((p) => ({
+    id: p.id,
+    label: p.label,
+    type: p.type,
+    configDir: configDirOf(p),
+  }));
+}
+
+function getProvider(id) {
+  return readProviders().find((p) => p.id === id) || null;
+}
+
+/**
+ * Build the child env and CLI flags for a provider. Throws ProfileError with a
+ * remedy when it cannot run. `check` only validates: no files are written.
+ */
+function resolveProfile(id, { check = false } = {}) {
+  const provider = getProvider(id);
+  if (!provider) throw new ProfileError(`Unknown provider "${id}".`, { remedy: 'Open Providers… to set it up.' });
+  const f = provider.fields || {};
+  const configDir = configDirOf(provider);
+  const profile = { id: provider.id, label: provider.label, configDir };
+
+  const env = { ...process.env };
+  for (const key of OVERRIDES) delete env[key];
+  if (configDir !== DEFAULT_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = configDir;
+
+  const need = (value, what) => {
+    if (!value) throw new ProfileError(`${provider.label}: ${what} is not set.`, { remedy: 'Open Providers… to finish setting it up.' });
+    return value;
+  };
+
+  switch (provider.type) {
+    case 'claude-ai': {
+      const redirect = redirectIn(configDir);
+      if (redirect) {
+        throw new ProfileError(`${provider.label}: settings.json in ${configDir} sends requests to ${redirect}, which would send your login there.`, {
+          remedy: 'Remove the ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN env entries from that settings.json, then try again.',
+        });
+      }
+      break;
+    }
+    case 'api-key':
+      env.ANTHROPIC_API_KEY = need(secretOf(provider), 'the API key');
+      break;
+    case 'bedrock':
+      env.CLAUDE_CODE_USE_BEDROCK = '1';
+      env.AWS_REGION = need(f.region, 'the AWS region');
+      if (f.awsProfile) env.AWS_PROFILE = f.awsProfile;
+      break;
+    case 'vertex':
+      env.CLAUDE_CODE_USE_VERTEX = '1';
+      env.CLOUD_ML_REGION = need(f.region, 'the region');
+      env.ANTHROPIC_VERTEX_PROJECT_ID = need(f.projectId, 'the project id');
+      break;
+    case 'gateway':
+      env.ANTHROPIC_BASE_URL = need(f.baseUrl, 'the base URL');
+      env.ANTHROPIC_AUTH_TOKEN = need(secretOf(provider), 'the token');
+      if (f.headers) env.ANTHROPIC_CUSTOM_HEADERS = f.headers;
+      if (f.disableBetas) env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS = '1';
+      break;
+    default:
+      throw new ProfileError(`${provider.label}: unknown provider type "${provider.type}".`);
+  }
+  if (f.model) env.ANTHROPIC_MODEL = f.model;
+  if (f.opusModel) env.ANTHROPIC_DEFAULT_OPUS_MODEL = f.opusModel;
+  if (f.sonnetModel) env.ANTHROPIC_DEFAULT_SONNET_MODEL = f.sonnetModel;
+  if (f.haikuModel) env.ANTHROPIC_DEFAULT_HAIKU_MODEL = f.haikuModel;
+
+  if (check) return { profile, env: {}, extraArgs: {}, warnings: [] };
+
+  let extraArgs = {};
+  let warnings = [];
+  if (provider.shareConnectors && configDir !== DEFAULT_CONFIG_DIR) {
+    fs.mkdirSync(configDir, { recursive: true });
+    ({ extraArgs, warnings } = shareDefaultConfig(configDir));
+  }
+  return { profile, env, extraArgs, warnings };
+}
+
+/** Which providers can run right now, for the picker. No secrets in the result. */
+function profileHealth() {
+  return listProfiles().map((p) => {
+    try {
+      resolveProfile(p.id, { check: true });
+      return { ...p, ok: true };
+    } catch (err) {
+      return { ...p, ok: false, reason: err.message, remedy: err.remedy };
+    }
+  });
+}
+
+/* -------------------------------- editing -------------------------------- */
+
+const slug = (text) =>
+  String(text || 'provider')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 24) || 'provider';
+
+/** What the setup screen may show: everything except secrets. */
+function describeProviders() {
+  return readProviders().map((p) => ({
+    id: p.id,
+    label: p.label,
+    type: p.type,
+    configDir: configDirOf(p),
+    fields: { ...(p.fields || {}) },
+    shareConnectors: Boolean(p.shareConnectors),
+    keychainItem: p.keychainItem || '',
+    hasStoredSecret: Boolean(p.secret),
+  }));
+}
+
+/**
+ * Create or update a provider from the setup screen. `secret`, when given, is
+ * encrypted and stored; an empty string clears the stored one.
+ */
+function saveProvider(input) {
+  if (!TYPES[input.type]) throw new ProfileError(`Unknown provider type "${input.type}".`);
+  const label = String(input.label || '').trim();
+  if (!label) throw new ProfileError('Give the provider a name.');
+  const list = readProviders().map((p) => ({ ...p }));
+  let existing = list.find((p) => p.id === input.id);
+  if (!existing) {
+    let id = input.id ? slug(input.id) : slug(label);
+    while (list.some((p) => p.id === id)) id = `${id}-2`;
+    existing = { id };
+    list.push(existing);
+  }
+  existing.label = label;
+  existing.type = input.type;
+  existing.configDir = input.configDir ? path.resolve(String(input.configDir).replace(/^~(?=$|\/)/, HOME)) : DEFAULT_CONFIG_DIR;
+  existing.shareConnectors = Boolean(input.shareConnectors);
+  existing.keychainItem = String(input.keychainItem || '').trim();
+  const fields = {};
+  for (const [key, value] of Object.entries(input.fields || {})) {
+    if (typeof value === 'boolean') fields[key] = value;
+    else if (typeof value === 'string' && value.trim()) fields[key] = value.trim();
+  }
+  existing.fields = fields;
+  if (typeof input.secret === 'string') {
+    if (input.secret) existing.secret = encryptSecret(input.secret);
+    else delete existing.secret;
+  }
+  writeProviders(list);
+  return existing.id;
+}
+
+function deleteProvider(id) {
+  const list = readProviders().filter((p) => p.id !== id);
+  if (!list.length) throw new ProfileError('Keep at least one provider.');
+  writeProviders(list);
+}
+
+/** Other Claude config folders in your home that hold chat history. */
+function discoverConfigDirs() {
+  const known = new Set(readProviders().map(configDirOf));
+  let names = [];
+  try {
+    names = fs.readdirSync(HOME).filter((n) => /^\.claude[-_.]/.test(n));
+  } catch {
+    return [];
+  }
+  return names
+    .map((n) => path.join(HOME, n))
+    .filter((dir) => !known.has(dir) && fs.existsSync(path.join(dir, 'projects')));
+}
+
+/**
+ * Suggested fields from a KEY=VALUE env file (an existing shell setup), by
+ * suffix, so any vendor's variable names map: *_BASE_URL, *_MODEL,
+ * *_OPUS_MODEL, *_SONNET_MODEL, *_HAIKU_MODEL, *_REGION, *_PROJECT_ID.
+ * Values that look like secrets are never returned.
+ */
+function parseEnvFile(text) {
+  const vars = {};
+  for (const line of String(text).split('\n')) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (!m) continue;
+    let value = m[2].trim().replace(/\s+#.*$/, '');
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+    vars[m[1]] = value;
+  }
+  const fields = {};
+  const pick = (re, field) => {
+    const key = Object.keys(vars).find((k) => re.test(k) && vars[k]);
+    if (key) fields[field] = vars[key];
+  };
+  pick(/_OPUS_MODEL$/, 'opusModel');
+  pick(/_SONNET_MODEL$/, 'sonnetModel');
+  pick(/_HAIKU_MODEL$/, 'haikuModel');
+  pick(/^(?!.*_(OPUS|SONNET|HAIKU)_MODEL$).*_MODEL$/, 'model');
+  pick(/_BASE_URL$/, 'baseUrl');
+  pick(/_REGION$/, 'region');
+  pick(/_PROJECT_ID$/, 'projectId');
+  const keychain = Object.keys(vars).find((k) => /KEYCHAIN|SERVICE/i.test(k) && vars[k]);
+  return { fields, keychainItem: keychain ? vars[keychain] : '' };
+}
+
+module.exports = {
+  ProfileError,
+  DEFAULT_CONFIG_DIR,
+  TYPES,
+  listProfiles,
+  profileHealth,
+  resolveProfile,
+  configDirOf,
+  getProvider,
+  describeProviders,
+  saveProvider,
+  deleteProvider,
+  discoverConfigDirs,
+  parseEnvFile,
+};

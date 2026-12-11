@@ -1,0 +1,41 @@
+{
+  "name": "claude-code-desktop",
+  "productName": "Claude Code",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Claude Desktop-style GUI that runs Claude Code locally",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --mac",
+    "install:app": "npm run dist && rm -rf '/Applications/Claude Code.app' && cp -R 'dist/mac-arm64/Claude Code.app' /Applications/ && rm -rf dist && echo 'Installed /Applications/Claude Code.app'",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.341"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.mainaor.claudecodedesktop",
+    "productName": "Claude Code",
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "buildResources": "build"
+    },
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": "dir",
+      "icon": "build/icon.icns"
+    }
+  },
+  "allowScripts": {
+    "electron@45.7.0": true
+  }
+}

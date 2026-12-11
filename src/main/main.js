@@ -1,0 +1,793 @@
+'use strict';
+/** Electron main process: window, menu, and the IPC surface the renderer drives. */
+
+const { app, BrowserWindow, ipcMain, dialog, Menu, nativeImage, shell, powerSaveBlocker } = require('electron');
+const { execFile, execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+// Set before the first window or menu is built: macOS reads the app name for the
+// menu bar, the dock tile and the About box at that point.
+app.setName('Claude Code');
+
+/**
+ * Opened from Finder or the Dock, a macOS app gets launchd's PATH
+ * (/usr/bin:/bin:/usr/sbin:/sbin), not the shell's. The CLI and everything it
+ * starts inherit it, so `npx`-based MCP servers, hooks and `#!/usr/bin/env node`
+ * scripts fail to find Homebrew tools. Ask the login shell once and merge.
+ */
+function adoptShellPath() {
+  if (process.platform !== 'darwin') return;
+  const shellBin = process.env.SHELL || '/bin/zsh';
+  const mark = '__CCD_PATH__';
+  try {
+    const out = execFileSync(shellBin, ['-ilc', `printf '${mark}%s${mark}' "$PATH"`], {
+      encoding: 'utf8',
+      timeout: 5000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const found = out.split(mark)[1];
+    if (!found) return;
+    const merged = [...new Set([...found.split(':'), ...(process.env.PATH || '').split(':')])].filter(Boolean);
+    process.env.PATH = merged.join(':');
+  } catch (err) {
+    console.error('[path] could not read the login shell PATH:', err.message);
+  }
+}
+adoptShellPath();
+
+const APP_ICON = path.join(__dirname, '..', '..', 'assets', 'claude-icon.png');
+
+const profilesApi = require('./profiles');
+const { profileHealth, ProfileError } = profilesApi;
+const profileList = () => profilesApi.listProfiles();
+const sessions = require('./sessions');
+const links = require('./links');
+const watch = require('./watch');
+const desktopGroups = require('./desktop-groups');
+const { Conversation } = require('./runner');
+const subagents = require('./subagents');
+
+/* ---------------------- sub-agent results cache ---------------------- */
+
+// Titles and summaries a sub-agent wrote, by `profileId:sessionId`. Kept here,
+// not written into Claude Code's own session store.
+const AI_NOTES_FILE = () => path.join(app.getPath('userData'), 'ai-notes.json');
+let aiNotes = null;
+function notes() {
+  if (!aiNotes) {
+    try {
+      aiNotes = JSON.parse(fs.readFileSync(AI_NOTES_FILE(), 'utf8'));
+    } catch {
+      aiNotes = {};
+    }
+  }
+  return aiNotes;
+}
+function saveNote(key, note) {
+  notes()[key] = { ...notes()[key], ...note, at: Date.now() };
+  try {
+    fs.writeFileSync(AI_NOTES_FILE(), JSON.stringify(aiNotes));
+  } catch (err) {
+    console.error('[ai-notes] save failed:', err.message);
+  }
+}
+
+/** S1, in the background: title the few chats that still have none. */
+const titling = new Set();
+function titleUntitled(list) {
+  const todo = list
+    .filter((s) => s.titleSource === 'prompt' && !notes()[`${s.profileId}:${s.sessionId}`]?.title)
+    .filter((s) => !titling.has(`${s.profileId}:${s.sessionId}`))
+    .slice(0, 3);
+  for (const s of todo) {
+    const key = `${s.profileId}:${s.sessionId}`;
+    titling.add(key);
+    sessions
+      .openingExcerpt(s.profileId, s.sessionId)
+      .then((excerpt) => (excerpt ? subagents.titleChat({ profileId: s.profileId, excerpt }) : null))
+      .then((r) => {
+        if (!r?.title) return;
+        saveNote(key, { title: r.title, summary: r.summary });
+        send('spend', { usd: r.costUsd });
+        send('sessions:changed');
+      })
+      .catch((err) => console.error('[titles]', err.message))
+      .finally(() => titling.delete(key));
+  }
+}
+
+/** conversationId -> Conversation */
+const conversations = new Map();
+let mainWindow = null;
+
+const PREFS_FILE = () => path.join(app.getPath('userData'), 'prefs.json');
+
+function loadPrefs() {
+  try {
+    return JSON.parse(fs.readFileSync(PREFS_FILE(), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function savePrefs(patch) {
+  const next = { ...loadPrefs(), ...patch };
+  try {
+    fs.mkdirSync(path.dirname(PREFS_FILE()), { recursive: true });
+    fs.writeFileSync(PREFS_FILE(), JSON.stringify(next, null, 2));
+  } catch (err) {
+    console.error('[prefs] save failed:', err.message);
+  }
+  return next;
+}
+
+function isWebUrl(url) {
+  try {
+    const { protocol } = new URL(url);
+    return protocol === 'https:' || protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function createWindow() {
+  const prefs = loadPrefs();
+  mainWindow = new BrowserWindow({
+    width: prefs.windowWidth || 1180,
+    height: prefs.windowHeight || 820,
+    minWidth: 760,
+    minHeight: 520,
+    title: 'Claude Code',
+    titleBarStyle: 'hiddenInset',
+    backgroundColor: '#1a1917',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      // The preload only uses contextBridge and ipcRenderer, which a sandboxed
+      // preload still gets.
+      sandbox: true,
+    },
+  });
+
+  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+
+  // A drag fires dozens of resize events a second; write the size once it settles.
+  let resizeTimer = null;
+  mainWindow.on('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      const [w, h] = mainWindow.getSize();
+      savePrefs({ windowWidth: w, windowHeight: h });
+    }, 400);
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+
+  // Links open in the real browser, never inside the app shell, and only web
+  // links: a file:, smb: or custom-scheme URL would launch a local handler.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (isWebUrl(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  // The window only ever shows index.html. A link that slips past the
+  // renderer's click handler must not replace the app with a web page.
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    event.preventDefault();
+    if (isWebUrl(url)) shell.openExternal(url);
+  });
+}
+
+function send(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+}
+
+/** Stops the history watcher when the app quits. */
+let stopWatching = null;
+
+/** Which sidebar grouping the View menu shows as chosen. */
+let sidebarMode = 'recent';
+/** Whether the View menu shows Archived as currently shown. */
+let archivedShown = false;
+
+function buildMenu() {
+  const template = [
+    {
+      label: app.name,
+      submenu: [
+        { role: 'about' },
+        { type: 'separator' },
+        { label: 'Providers…', accelerator: 'CmdOrCtrl+,', click: () => send('menu:providers') },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    },
+    {
+      label: 'File',
+      submenu: [
+        {
+          label: 'New Chat',
+          accelerator: 'CmdOrCtrl+N',
+          click: () => send('menu:new-chat'),
+        },
+        {
+          label: 'Open Folder…',
+          accelerator: 'CmdOrCtrl+O',
+          click: () => send('menu:pick-folder'),
+        },
+        { type: 'separator' },
+        {
+          label: 'Stop',
+          accelerator: 'CmdOrCtrl+.',
+          click: () => send('menu:interrupt'),
+        },
+      ],
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        { label: 'Toggle Sidebar', accelerator: 'CmdOrCtrl+B', click: () => send('menu:toggle-sidebar') },
+        { label: 'Toggle Info Panel', accelerator: 'CmdOrCtrl+I', click: () => send('menu:toggle-panel') },
+        { label: 'Toggle Dark Mode', accelerator: 'CmdOrCtrl+Shift+L', click: () => send('menu:toggle-theme') },
+        { label: 'Follow System Appearance', click: () => send('menu:follow-system-theme') },
+        { type: 'separator' },
+        // One radio group: Electron groups radios between separators, so these
+        // three read as a single choice and show which one is current.
+        {
+          label: 'Recent',
+          type: 'radio',
+          checked: sidebarMode === 'recent',
+          accelerator: 'CmdOrCtrl+1',
+          click: () => send('menu:mode-recent'),
+        },
+        {
+          label: 'By Project',
+          type: 'radio',
+          checked: sidebarMode === 'project',
+          accelerator: 'CmdOrCtrl+2',
+          click: () => send('menu:mode-project'),
+        },
+        {
+          label: 'Groups',
+          type: 'radio',
+          checked: sidebarMode === 'group',
+          accelerator: 'CmdOrCtrl+3',
+          click: () => send('menu:mode-group'),
+        },
+        { type: 'separator' },
+        { label: 'Collapse All in Sidebar', accelerator: 'Alt+CmdOrCtrl+Left', click: () => send('menu:collapse-sidebar') },
+        { label: 'Expand All Groups', accelerator: 'Alt+CmdOrCtrl+Right', click: () => send('menu:expand-groups') },
+        { label: 'Collapse All Steps', accelerator: 'Alt+CmdOrCtrl+[', click: () => send('menu:collapse-steps') },
+        { label: 'Expand All Steps', accelerator: 'Alt+CmdOrCtrl+]', click: () => send('menu:expand-steps') },
+        { type: 'separator' },
+        { label: 'Review Inactive Chats…', click: () => send('menu:review-stale') },
+        {
+          label: 'Show Archived Chats',
+          type: 'checkbox',
+          checked: archivedShown,
+          accelerator: 'CmdOrCtrl+Shift+A',
+          click: () => send('menu:show-archived'),
+        },
+        { type: 'separator' },
+        { role: 'reload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+    { label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'close' }] },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+/* ------------------------------- IPC ------------------------------- */
+
+function fail(err) {
+  const payload = { ok: false, error: err?.message || String(err) };
+  if (err instanceof ProfileError && err.remedy) payload.remedy = err.remedy;
+  return payload;
+}
+
+ipcMain.handle('app:bootstrap', async () => {
+  const prefs = loadPrefs();
+  return {
+    ok: true,
+    profiles: profileHealth(),
+    model: prefs.model || null,
+    // Medium unless chosen otherwise: most chat turns do not need deep thinking.
+    effort: 'effort' in prefs ? prefs.effort : 'medium',
+    home: os.homedir(),
+    lastProfile: prefs.lastProfile || null,
+    lastCwd: prefs.lastCwd && fs.existsSync(prefs.lastCwd) ? prefs.lastCwd : os.homedir(),
+    sidebarHidden: Boolean(prefs.sidebarHidden),
+    panelHidden: Boolean(prefs.panelHidden),
+    sidebarMode: prefs.sidebarMode || 'recent',
+    collapsedProjects: prefs.collapsedProjects || [],
+    collapsedParents: prefs.collapsedParents || [],
+    groups: Array.isArray(prefs.groups) ? prefs.groups : [],
+    collapsedGroups: prefs.collapsedGroups || [],
+    showArchived: Boolean(prefs.showArchived),
+    openRows: prefs.openRows || [],
+    archived: prefs.archived || [],
+    pinned: prefs.pinned || [],
+    mcpOff: prefs.mcpOff && typeof prefs.mcpOff === 'object' ? prefs.mcpOff : {},
+    spend: prefs.spend && typeof prefs.spend === 'object' ? prefs.spend : {},
+    desktopArchiveSeen: prefs.desktopArchiveSeen || [],
+    desktopGroupsSeen: prefs.desktopGroupsSeen || [],
+    archiveDecisions: prefs.archiveDecisions || {},
+    sidebarWidth: prefs.sidebarWidth || null,
+    panelWidth: prefs.panelWidth || null,
+    theme: prefs.theme || 'system',
+    keepAwake: Boolean(prefs.keepAwake),
+  };
+});
+
+/* ------------------------------ providers ------------------------------ */
+
+const providersPayload = () => ({
+  ok: true,
+  providers: profilesApi.describeProviders(),
+  health: profileHealth(),
+  types: profilesApi.TYPES,
+  unlinkedDirs: profilesApi.discoverConfigDirs(),
+});
+
+ipcMain.handle('providers:list', () => providersPayload());
+
+ipcMain.handle('providers:save', (_e, input) => {
+  try {
+    const id = profilesApi.saveProvider(input || {});
+    send('sessions:changed');
+    return { ...providersPayload(), id };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+ipcMain.handle('providers:delete', (_e, { id }) => {
+  try {
+    profilesApi.deleteProvider(id);
+    send('sessions:changed');
+    return providersPayload();
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+/** Read field suggestions from an existing KEY=VALUE env file you pick. */
+ipcMain.handle('providers:import-env', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Import provider settings from an env file',
+    properties: ['openFile', 'showHiddenFiles'],
+    defaultPath: os.homedir(),
+  });
+  if (result.canceled || !result.filePaths.length) return { ok: false };
+  try {
+    return { ok: true, ...profilesApi.parseEnvFile(fs.readFileSync(result.filePaths[0], 'utf8')) };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+/** Open Terminal on `claude auth login` for a subscription provider's config folder. */
+ipcMain.handle('providers:sign-in', (_e, { id }) => {
+  const provider = profilesApi.getProvider(id);
+  if (!provider) return { ok: false };
+  const dir = profilesApi.configDirOf(provider);
+  // Single-quoted for the shell, so nothing in the path is expanded or run.
+  const quoted = `'${dir.replace(/'/g, `'\\''`)}'`;
+  const cmd = dir === profilesApi.DEFAULT_CONFIG_DIR ? 'claude auth login' : `CLAUDE_CONFIG_DIR=${quoted} claude auth login`;
+  const script = `tell application "Terminal" to do script ${JSON.stringify(cmd)}`;
+  execFile('osascript', ['-e', script, '-e', 'tell application "Terminal" to activate'], () => {});
+  return { ok: true, command: cmd };
+});
+
+ipcMain.handle('prefs:set', (_e, patch) => {
+  const prefs = savePrefs(patch || {});
+  // The tick must follow the sidebar's own control, not only the menu's clicks,
+  // or the two disagree about which grouping is showing.
+  const nextMode = patch && patch.sidebarMode;
+  const nextArchived = patch && typeof patch.showArchived === 'boolean' ? patch.showArchived : null;
+  if ((nextMode && nextMode !== sidebarMode) || (nextArchived !== null && nextArchived !== archivedShown)) {
+    if (nextMode) sidebarMode = nextMode;
+    if (nextArchived !== null) archivedShown = nextArchived;
+    buildMenu();
+  }
+  return { ok: true, prefs };
+});
+
+ipcMain.handle('desktop:groups', () => {
+  try {
+    return { ok: true, groups: desktopGroups.readDesktopGroups() };
+  } catch (err) {
+    console.error('[desktop-groups]', err.message);
+    return { ok: false, groups: [], error: err.message };
+  }
+});
+
+ipcMain.handle('sessions:list', async (_e, opts) => {
+  try {
+    const list = await sessions.listAll(opts || {});
+    for (const s of list) {
+      const note = notes()[`${s.profileId}:${s.sessionId}`];
+      if (!note) continue;
+      if (note.summary) s.aiSummary = note.summary;
+      if (s.titleSource === 'prompt' && note.title) s.title = note.title;
+    }
+    if (loadPrefs().autoTitles !== false) titleUntitled(list);
+    return { ok: true, sessions: list };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+ipcMain.handle('sessions:transcript', async (_e, { profileId, sessionId }) => {
+  try {
+    return { ok: true, turns: await sessions.transcript(profileId, sessionId) };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+/**
+ * Parent/child session links for every profile. Kept separate from
+ * `sessions:list` so the sidebar paints immediately and re-nests once the
+ * transcript scan (a couple of seconds cold, cached after) returns.
+ */
+ipcMain.handle('sessions:tree', async () => {
+  const tree = { parents: [], childToParent: [], liveStatus: [] };
+  const seenDirs = new Set();
+  for (const { id: profileId, configDir } of profileList()) {
+    if (seenDirs.has(configDir)) continue;
+    seenDirs.add(configDir);
+    try {
+      const list = await sessions.listForProfile(profileId, { limit: 300 });
+      const result = await links.hierarchy(profileId, list);
+      for (const parent of result.parents) tree.parents.push({ profileId, ...parent });
+      for (const pair of result.childToParent) tree.childToParent.push({ profileId, ...pair });
+      for (const live of result.liveStatus) tree.liveStatus.push({ profileId, ...live });
+    } catch (err) {
+      console.error(`[tree] ${profileId} failed:`, err.message);
+    }
+  }
+  return { ok: true, tree };
+});
+
+ipcMain.handle('sessions:tool-count', async (_e, { profileId, sessionId } = {}) => {
+  try {
+    const count = await links.toolCount(profileId, sessionId);
+    return { ok: true, count };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('sessions:subagents', async (_e, { profileId, sessionId }) => {
+  try {
+    return { ok: true, index: await sessions.subagentIndex(profileId, sessionId) };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+ipcMain.handle('sessions:subagent-transcript', async (_e, { profileId, sessionId, agentId }) => {
+  try {
+    return { ok: true, turns: await sessions.subagentTranscript(profileId, sessionId, agentId) };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+/** S1 on demand: a one-line summary of a chat, cached. */
+ipcMain.handle('subagent:summarize', async (_e, { profileId, sessionId }) => {
+  try {
+    const excerpt = await sessions.openingExcerpt(profileId, sessionId, { maxChars: 4000 });
+    if (!excerpt) return { ok: false, error: 'Nothing to summarize in this chat yet.' };
+    const r = await subagents.titleChat({ profileId, excerpt });
+    saveNote(`${profileId}:${sessionId}`, { title: r.title, summary: r.summary });
+    return { ok: true, ...r };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+/** S2: a read-only review of one diff, run in the chat's folder. */
+ipcMain.handle('subagent:review', async (_e, { profileId, cwd, filePath, diff }) => {
+  try {
+    const dir = existingDir(cwd);
+    const r = await subagents.reviewDiff({ profileId, cwd: dir, filePath, diff: String(diff).slice(0, 40_000) });
+    return { ok: true, ...r };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+/** S3 step 1: keyword search over listed chats, no model, no tokens. */
+let searchAbort = null;
+ipcMain.handle('sessions:search', async (_e, { term }) => {
+  searchAbort?.abort();
+  searchAbort = new AbortController();
+  const signal = searchAbort.signal;
+  try {
+    const list = await sessions.listAll({ limit: 300 });
+    const hits = await sessions.searchText(list, String(term || '').trim(), { signal });
+    return { ok: !signal.aborted, hits };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+/** S3 step 2: a Haiku sub-agent ranks the keyword hits for a question. */
+ipcMain.handle('subagent:rank', async (_e, { profileId, question, candidates }) => {
+  try {
+    return { ok: true, ...(await subagents.rankSearch({ profileId: profileId || 'ai', question, candidates: (candidates || []).slice(0, 30) })) };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+ipcMain.handle('sessions:rename', async (_e, { profileId, sessionId, title }) => {
+  try {
+    await sessions.rename(profileId, sessionId, title);
+    return { ok: true };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+ipcMain.handle('sessions:delete', async (_e, { profileId, sessionId }) => {
+  try {
+    await sessions.remove(profileId, sessionId);
+    return { ok: true };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+/**
+ * A chat's folder may be gone (a deleted worktree or scratch folder). The CLI
+ * cannot start in a missing directory — `spawn ENOENT` — so fall back to the
+ * nearest folder above it that still exists.
+ */
+function existingDir(dir) {
+  let at = dir || os.homedir();
+  while (at && !fs.existsSync(at)) {
+    const up = path.dirname(at);
+    if (up === at) return os.homedir();
+    at = up;
+  }
+  return at || os.homedir();
+}
+
+ipcMain.handle('conv:start', async (_e, { profileId, cwd, resume, permissionMode, model, effort }) => {
+  try {
+    const wanted = cwd || os.homedir();
+    const dir = existingDir(wanted);
+    if (dir !== wanted) {
+      send('conv:event', {
+        kind: 'notice',
+        level: 'warn',
+        text: `This chat's folder no longer exists (${wanted}). Running in ${dir} instead.`,
+      });
+    }
+    const conversation = new Conversation({
+      profileId,
+      cwd: dir,
+      resume,
+      permissionMode: permissionMode || 'default',
+      model: model || undefined,
+      effort: effort || undefined,
+      emit: (event) => send('conv:event', event),
+    });
+    conversations.set(conversation.id, conversation);
+    const info = await conversation.start();
+    savePrefs({ lastProfile: profileId, lastCwd: dir });
+    return { ok: true, ...info };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+ipcMain.handle('conv:send', (_e, { conversationId, text, attachments }) => {
+  const conversation = conversations.get(conversationId);
+  if (!conversation) return { ok: false, error: 'That chat is no longer running.' };
+  try {
+    conversation.send(text, attachments || []);
+    return { ok: true };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+ipcMain.handle('conv:permission', (_e, { conversationId, requestId, decision, message, updatedInput }) => {
+  const conversation = conversations.get(conversationId);
+  if (!conversation) return { ok: false, error: 'That chat is no longer running.' };
+  const input = updatedInput && typeof updatedInput === 'object' ? updatedInput : undefined;
+  const why = typeof message === 'string' ? message.slice(0, 4000) : undefined;
+  return { ok: conversation.respondToPermission(requestId, decision, why, input) };
+});
+
+ipcMain.handle('conv:interrupt', async (_e, { conversationId }) => {
+  await conversations.get(conversationId)?.interrupt();
+  return { ok: true };
+});
+
+ipcMain.handle('conv:permission-mode', async (_e, { conversationId, mode }) => {
+  const conversation = conversations.get(conversationId);
+  if (!conversation) return { ok: false, error: 'That chat is no longer running.' };
+  return { ok: await conversation.setPermissionMode(mode) };
+});
+
+ipcMain.handle('conv:model', async (_e, { conversationId, model, effort }) => {
+  const conversation = conversations.get(conversationId);
+  if (!conversation) return { ok: false, error: 'That chat is no longer running.' };
+  return { ok: await conversation.setModelAndEffort({ model, effort }) };
+});
+
+ipcMain.handle('conv:models', async (_e, { conversationId }) => {
+  const conversation = conversations.get(conversationId);
+  if (!conversation) return { ok: false, models: [] };
+  return { ok: true, models: await conversation.supportedModels() };
+});
+
+ipcMain.handle('conv:dispose', (_e, { conversationId }) => {
+  conversations.get(conversationId)?.dispose();
+  conversations.delete(conversationId);
+  return { ok: true };
+});
+
+ipcMain.handle('conv:context-usage', async (_e, { conversationId, detail }) => {
+  const conversation = conversations.get(conversationId);
+  if (!conversation) return { ok: false, error: 'That chat is no longer running.' };
+  return { ok: true, usage: await conversation.getContextUsage(detail || 'summary') };
+});
+
+ipcMain.handle('conv:mcp-status', async (_e, { conversationId }) => {
+  const conversation = conversations.get(conversationId);
+  if (!conversation) return { ok: false, error: 'That chat is no longer running.' };
+  return { ok: true, servers: await conversation.mcpServerStatus() };
+});
+
+ipcMain.handle('conv:mcp-toggle', async (_e, { conversationId, name, enabled }) => {
+  const conversation = conversations.get(conversationId);
+  if (!conversation || typeof name !== 'string') return { ok: false };
+  return { ok: await conversation.toggleMcp(name, enabled) };
+});
+
+ipcMain.handle('conv:compact', (_e, { conversationId }) => {
+  const conversation = conversations.get(conversationId);
+  if (!conversation) return { ok: false, error: 'That chat is no longer running.' };
+  return { ok: conversation.compact() };
+});
+
+/** Project name and git branch for the Environment section. */
+ipcMain.handle('env:info', async (_e, { cwd }) => {
+  const dir = cwd || os.homedir();
+  const worktree = dir.indexOf('/.claude/worktrees/');
+  const projectRoot = worktree > -1 ? dir.slice(0, worktree) : dir;
+  const branch = await new Promise((resolve) => {
+    execFile('git', ['-C', dir, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 4000 }, (err, stdout) =>
+      resolve(err ? null : stdout.trim()),
+    );
+  });
+  return {
+    ok: true,
+    cwd: dir,
+    projectRoot,
+    projectName: path.basename(projectRoot) || projectRoot,
+    parentDir: path.dirname(projectRoot),
+    worktreeName: worktree > -1 ? path.basename(dir) : null,
+    branch,
+  };
+});
+
+/* Keeps the machine from sleeping while a long run is in flight. */
+let keepAwakeId = null;
+ipcMain.handle('power:keep-awake', (_e, { on }) => {
+  if (on && keepAwakeId === null) {
+    keepAwakeId = powerSaveBlocker.start('prevent-app-suspension');
+  } else if (!on && keepAwakeId !== null) {
+    powerSaveBlocker.stop(keepAwakeId);
+    keepAwakeId = null;
+  }
+  return { ok: true, on: keepAwakeId !== null };
+});
+
+ipcMain.handle('dialog:pick-folder', async (_e, { defaultPath } = {}) => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openDirectory', 'createDirectory'],
+    defaultPath: defaultPath || os.homedir(),
+  });
+  if (result.canceled || !result.filePaths.length) return { ok: false };
+  return { ok: true, path: result.filePaths[0] };
+});
+
+ipcMain.handle('dialog:pick-files', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, { properties: ['openFile', 'multiSelections'] });
+  if (result.canceled) return { ok: false };
+  return { ok: true, paths: result.filePaths };
+});
+
+ipcMain.handle('shell:reveal', (_e, { target }) => {
+  shell.showItemInFolder(target);
+  return { ok: true };
+});
+
+/* ----------------------------- lifecycle ----------------------------- */
+
+app.whenReady().then(() => {
+  // Packaged, the dock icon comes from the bundle's icns. Run from source it
+  // would otherwise be Electron's own, so set it explicitly.
+  if (process.platform === 'darwin' && !app.isPackaged && app.dock) {
+    try {
+      app.dock.setIcon(nativeImage.createFromPath(APP_ICON));
+    } catch (err) {
+      console.error('[icon] dock icon failed:', err.message);
+    }
+  }
+  const booted = loadPrefs();
+  sidebarMode = booted.sidebarMode || 'recent';
+  archivedShown = Boolean(booted.showArchived);
+  // History changes outside this window too: a chat run in a terminal, in
+  // Claude Desktop, or in a second window of this app. Watch for it instead of
+  // making the user press Refresh.
+  // A chat running in this window already refreshes its own row on init and
+  // turn end, so its own transcript writes are not a reason to rescan.
+  stopWatching = watch.watchSessions(() => send('sessions:changed'), {
+    ignore: (file) => {
+      for (const conversation of conversations.values()) {
+        const id = conversation.sessionId;
+        if (id && file.includes(id)) return true;
+      }
+      return false;
+    },
+  });
+  buildMenu();
+  createWindow();
+  app.on('activate', () => {
+    if (!BrowserWindow.getAllWindows().length) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  for (const conversation of conversations.values()) conversation.dispose();
+  conversations.clear();
+  if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('before-quit', () => {
+  if (stopWatching) {
+    stopWatching();
+    stopWatching = null;
+  }
+  for (const conversation of conversations.values()) conversation.dispose();
+  conversations.clear();
+});

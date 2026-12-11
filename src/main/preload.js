@@ -1,0 +1,99 @@
+'use strict';
+/** The only bridge between renderer and main: a small, explicit API surface. */
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+const invoke = (channel) => (payload) => ipcRenderer.invoke(channel, payload);
+
+contextBridge.exposeInMainWorld('api', {
+  bootstrap: invoke('app:bootstrap'),
+  setPrefs: invoke('prefs:set'),
+
+  listSessions: invoke('sessions:list'),
+  desktopGroups: invoke('desktop:groups'),
+  getTranscript: invoke('sessions:transcript'),
+  getSessionTree: invoke('sessions:tree'),
+  getToolCount: invoke('sessions:tool-count'),
+  getSubagentIndex: invoke('sessions:subagents'),
+  getSubagentTranscript: invoke('sessions:subagent-transcript'),
+  renameSession: invoke('sessions:rename'),
+  deleteSession: invoke('sessions:delete'),
+
+  startConversation: invoke('conv:start'),
+  sendMessage: invoke('conv:send'),
+  respondToPermission: invoke('conv:permission'),
+  interrupt: invoke('conv:interrupt'),
+  setPermissionMode: invoke('conv:permission-mode'),
+  setModel: invoke('conv:model'),
+  listModels: invoke('conv:models'),
+  disposeConversation: invoke('conv:dispose'),
+  getContextUsage: invoke('conv:context-usage'),
+  getMcpStatus: invoke('conv:mcp-status'),
+  toggleMcp: invoke('conv:mcp-toggle'),
+  listProviders: invoke('providers:list'),
+  saveProvider: invoke('providers:save'),
+  deleteProvider: invoke('providers:delete'),
+  importProviderEnv: invoke('providers:import-env'),
+  providerSignIn: invoke('providers:sign-in'),
+  summarizeChat: invoke('subagent:summarize'),
+  reviewDiff: invoke('subagent:review'),
+  searchChats: invoke('sessions:search'),
+  rankSearch: invoke('subagent:rank'),
+
+  /** Cost of background sub-agent work, for the spend panel. */
+  onSpend(handler) {
+    const listener = (_event, payload) => handler(payload);
+    ipcRenderer.on('spend', listener);
+    return () => ipcRenderer.removeListener('spend', listener);
+  },
+  compact: invoke('conv:compact'),
+  envInfo: invoke('env:info'),
+  keepAwake: invoke('power:keep-awake'),
+
+  pickFolder: invoke('dialog:pick-folder'),
+  pickFiles: invoke('dialog:pick-files'),
+  reveal: invoke('shell:reveal'),
+
+  /** Streamed conversation events. Returns an unsubscribe function. */
+  onConversationEvent(handler) {
+    const listener = (_event, payload) => handler(payload);
+    ipcRenderer.on('conv:event', listener);
+    return () => ipcRenderer.removeListener('conv:event', listener);
+  },
+
+  /** Fires when chat history changes on disk, from anywhere. */
+  onSessionsChanged(handler) {
+    const listener = () => handler();
+    ipcRenderer.on('sessions:changed', listener);
+    return () => ipcRenderer.removeListener('sessions:changed', listener);
+  },
+
+  /** Menu commands: 'new-chat' | 'pick-folder' | 'interrupt' | 'toggle-sidebar'. */
+  onMenuCommand(handler) {
+    const channels = [
+      'menu:new-chat',
+      'menu:pick-folder',
+      'menu:interrupt',
+      'menu:toggle-sidebar',
+      'menu:toggle-panel',
+      'menu:toggle-theme',
+      'menu:follow-system-theme',
+      'menu:review-stale',
+      'menu:show-archived',
+      'menu:mode-recent',
+      'menu:mode-project',
+      'menu:mode-group',
+      'menu:providers',
+      'menu:collapse-sidebar',
+      'menu:expand-groups',
+      'menu:collapse-steps',
+      'menu:expand-steps',
+    ];
+    const listeners = channels.map((channel) => {
+      const listener = () => handler(channel.replace('menu:', ''));
+      ipcRenderer.on(channel, listener);
+      return [channel, listener];
+    });
+    return () => listeners.forEach(([channel, listener]) => ipcRenderer.removeListener(channel, listener));
+  },
+});
