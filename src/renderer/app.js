@@ -3013,6 +3013,9 @@ const PROVIDER_FIELDS = {
     { key: 'disableBetas', label: 'Turn off experimental betas (some gateways reject them)', check: true },
   ],
 };
+/** Current Claude model ids, the {model} a name pattern expands to. */
+const CURRENT_MODEL_IDS = { opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', haiku: 'claude-haiku-5-5' };
+
 const MODEL_FIELDS = [
   { key: 'model', label: 'Default model', placeholder: 'leave empty for the CLI default' },
   { key: 'opusModel', label: 'Opus model id' },
@@ -3231,6 +3234,39 @@ function renderProviderForm(form, provider, data, { onSaved, onClose }) {
       const s = node('summary');
       s.textContent = 'Model names (optional)';
       models.appendChild(s);
+      // Gateways and clouds rename models (a vendor prefix, a version suffix).
+      // A pattern fills all three tiers at once from the current Claude ids.
+      const patternWrap = node('div', 'pf-pattern');
+      const pattern = text('', 'e.g. myvendor-{model}  or  {model}-v1');
+      const fill = node('button', 'btn btn-sm');
+      fill.textContent = 'Fill';
+      const preview = node('span', 'pf-hint');
+      const show = () => {
+        const p = pattern.value.trim();
+        preview.textContent = p.includes('{model}')
+          ? `Sonnet → ${p.replace('{model}', CURRENT_MODEL_IDS.sonnet)}`
+          : 'Use {model} where the Claude model id goes, e.g. claude-sonnet-5-5.';
+      };
+      pattern.addEventListener('input', show);
+      fill.addEventListener('click', (e) => {
+        e.preventDefault();
+        const p = pattern.value.trim();
+        if (!p.includes('{model}')) return show();
+        for (const tier of ['opus', 'sonnet', 'haiku']) {
+          // Keep a context marker such as [1m] that was on the old name.
+          const marker = /\[[^\]]+\]$/.exec(draft.fields[`${tier}Model`] || '')?.[0] || '';
+          draft.fields[`${tier}Model`] = p.replace('{model}', CURRENT_MODEL_IDS[tier]) + marker;
+        }
+        if (!draft.fields.model) draft.fields.model = draft.fields.sonnetModel;
+        renderTypeFields();
+      });
+      show();
+      const pl = node('span', 'pf-label');
+      pl.textContent = 'Name pattern';
+      const row = node('div', 'pf-row');
+      row.append(pattern, fill);
+      patternWrap.append(pl, row, preview);
+      models.appendChild(patternWrap);
       for (const spec of MODEL_FIELDS) {
         const wrap = node('label', 'pf-field');
         const l = node('span', 'pf-label');
@@ -3324,6 +3360,8 @@ async function selectProfile(profile) {
   if (!profile.ok) return showBanner(profile.reason, profile.remedy);
 
   state.profileId = profile.id;
+  state.models = [];
+  renderModelPicker();
   renderProfileSwitch();
   clearBanner();
   await bridge.setPrefs({ lastProfile: profile.id });
@@ -3503,8 +3541,10 @@ function renderModelPicker() {
   for (const m of known) {
     const opt = node('option');
     opt.value = m.value;
-    opt.textContent = m.label;
-    if (m.description) opt.title = m.description;
+    // On a gateway or cloud, show the provider's own name for the model too.
+    const real = m.resolved && m.resolved !== m.value && !m.label.includes(m.resolved) ? m.resolved : '';
+    opt.textContent = real ? `${m.label} · ${real}` : m.label;
+    opt.title = [m.description, real].filter(Boolean).join('\n');
     select.appendChild(opt);
   }
   select.value = current;
@@ -3520,9 +3560,12 @@ function renderModelPicker() {
 }
 
 async function loadModels() {
-  if (!state.conversationId || state.models.length) return;
+  const current = state.activeProfileId || state.profileId;
+  // Each provider has its own list; reload after a switch instead of showing the last one's.
+  if (!state.conversationId || (state.models.length && state.modelsFor === current)) return;
   const result = await bridge.listModels({ conversationId: state.conversationId });
   if (result.ok && result.models.length) {
+    state.modelsFor = state.activeProfileId || state.profileId;
     state.models = result.models;
     renderModelPicker();
   }

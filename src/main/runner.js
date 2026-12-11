@@ -472,6 +472,7 @@ class Conversation {
       return ((await this.query.supportedModels()) || []).map((m) => ({
         value: m.value,
         label: m.displayName || m.value,
+        resolved: m.resolvedModel || '',
         description: m.description || '',
         efforts: m.supportsEffort ? m.supportedEffortLevels || [] : [],
       }));

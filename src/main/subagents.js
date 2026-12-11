@@ -14,7 +14,7 @@
  * Never use one to edit files the main chat may be touching.
  */
 
-const { resolveProfile } = require('./profiles');
+const { resolveProfile, modelFor } = require('./profiles');
 const { claudeBinary } = require('./cli-binary');
 
 let sdkPromise = null;
@@ -50,7 +50,6 @@ async function runNow({ prompt, system, model = 'haiku', tools = [], cwd, profil
   const executable = claudeBinary();
   const abortController = new AbortController();
   const timer = setTimeout(() => abortController.abort(), timeoutMs);
-  const allowed = new Set(tools);
 
   try {
     const q = query({
@@ -59,7 +58,8 @@ async function runNow({ prompt, system, model = 'haiku', tools = [], cwd, profil
         cwd: cwd || require('node:os').homedir(),
         env,
         ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
-        model,
+        // The provider's own name for the tier, e.g. a gateway's prefixed id.
+        model: modelFor(profileId, model),
         effort: 'low',
         systemPrompt: system,
         tools,
@@ -70,8 +70,9 @@ async function runNow({ prompt, system, model = 'haiku', tools = [], cwd, profil
         persistSession: false,
         maxTurns,
         abortController,
-        canUseTool: async (name) =>
-          allowed.has(name) ? { behavior: 'allow' } : { behavior: 'deny', message: 'That tool is not available here.' },
+        // `tools` is the whole tool set and `allowedTools` approves exactly
+        // those, so no permission callback is needed (the SDK warns if one
+        // is set alongside: it would never be asked).
       },
     });
     let text = '';
@@ -116,7 +117,7 @@ function reviewDiff({ profileId, cwd, filePath, diff }) {
     tools: ['Read', 'Grep', 'Glob'],
     maxTurns: 6,
     system:
-      'You review one code change. You may read files around it to check callers and context; you cannot edit. '
+      'You review one code change. Open the file and check its callers before you judge; you cannot edit. '
       + 'Reply with at most 5 bullets, most important first: bugs, broken callers, missed cases, risky behaviour. '
       + 'If it looks right, say so in one line. No preamble, no praise, no restating the diff.',
     prompt: `File: ${filePath}\n\nUnified diff:\n${diff}`,

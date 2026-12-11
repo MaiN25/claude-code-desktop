@@ -291,6 +291,17 @@ function resolveProfile(id, { check = false } = {}) {
   return { profile, env, extraArgs, warnings };
 }
 
+/**
+ * The model name to send for a tier ('opus' | 'sonnet' | 'haiku') on a
+ * provider. Gateways and clouds name models their own way (a prefix, a
+ * version suffix), so a tier maps to the provider's own name when one is set,
+ * else to its default model, else stays the alias the CLI understands.
+ */
+function modelFor(id, tier) {
+  const f = getProvider(id)?.fields || {};
+  return f[`${tier}Model`] || f.model || tier;
+}
+
 /** Which providers can run right now, for the picker. No secrets in the result. */
 function profileHealth() {
   return listProfiles().map((p) => {
@@ -421,6 +432,7 @@ module.exports = {
   resolveProfile,
   configDirOf,
   getProvider,
+  modelFor,
   describeProviders,
   saveProvider,
   deleteProvider,
