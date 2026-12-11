@@ -63,6 +63,8 @@ const state = {
   effort: null,
   /** Models the backend offers, filled once a chat is attached. */
   models: [],
+  /** Branches made here: child session key -> the chat it came from. */
+  forks: {},
   /** Chats in the compressed archive: [{ key, title, cwd, before, after, ... }]. */
   compressed: [],
   /** Chats still running in the background: conversationId -> parked view. */
@@ -432,14 +434,21 @@ function quotedCard(name, text) {
  * command, a compaction summary — so each can be collapsed on its own instead
  * of running together into one unreadable block.
  */
-function addUserMessage(text, laneKey, parts = null) {
+function addUserMessage(text, laneKey, parts = null, meta = {}) {
   sealSteps(laneKey);
+  const main = (laneKey || MAIN_LANE) === MAIN_LANE;
   if (!parts || !parts.length) {
-    appendTurn(laneKey, userBubble(text));
+    const turn = appendTurn(laneKey, userBubble(text));
+    if (main) addMessageActions(turn, { role: 'user', text, ...meta });
     return;
   }
+  let first = true;
   for (const part of parts) {
-    if (part.kind === 'text') appendTurn(laneKey, userBubble(part.text));
+    if (part.kind === 'text') {
+      const turn = appendTurn(laneKey, userBubble(part.text));
+      if (main && first) addMessageActions(turn, { role: 'user', text, ...meta });
+      first = false;
+    }
     else if (part.kind === 'paste') appendTurn(laneKey, quotedCard('Pasted text', part.text));
     else if (part.kind === 'peer') appendTurn(laneKey, quotedCard('From another session', part.text));
     else if (part.kind === 'compact') appendTurn(laneKey, quotedCard('Earlier conversation, compacted', part.text));
@@ -635,10 +644,12 @@ function addDelta(laneKey, channel, text) {
 }
 
 /** Final text for a block: replaces whatever streamed, then seals the bubble. */
-function addAssistantText(text, laneKey, kind = 'text') {
+function addAssistantText(text, laneKey, kind = 'text', meta = {}) {
   const lane = laneFor(laneKey);
+  const main = lane.key === MAIN_LANE && kind === 'text';
   if (lane.stream && lane.stream.kind === kind) {
     const s = lane.stream;
+    if (main) addMessageActions(s.target.closest('.turn'), { role: 'assistant', text, ...meta });
     s.raw = text;
     // One full render at the end, so lists and tables split by the streaming
     // pieces come out as the single blocks they are.
@@ -658,8 +669,170 @@ function addAssistantText(text, laneKey, kind = 'text') {
   } else {
     sealSteps(laneKey);
     const bubble = node('div', 'bubble-assistant md', renderMarkdown(text));
-    appendTurn(laneKey, bubble);
+    const turn = appendTurn(laneKey, bubble);
+    if (main) addMessageActions(turn, { role: 'assistant', text, ...meta });
   }
+}
+
+/* ------------------------- fork, rewind and edit ------------------------- */
+
+/**
+ * Hover actions under a message. Every one of them branches: the original
+ * chat is never cut short or rewritten, so nothing here loses history.
+ */
+function addMessageActions(turn, meta) {
+  if (!turn || turn.querySelector(':scope > .msg-actions')) return;
+  const bar = node('div', `msg-actions ${meta.role}`);
+  const action = (label, title, run) => {
+    const b = node('button', 'msg-action');
+    b.textContent = label;
+    b.title = title;
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      run();
+    });
+    bar.appendChild(b);
+  };
+  if (meta.role === 'user') {
+    action('Edit', 'Edit and resend as a new branch; the original stays', () => editMessage(turn, meta));
+    action('Rewind', 'Go back to before this message, optionally restoring files', () => rewindTo(meta));
+  }
+  action('Fork', meta.role === 'user' ? 'New chat with the history before this message' : 'New chat with the history up to here', () =>
+    forkFrom(meta),
+  );
+  turn.appendChild(bar);
+}
+
+/** Ids for a message, looking them up in the transcript when it arrived live. */
+async function resolveMeta(meta) {
+  if (meta.uuid && (meta.role !== 'user' || meta.parentUuid !== undefined)) return meta;
+  if (!state.activeSessionId) return null;
+  const r = await bridge.locateMessage({ profileId: state.activeProfileId || state.profileId, sessionId: state.activeSessionId, role: meta.role, text: meta.text });
+  return r.ok && r.found ? { ...meta, ...r.found } : null;
+}
+
+/**
+ * Make the branch and open it. It inherits this chat's model, effort and
+ * connectors: the same request prefix is what lets the prompt cache serve
+ * the shared history instead of paying to write it again.
+ */
+async function branchAt(upTo, leg, suffix) {
+  const profileId = state.activeProfileId || state.profileId;
+  const parentKey = `${profileId}:${state.activeSessionId}`;
+  const title = `${currentTitle()} (${suffix})`;
+  const r = await bridge.forkSession({ profileId, sessionId: leg || state.activeSessionId, upTo, title });
+  if (!r.ok) {
+    showBanner(r.error, r.remedy);
+    return null;
+  }
+  const childKey = `${profileId}:${r.sessionId}`;
+  state.forks[childKey] = parentKey;
+  const off = offSet();
+  if (off.size) state.mcpOff[childKey] = [...off];
+  bridge.setPrefs({ forks: state.forks, mcpOff: state.mcpOff });
+  const cwd = state.cwd;
+  state.sidebarSig = '';
+  await refreshSessions();
+  const session = state.sessionsByKey.get(childKey) || { profileId, sessionId: r.sessionId, cwd, title, lastModified: Date.now() };
+  await openSession(session);
+  return session;
+}
+
+async function forkFrom(meta) {
+  const m = await resolveMeta(meta);
+  if (!m) return showBanner('Could not find that message in the saved chat yet.', 'Wait for the reply to finish, then try again.');
+  // Forking at your message means "before it": the branch ends with the reply you answered.
+  const upTo = m.role === 'user' ? m.parentUuid : m.uuid;
+  if (m.role === 'user' && !upTo) return newChat({ keepFolder: true, notice: 'That was the first message, so the fork starts empty.' });
+  await branchAt(upTo, m.leg, 'fork');
+}
+
+function editMessage(turn, meta) {
+  if (state.busy) return showBanner('Wait for the reply to finish before editing.', 'Or stop it with ⌘.');
+  const bubble = turn.querySelector('.bubble-user');
+  if (!bubble || turn.querySelector('.edit-box')) return;
+  const box = node('div', 'edit-box');
+  const area = node('textarea', 'input');
+  area.value = meta.text;
+  area.rows = Math.min(10, Math.max(2, meta.text.split('\n').length));
+  const actions = node('div', 'edit-actions');
+  const cancel = node('button', 'btn btn-ghost btn-sm');
+  cancel.textContent = 'Cancel';
+  const save = node('button', 'btn btn-accent btn-sm');
+  save.textContent = 'Send as new branch';
+  actions.append(cancel, save);
+  box.append(area, actions);
+  bubble.hidden = true;
+  turn.insertBefore(box, bubble.nextSibling);
+  area.focus();
+  const done = () => {
+    box.remove();
+    bubble.hidden = false;
+  };
+  cancel.addEventListener('click', done);
+  area.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') done();
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) save.click();
+  });
+  save.addEventListener('click', async () => {
+    const text = area.value.trim();
+    if (!text) return;
+    save.disabled = true;
+    const m = await resolveMeta(meta);
+    if (!m) {
+      save.disabled = false;
+      return showBanner('Could not find that message in the saved chat yet.');
+    }
+    done();
+    if (m.parentUuid) {
+      if (!(await branchAt(m.parentUuid, m.leg, 'edited'))) return;
+    } else {
+      await newChat({ keepFolder: true });
+    }
+    dom.input.value = text;
+    resizeInput();
+    send();
+  });
+}
+
+/**
+ * Rewind to before one of your messages: a branch that ends just before it,
+ * with your words back in the box. Optionally files go back too, to how they
+ * were when you sent it (from the checkpoints taken before each edit).
+ */
+async function rewindTo(meta) {
+  if (state.busy) return showBanner('Wait for the reply to finish, or stop it with ⌘., before rewinding.');
+  const m = await resolveMeta(meta);
+  if (!m) return showBanner('Could not find that message in the saved chat yet.');
+  let preview = null;
+  if (state.conversationId || (await ensureConversation())) {
+    const r = await bridge.rewindFiles({ conversationId: state.conversationId, userMessageId: m.uuid, dryRun: true });
+    if (r.ok && r.canRewind) preview = r;
+  }
+  const files = preview?.filesChanged?.length || 0;
+  const choice = await openDialog({
+    title: 'Rewind to before this message?',
+    body: files
+      ? `A new branch starts just before it, with your message back in the box. Files can also go back: ${files} file${files === 1 ? '' : 's'} changed since (+${preview.insertions || 0} −${preview.deletions || 0}).`
+      : 'A new branch starts just before it, with your message back in the box. No file changes since then can be restored (none were made, or this chat started before checkpoints were on).',
+    okLabel: 'Rewind chat',
+    extraLabel: files ? 'Rewind chat and files' : null,
+  });
+  if (!choice) return;
+  if (choice.action === 'extra') {
+    const r = await bridge.rewindFiles({ conversationId: state.conversationId, userMessageId: m.uuid });
+    if (!r.ok || !r.canRewind) return showBanner(`Files were not restored: ${r.error || 'no checkpoint for that message'}.`);
+    addNotice(`Restored ${r.filesChanged?.length || 0} file(s) to how they were at that message.`);
+  }
+  if (m.parentUuid) {
+    if (!(await branchAt(m.parentUuid, m.leg, 'rewound'))) return;
+  } else {
+    await newChat({ keepFolder: true });
+  }
+  dom.input.value = m.text;
+  resizeInput();
+  saveDraft(m.text);
+  dom.input.focus();
 }
 
 function addToolUse(toolId, name, input, laneKey) {
@@ -1310,9 +1483,9 @@ function renderStoredTurns(turns, laneKey) {
   for (const turn of turns) {
     if (turn.role === 'user') {
       if (main) finishTurnGroup(laneKey);
-      addUserMessage(turn.text, laneKey, turn.parts);
+      addUserMessage(turn.text, laneKey, turn.parts, { uuid: turn.uuid, parentUuid: turn.parentUuid, leg: turn.leg });
       if (main) startTurnGroup(laneKey);
-    } else if (turn.role === 'assistant') addAssistantText(turn.text, laneKey);
+    } else if (turn.role === 'assistant') addAssistantText(turn.text, laneKey, 'text', { uuid: turn.uuid, leg: turn.leg });
     else if (turn.role === 'thinking') addAssistantText(turn.text, laneKey, 'thinking');
     else if (turn.role === 'tool-use') addToolUse(turn.toolId, turn.name, turn.input, laneKey);
     else if (turn.role === 'tool-result') addToolResult(turn.toolId, turn.text, turn.isError, laneKey);
@@ -1870,8 +2043,8 @@ function sessionMenuItems(session) {
     action: () => setArchived([key], !archived),
   });
   items.push({
-    label: 'Compress and archive…',
-    action: () => compressSessions([session]),
+    label: 'Done (archive and compress)…',
+    action: () => markDone([session]),
   });
   items.push({
     label: session.aiSummary ? 'Refresh summary' : 'Summarize chat',
@@ -2331,53 +2504,9 @@ function wireResizer(handle, which) {
 /* ------------------------------ archiving ------------------------------ */
 
 /** A chat untouched for this long is offered for archiving. */
-const STALE_DAYS = 4;
+const STALE_DAYS = 7;
 const STALE_MS = STALE_DAYS * 24 * 60 * 60 * 1000;
 
-/**
- * Chats you archived in Claude Desktop, offered for archiving here.
- *
- * The Desktop store records an archive flag and this app was reading it and
- * throwing it away, so chats put away there came back. It is offered rather
- * than applied: 44 chats on this machine carry the flag, and hiding that many
- * without asking is not a decision to make on someone's behalf. Asked once —
- * every chat offered is remembered either way, so a No stays No and
- * unarchiving one here is not undone by the next refresh.
- */
-async function offerDesktopArchiving() {
-  const pending = state.sessions.filter(
-    (s) => s.archivedInDesktop
-      && !state.desktopArchiveSeen.has(sessionKey(s))
-      && !state.archived.has(sessionKey(s)),
-  );
-  if (!pending.length) return;
-
-  const remember = async () => {
-    for (const session of pending) state.desktopArchiveSeen.add(sessionKey(session));
-    await bridge.setPrefs({
-      archived: [...state.archived],
-      desktopArchiveSeen: [...state.desktopArchiveSeen],
-    });
-  };
-
-  const result = await openDialog({
-    title: `Archive ${pending.length} chat${pending.length === 1 ? '' : 's'} you archived in Claude Desktop?`,
-    body: 'These are archived in Claude Desktop but not here. Archiving only hides them from the lists — nothing is deleted, and you can bring any of them back from Groups › Archived.',
-    okLabel: 'Archive selected',
-    items: pending.map((session) => ({
-      key: sessionKey(session),
-      label: session.title,
-      sub: `${relativeTime(session.lastModified)} · ${shortPath(session.cwd)}`,
-    })),
-  });
-  if (!result) {
-    await remember();
-    return;
-  }
-  for (const key of new Set(result.keys)) state.archived.add(key);
-  await remember();
-  renderSessions();
-}
 
 const isArchived = (session) => state.archived.has(sessionKey(session));
 
@@ -2391,6 +2520,9 @@ function staleSessions() {
     .filter((session) => {
       const key = sessionKey(session);
       if (state.archived.has(key)) return false;
+      if (state.pinned.has(key)) return false;
+      if (key === `${state.activeProfileId}:${state.activeSessionId}`) return false;
+      if (findView((v) => `${v.saved.activeProfileId || v.saved.profileId}:${v.saved.activeSessionId}` === key)) return false;
       if (now - session.lastModified < STALE_MS) return false;
       const decision = state.archiveDecisions[key];
       if (decision?.action === 'keep') return false;
@@ -2414,53 +2546,193 @@ async function setArchived(keys, archived) {
  * Ask about every idle chat at once. One prompt per chat would mean dozens of
  * dialogs on a busy history, so they are offered as a single checklist.
  */
-async function promptStale({ manual = false } = {}) {
+/** Kept for the View menu's old name: opens the Tidy up review. */
+const promptStale = () => openTidyUp();
+
+/** Chats Claude Desktop archived that this app has not yet followed. */
+const desktopArchivedPending = () =>
+  state.sessions.filter((s) => s.archivedInDesktop && !state.archived.has(sessionKey(s)) && !state.desktopArchiveSeen.has(sessionKey(s)));
+
+/** The quiet sidebar link that replaces the launch pop-up. */
+function renderTidyLink() {
+  const link = el('tidy-link');
+  if (!link) return;
+  const n = staleSessions().length + desktopArchivedPending().length;
+  link.hidden = !n;
+  link.textContent = `${n} idle · Tidy up`;
+}
+
+const TIDY_BUCKETS = [
+  { label: 'Idle over a month', min: 30 },
+  { label: 'Idle 2–4 weeks', min: 14 },
+  { label: `Idle ${STALE_DAYS}–14 days`, min: STALE_DAYS },
+];
+
+/**
+ * Review idle chats in one place, when you choose to: each can be kept,
+ * archived (hidden, nothing deleted) or marked Done (archived, compressed,
+ * and its worktree offered for removal when that is safe). Nothing happens
+ * until Apply.
+ */
+function openTidyUp() {
   const stale = staleSessions();
-  if (!stale.length) {
-    if (manual) {
-      await openDialog({
-        title: 'Nothing to archive',
-        body: `No chat has been idle for ${STALE_DAYS} days.`,
-        okLabel: 'OK',
-      });
+  const fromDesktop = desktopArchivedPending();
+  const backdrop = node('div', 'providers-backdrop');
+  const sheet = node('div', 'providers-sheet worktrees-sheet');
+  backdrop.appendChild(sheet);
+  document.body.appendChild(backdrop);
+  const close = () => backdrop.remove();
+  backdrop.addEventListener('mousedown', (e) => e.target === backdrop && close());
+  backdrop.addEventListener('keydown', (e) => e.key === 'Escape' && close());
+
+  const head = node('div', 'providers-head');
+  const h = node('h2');
+  h.textContent = 'Tidy up idle chats';
+  const x = node('button', 'icon-btn');
+  x.textContent = '✕';
+  x.addEventListener('click', close);
+  head.append(h, x);
+  const sub = node('p', 'muted small');
+  sub.textContent = stale.length || fromDesktop.length
+    ? 'Archive hides a chat (nothing deleted). Done also compresses it to about a third and offers to remove its worktree when nothing in it would be lost. Pinned chats never show here.'
+    : `No chat has been idle for ${STALE_DAYS} days. Nothing to tidy.`;
+  sheet.append(head, sub);
+
+  const choice = new Map(); // key -> 'keep' | 'archive' | 'done'
+  const list = node('div', 'wt-list');
+  const now = Date.now();
+  const section = (label, sessions, defaultAction) => {
+    if (!sessions.length) return;
+    const bar = node('div', 'tidy-section');
+    const name = node('span', 'session-group');
+    name.textContent = `${label} · ${sessions.length}`;
+    const all = node('select', 'meta-select');
+    for (const [v, t] of [['', 'Set all…'], ['keep', 'Keep all'], ['archive', 'Archive all'], ['done', 'Done all']]) {
+      const o = node('option');
+      o.value = v;
+      o.textContent = t;
+      all.appendChild(o);
     }
-    return;
+    bar.append(name, all);
+    list.appendChild(bar);
+    const selects = [];
+    for (const s of sessions) {
+      const key = sessionKey(s);
+      choice.set(key, defaultAction);
+      const row = node('div', 'tidy-row');
+      const title = node('span', 'wt-name');
+      title.textContent = s.title;
+      const meta = node('span', 'wt-meta');
+      const wt = worktreeNameOf(s.cwd);
+      meta.textContent = [relativeTime(s.lastModified), shortPath(s.cwd), s.fileSize ? bytes(s.fileSize) : '', wt ? `worktree ${wt}` : '']
+        .filter(Boolean)
+        .join(' · ');
+      const pick = node('select', 'meta-select');
+      for (const [v, t] of [['keep', 'Keep'], ['archive', 'Archive'], ['done', 'Done']]) {
+        const o = node('option');
+        o.value = v;
+        o.textContent = t;
+        pick.appendChild(o);
+      }
+      pick.value = defaultAction;
+      pick.addEventListener('change', () => {
+        choice.set(key, pick.value);
+        update();
+      });
+      selects.push([key, pick]);
+      const text = node('div', 'tidy-text');
+      text.append(title, meta);
+      row.append(text, pick);
+      list.appendChild(row);
+    }
+    all.addEventListener('change', () => {
+      if (!all.value) return;
+      for (const [key, pick] of selects) {
+        pick.value = all.value;
+        choice.set(key, all.value);
+      }
+      all.value = '';
+      update();
+    });
+  };
+  section('Archived in Claude Desktop', fromDesktop, 'archive');
+  for (const bucket of TIDY_BUCKETS) {
+    const upper = TIDY_BUCKETS[TIDY_BUCKETS.indexOf(bucket) - 1]?.min ?? Infinity;
+    section(bucket.label, stale.filter((s) => {
+      const days = (now - s.lastModified) / 86400000;
+      return days >= bucket.min && days < upper;
+    }), 'keep');
   }
+  sheet.appendChild(list);
 
-  const result = await openDialog({
-    title: `Archive ${stale.length} idle chat${stale.length === 1 ? '' : 's'}?`,
-    body: `These have had no activity for ${STALE_DAYS} days or more. Archiving only hides them from the lists — nothing is deleted, and you can bring any of them back from Groups › Archived.`,
-    okLabel: 'Archive selected',
-    items: stale.map((session) => ({
-      key: sessionKey(session),
-      label: session.title,
-      sub: `${relativeTime(session.lastModified)} · ${shortPath(session.cwd)}`,
-    })),
-    extraLabel: 'Never ask for these',
-  });
-  if (!result) {
-    // "Cancel" means not now: go quiet for another cutoff.
+  const actions = node('div', 'pf-actions');
+  const snooze = node('button', 'btn btn-ghost btn-sm');
+  snooze.textContent = 'Not now';
+  snooze.title = 'Hide the Tidy up link for these until another week passes';
+  const spacer = node('div', 'spacer');
+  const apply = node('button', 'btn btn-accent btn-sm');
+  const update = () => {
+    const counts = { archive: 0, done: 0 };
+    for (const v of choice.values()) if (v in counts) counts[v] += 1;
+    apply.disabled = !counts.archive && !counts.done;
+    apply.textContent = apply.disabled ? 'Apply' : `Apply · ${counts.archive} archive, ${counts.done} done`;
+  };
+  update();
+  snooze.addEventListener('click', async () => {
     const at = Date.now();
-    for (const session of stale) state.archiveDecisions[sessionKey(session)] = { action: 'snooze', at };
+    for (const s of stale) state.archiveDecisions[sessionKey(s)] = { action: 'snooze', at };
     await saveArchive();
-    return;
-  }
+    close();
+    renderTidyLink();
+  });
+  apply.addEventListener('click', async () => {
+    const at = Date.now();
+    const done = [];
+    for (const [key, v] of choice) {
+      state.desktopArchiveSeen.add(key);
+      if (v === 'keep') state.archiveDecisions[key] = { action: 'keep', at };
+      if (v === 'archive' || v === 'done') state.archived.add(key);
+      if (v === 'done') done.push(state.sessionsByKey.get(key));
+    }
+    await saveArchive();
+    bridge.setPrefs({ desktopArchiveSeen: [...state.desktopArchiveSeen] });
+    close();
+    renderSessions();
+    if (done.filter(Boolean).length) await markDone(done.filter(Boolean), { confirm: false });
+  });
+  actions.append(snooze, spacer, apply);
+  sheet.appendChild(actions);
+}
 
-  const chosen = new Set(result.keys);
-  const at = Date.now();
-  if (result.action === 'extra') {
-    // Ticked chats are the ones to stop asking about.
-    for (const key of chosen) state.archiveDecisions[key] = { action: 'keep', at };
-    await saveArchive();
-    return;
-  }
-  for (const session of stale) {
-    const key = sessionKey(session);
-    if (chosen.has(key)) state.archived.add(key);
-    else state.archiveDecisions[key] = { action: 'snooze', at };
-  }
+/**
+ * Done with a chat: archive it, compress its transcripts, and offer to remove
+ * the worktree it ran in when nothing there would be lost.
+ */
+async function markDone(sessions, { confirm = true } = {}) {
+  for (const s of sessions) state.archived.add(sessionKey(s));
   await saveArchive();
   renderSessions();
+  await compressSessions(sessions, { confirm });
+  const keys = new Set(sessions.map(sessionKey));
+  if (!sessions.some((s) => worktreeNameOf(s.cwd))) return;
+  const scan = await bridge.scanWorktrees();
+  if (!scan.ok) return;
+  const safe = scan.items.filter((i) => i.action !== 'keep' && i.chats.some((c) => keys.has(c.key)));
+  const kept = scan.items.filter((i) => i.action === 'keep' && i.chats.some((c) => keys.has(c.key)));
+  if (!safe.length) {
+    if (kept.length) showBanner(`Kept ${kept.length} worktree${kept.length === 1 ? '' : 's'}: ${kept[0].reasons.join(', ')}.`);
+    return;
+  }
+  const size = safe.reduce((n, i) => n + (i.size || 0), 0);
+  const ok = await askConfirm(
+    `Also remove ${safe.length} worktree${safe.length === 1 ? '' : 's'}?`,
+    `${safe.map((i) => i.branch || i.path.split('/').pop()).join(', ')} (${bytes(size)}). Nothing uncommitted, every commit is on a remote, and no chat runs there. Removal is never forced.`,
+    'Remove worktrees',
+  );
+  if (!ok) return;
+  const r = await bridge.removeWorktrees({ items: safe.map(({ repo, path, branch }) => ({ repo, path, branch })) });
+  const removed = r.ok ? r.results.filter((x) => x.ok).length : 0;
+  showBanner(`Removed ${removed} worktree${removed === 1 ? '' : 's'}.`);
 }
 
 /* --------------------------- groups (disclosure tree) --------------------------- */
@@ -2912,6 +3184,7 @@ function renderSessions() {
     counts.push(`${state.parentByChild.size} linked`);
   }
   dom.sessionCount.textContent = counts.join(' · ');
+  renderTidyLink();
 
   for (const button of dom.sidebarModes.querySelectorAll('button')) {
     button.classList.toggle('active', button.dataset.mode === state.sidebarMode);
@@ -2981,6 +3254,12 @@ async function refreshSessionTree() {
       .map((c) => `${parent.profileId}:${c.sessionId}`)
       .filter((k) => state.sessionsByKey.has(k) && state.parentByChild.get(k) === key);
     if (kids.length) state.childrenByParent.set(key, kids);
+  }
+  // Branches made by fork, rewind or edit sit under the chat they came from.
+  for (const [child, parent] of Object.entries(state.forks)) {
+    if (!state.sessionsByKey.has(child) || !state.sessionsByKey.has(parent) || state.parentByChild.has(child)) continue;
+    state.parentByChild.set(child, parent);
+    state.childrenByParent.set(parent, [...(state.childrenByParent.get(parent) || []), child]);
   }
   renderSessions();
 }
@@ -4282,11 +4561,11 @@ async function refreshCompressed() {
  * Compress chats you are done with: their transcripts shrink to about a third
  * and they leave Claude Code's and Claude Desktop's lists until restored.
  */
-async function compressSessions(list) {
+async function compressSessions(list, { confirm = true } = {}) {
   const items = list.filter((s) => !(state.activeSessionId === s.sessionId && state.conversationId));
   if (!items.length) return showBanner('Nothing to compress.', list.length ? 'Close the open chat first.' : 'Archive some chats first.');
   const size = items.reduce((n, s) => n + (s.fileSize || 0), 0);
-  const ok = await askConfirm(
+  const ok = !confirm || await askConfirm(
     `Compress ${items.length} chat${items.length === 1 ? '' : 's'}?`,
     `Their transcripts${size ? ` (about ${bytes(size)})` : ''} are gzipped in place to roughly a third. They disappear from Claude Code and Claude Desktop until you restore them from Archived → Compressed. Each file is checked before its original is removed.`,
     'Compress',
@@ -4535,7 +4814,7 @@ function handleConversationEvent(event) {
       addDelta(lane, event.channel, event.text);
       break;
     case 'assistant-text':
-      addAssistantText(event.text, lane);
+      addAssistantText(event.text, lane, 'text', { uuid: event.uuid || null, leg: state.activeSessionId });
       break;
     case 'assistant-thinking':
       addAssistantText(event.text, lane, 'thinking');
@@ -4738,6 +5017,7 @@ dom.sidebarModes.addEventListener('click', (e) => {
 
 dom.newGroup.addEventListener('click', () => createGroup());
 dom.collapseAll.addEventListener('click', collapseSidebar);
+el('tidy-link').addEventListener('click', openTidyUp);
 el('fold-btn').addEventListener('click', (e) => setTranscriptOpen(e.altKey));
 
 // The menu is a floating element, so anything that moves or defocuses it closes it.
@@ -4809,6 +5089,7 @@ document.addEventListener('click', (e) => {
   state.showArchived = Boolean(boot.showArchived);
   state.archived = new Set(boot.archived || []);
   state.pinned = new Set(boot.pinned || []);
+  state.forks = boot.forks || {};
   state.mcpOff = boot.mcpOff || {};
   state.spend = boot.spend || {};
   state.chosenModel = boot.model || null;
@@ -4859,8 +5140,9 @@ document.addEventListener('click', (e) => {
   // Claude Desktop already archived is offered first, so the two prompts do
   // not arrive together and the idle list does not re-offer the same chats.
   setTimeout(async () => {
+    // No pop-ups at launch: idle chats and Desktop archives wait behind the
+    // sidebar's Tidy up link until you choose to look.
     await importDesktopGroups();
-    await offerDesktopArchiving();
-    await promptStale();
+    renderTidyLink();
   }, 900);
 })();

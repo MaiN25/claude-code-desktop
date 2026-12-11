@@ -263,11 +263,17 @@ function normalize(messages, { mainThreadOnly = false } = {}) {
           role: 'user',
           text: parts.filter((p) => p.kind === 'text').map((p) => p.text).join('\n'),
           parts,
+          // Where this message sits, for fork, rewind and edit.
+          uuid: entry.uuid || null,
+          parentUuid: entry.parentUuid || null,
+          leg: entry.sessionId || null,
         });
       }
     } else if (entry.type === 'assistant') {
       for (const block of Array.isArray(content) ? content : []) {
-        if (block.type === 'text' && block.text.trim()) out.push({ role: 'assistant', text: block.text });
+        if (block.type === 'text' && block.text.trim()) {
+          out.push({ role: 'assistant', text: block.text, uuid: entry.uuid || null, leg: entry.sessionId || null });
+        }
         else if (block.type === 'thinking') out.push({ role: 'thinking', text: block.thinking });
         else if (block.type === 'tool_use') {
           out.push({ role: 'tool-use', toolId: block.id, name: block.name, input: block.input });
@@ -535,7 +541,41 @@ async function searchText(sessions, term, { perChat = 2, signal } = {}) {
   return hits.sort((a, b) => b.count - a.count);
 }
 
+/**
+ * Find a message in a chat's transcripts by its text, for a live chat whose
+ * turns arrived without ids. The last match wins: it is the most recent.
+ * Returns { uuid, parentUuid, leg } or null.
+ */
+async function locate(profileId, sessionId, { role, text }) {
+  const want = String(text || '').trim();
+  if (!want) return null;
+  let legOf = new Map();
+  try {
+    ({ legOf } = chats.readChats());
+  } catch {
+    /* no desktop store */
+  }
+  let found = null;
+  for (const leg of chats.chainLegs(sessionId, legOf)) {
+    const file = transcriptPath(profileId, leg);
+    if (!file) continue;
+    for (const entry of await readTranscriptFileAsync(file, { limit: 0 })) {
+      for (const turn of normalize([entry], { mainThreadOnly: true })) {
+        if (turn.role === role && turn.text.trim() === want) found = { uuid: turn.uuid, parentUuid: turn.parentUuid || null, leg: turn.leg || leg };
+      }
+    }
+  }
+  return found;
+}
+
+/** A new chat holding this one's history up to (and including) `upTo`. */
+function fork(profileId, sessionId, { upTo, title } = {}) {
+  return withProfile(profileId, ({ forkSession }) => forkSession(sessionId, { ...(upTo ? { upToMessageId: upTo } : {}), ...(title ? { title } : {}) }));
+}
+
 module.exports = {
+  locate,
+  fork,
   openingExcerpt,
   searchText,
   listAll,

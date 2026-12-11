@@ -351,6 +351,7 @@ ipcMain.handle('app:bootstrap', async () => {
     openRows: prefs.openRows || [],
     archived: prefs.archived || [],
     pinned: prefs.pinned || [],
+    forks: prefs.forks && typeof prefs.forks === 'object' ? prefs.forks : {},
     mcpOff: prefs.mcpOff && typeof prefs.mcpOff === 'object' ? prefs.mcpOff : {},
     spend: prefs.spend && typeof prefs.spend === 'object' ? prefs.spend : {},
     desktopArchiveSeen: prefs.desktopArchiveSeen || [],
@@ -630,6 +631,29 @@ ipcMain.handle('subagent:rank', async (_e, { profileId, question, candidates }) 
   } catch (err) {
     return fail(err);
   }
+});
+
+ipcMain.handle('sessions:locate', async (_e, { profileId, sessionId, role, text }) => {
+  try {
+    return { ok: true, found: await sessions.locate(profileId, sessionId, { role, text }) };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+ipcMain.handle('sessions:fork', async (_e, { profileId, sessionId, upTo, title }) => {
+  try {
+    const result = await sessions.fork(profileId, sessionId, { upTo, title });
+    return { ok: true, sessionId: result.sessionId };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+ipcMain.handle('conv:rewind-files', async (_e, { conversationId, userMessageId, dryRun }) => {
+  const conversation = conversations.get(conversationId);
+  if (!conversation) return { ok: false, error: 'That chat is no longer running.' };
+  return { ok: true, ...(await conversation.rewindFiles(userMessageId, { dryRun: Boolean(dryRun) })) };
 });
 
 ipcMain.handle('sessions:rename', async (_e, { profileId, sessionId, title }) => {

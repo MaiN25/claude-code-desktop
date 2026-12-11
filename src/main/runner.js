@@ -164,6 +164,9 @@ class Conversation {
         ...(this.model ? { model: this.model } : {}),
         ...(this.effort ? { effort: this.effort } : {}),
         includePartialMessages: true,
+        // Back up each file before Claude changes it, so a rewind can put
+        // files back the way they were at any of your messages.
+        enableFileCheckpointing: true,
         // Match the CLI: load user/project/local settings, CLAUDE.md, plugins, skills.
         settingSources: ['user', 'project', 'local'],
         canUseTool: (toolName, input, opts) => this.#askPermission(toolName, input, opts),
@@ -324,7 +327,7 @@ class Conversation {
       case 'assistant': {
         for (const block of message.message.content || []) {
           if (block.type === 'text') {
-            this.#emit({ kind: 'assistant-text', text: block.text, lane });
+            this.#emit({ kind: 'assistant-text', text: block.text, lane, uuid: message.uuid || null });
           } else if (block.type === 'thinking') {
             this.#emit({ kind: 'assistant-thinking', text: block.thinking, lane });
           } else if (block.type === 'tool_use') {
@@ -461,6 +464,19 @@ class Conversation {
     } catch (err) {
       this.#emit({ kind: 'notice', level: 'warn', text: `Could not change model or effort: ${err?.message || err}` });
       return false;
+    }
+  }
+
+  /**
+   * Put files back the way they were at one of your messages. `dryRun`
+   * previews what would change without touching anything.
+   */
+  async rewindFiles(userMessageId, { dryRun = false } = {}) {
+    if (!this.query) return { canRewind: false, error: 'This chat is not attached.' };
+    try {
+      return await this.query.rewindFiles(userMessageId, { dryRun });
+    } catch (err) {
+      return { canRewind: false, error: err?.message || String(err) };
     }
   }
 
