@@ -8,7 +8,8 @@
  * re-calling — is cheaper than any of that.
  *
  * Budget: half the room left under the compaction threshold, never more than
- * 25% of the window and never less than 2,000 tokens. Text is counted at two
+ * 25% of the window or MAX_TOKENS, and never less than 2,000 tokens. The fixed
+ * ceiling matters on large windows: 25% of 1M would let one reply take 250k. Text is counted at two
  * characters per token, which over-counts on purpose: a cap that errs small is
  * safe, one that errs large is the problem it exists to solve.
  */
@@ -17,12 +18,13 @@ const DEFAULT_WINDOW = 200_000;
 const THRESHOLD = 0.8;
 const MAX_SHARE = 0.25;
 const MIN_TOKENS = 2_000;
+const MAX_TOKENS = 15_000;
 const CHARS_PER_TOKEN = 2;
 
 /** Token budget for one reply, given the window and the tokens already used. */
 function replyBudget({ window = DEFAULT_WINDOW, used = 0 } = {}) {
   const room = Math.max(0, window * THRESHOLD - used);
-  return Math.round(Math.min(window * MAX_SHARE, Math.max(MIN_TOKENS, room / 2)));
+  return Math.round(Math.min(window * MAX_SHARE, MAX_TOKENS, Math.max(MIN_TOKENS, room / 2)));
 }
 
 const note = (shown, total) =>

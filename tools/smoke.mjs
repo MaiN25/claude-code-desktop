@@ -135,7 +135,7 @@ try {
   });
 
   // Haiku at low effort, in a scratch folder, asking each time.
-  await ev(`dom.dialog.hidden = true; state.chosenModel = 'haiku'; state.effort = 'low'; state.permissionMode = 'default'; await setCwd(${JSON.stringify(workDir)}); await newChat({ keepFolder: true }); return true;`);
+  await ev(`dom.dialog.hidden = true; state.chosenModel = state.defaultModel = 'haiku'; state.effort = state.defaultEffort = 'low'; state.permissionMode = 'default'; await setCwd(${JSON.stringify(workDir)}); await newChat({ keepFolder: true }); return true;`);
 
   await step('A reply streams and finishes', async () => {
     await ev(`dom.input.value = 'Reply with exactly the word SMOKE-OK and nothing else.'; await send(); return true;`);

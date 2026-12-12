@@ -11,7 +11,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { resolveProfile } = require('./profiles');
+const { resolveProfile, modelFor } = require('./profiles');
 const { claudeBinary } = require('./cli-binary');
 const { replyBudget, capReply, DEFAULT_WINDOW } = require('./reply-cap');
 const procs = require('./procs');
@@ -21,6 +21,36 @@ let sdkPromise = null;
 function sdk() {
   if (!sdkPromise) sdkPromise = import('@anthropic-ai/claude-agent-sdk');
   return sdkPromise;
+}
+
+/**
+ * Token limits for what flows into a chat's context. Claude Code's defaults
+ * (30,000 characters of command output, about 25,000 tokens per MCP reply)
+ * stay in the history for the rest of the chat; these keep more room free.
+ * Command output past the limit is saved to a file the model can still read.
+ */
+const BASH_OUTPUT_MAX_CHARS = 12_000;
+const MCP_OUTPUT_MAX_TOKENS = 15_000;
+/** Claude Code refuses an auto-compact window smaller than this. */
+const MIN_COMPACT_WINDOW = 100_000;
+
+/** Asked of every subagent, because its whole report stays in the chat's context. */
+const SUBAGENT_BRIEF = 'Your final report is added to the parent chat and stays in its context for the rest '
+  + 'of the chat. Keep it under about 400 words: conclusions first, with file:line references. Do not paste '
+  + 'file contents, long logs or command output the parent can read itself.';
+
+const TIER_RANK = { haiku: 0, sonnet: 1, opus: 2 };
+/** The tier a model name belongs to; an unknown or unset one counts as the most expensive. */
+const tierOf = (model) => (/haiku/i.test(model || '') ? 'haiku' : /sonnet/i.test(model || '') ? 'sonnet' : 'opus');
+
+/**
+ * The model subagents get when their definition names none. A cheaper tier
+ * than the chat's own is used; a chat already on that tier or below keeps
+ * its own model, so a Haiku chat never pays for Sonnet subagents.
+ */
+function subagentModelFor(profileId, chatModel, wanted) {
+  if (!wanted || wanted === 'inherit' || !(wanted in TIER_RANK)) return null;
+  return TIER_RANK[wanted] < TIER_RANK[tierOf(chatModel)] ? modelFor(profileId, wanted) : null;
 }
 
 const IMAGE_TYPES = {
@@ -102,8 +132,11 @@ class Conversation {
    * @param {string} opts.cwd        working directory for the session
    * @param {string} [opts.resume]   session id to resume
    * @param {(event:object)=>void} opts.emit  sink for normalized UI events
+   * @param {number|null} [opts.compactAt]   auto-compact window in tokens; unset keeps Claude Code's
+   * @param {string} [opts.subagentModel]   'sonnet' | 'haiku' | 'inherit'
+   * @param {string[]} [opts.mcpOff]        connectors to switch off before the first turn
    */
-  constructor({ profileId, cwd, resume, permissionMode = 'default', model, effort, emit }) {
+  constructor({ profileId, cwd, resume, permissionMode = 'default', model, effort, compactAt, subagentModel, mcpOff, emit }) {
     this.id = randomUUID();
     this.model = model || undefined;
     this.effort = effort || undefined;
@@ -111,6 +144,9 @@ class Conversation {
     this.cwd = cwd;
     this.resume = resume || undefined;
     this.permissionMode = permissionMode;
+    this.compactAt = compactAt || null;
+    this.subagentModel = subagentModel || 'inherit';
+    this.mcpOff = Array.isArray(mcpOff) ? mcpOff : [];
     this.emit = emit;
 
     this.sessionId = resume || null;
@@ -137,8 +173,14 @@ class Conversation {
 
   /** Resolve the profile, open the query and start pumping messages. */
   async start() {
-    const { env, extraArgs, warnings, profile } = resolveProfile(this.profileId);
+    const { env, extraArgs, settings, warnings, profile } = resolveProfile(this.profileId);
     for (const text of warnings) this.#emit({ kind: 'notice', level: 'warn', text });
+
+    // Compact well before a 1M window fills: every turn re-sends the whole history.
+    if (this.compactAt >= MIN_COMPACT_WINDOW) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(Math.round(this.compactAt));
+    env.MAX_MCP_OUTPUT_TOKENS = String(MCP_OUTPUT_MAX_TOKENS);
+    const subModel = subagentModelFor(this.profileId, this.model, this.subagentModel);
+    if (subModel) env.CLAUDE_CODE_SUBAGENT_MODEL = subModel;
 
     const { query } = await sdk();
     // Tell the SDK where the binary really is. Left to itself it resolves the
@@ -157,6 +199,8 @@ class Conversation {
         cwd: this.cwd,
         env,
         extraArgs,
+        // One settings object: the SDK's `settings` option replaces a --settings flag.
+        settings: { ...settings, bashOutputMaxChars: BASH_OUTPUT_MAX_CHARS },
         ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
         resume: this.resume,
         permissionMode: this.permissionMode,
@@ -172,6 +216,12 @@ class Conversation {
         canUseTool: (toolName, input, opts) => this.#askPermission(toolName, input, opts),
         hooks: {
           PostToolUse: [{ matcher: '^mcp__', hooks: [(input) => this.#capMcpReply(input)] }],
+          SubagentStart: [{
+            hooks: [async () => ({
+              continue: true,
+              hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext: SUBAGENT_BRIEF },
+            })],
+          }],
         },
         stderr: (chunk) => {
           const text = String(chunk).trim();
@@ -192,7 +242,17 @@ class Conversation {
 
     this.#emit({ kind: 'started', profile: profile.id, cwd: this.cwd });
     this.#pump();
+    // Before the first turn, so its request already has the right tool list:
+    // switching a connector later rewrites the cached prompt once.
+    await this.#switchOff(this.mcpOff);
     return { conversationId: this.id, profile: profile.id, cwd: this.cwd };
+  }
+
+  /** Switch connectors off quietly: a name this provider does not load is not an error. */
+  async #switchOff(names) {
+    if (!names.length) return;
+    const all = Promise.all(names.map((name) => this.query.toggleMcpServer(name, false).catch(() => {})));
+    await Promise.race([all, new Promise((resolve) => setTimeout(resolve, 8000))]);
   }
 
   /** Ask the renderer for a decision; resolved later by respondToPermission(). */
@@ -325,6 +385,13 @@ class Conversation {
       }
 
       case 'assistant': {
+        // Keep the reading the MCP reply cap sizes against current mid-turn,
+        // not only at the start: many tool calls can run in one turn.
+        const u = lane === null ? message.message?.usage : null;
+        if (u && typeof u.input_tokens === 'number') {
+          const used = u.input_tokens + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);
+          if (used > 0) this.context = { ...this.context, used };
+        }
         for (const block of message.message.content || []) {
           if (block.type === 'text') {
             this.#emit({ kind: 'assistant-text', text: block.text, lane, uuid: message.uuid || null });
@@ -569,4 +636,4 @@ function renderToolResult(content) {
     .join('\n');
 }
 
-module.exports = { Conversation };
+module.exports = { Conversation, subagentModelFor, tierOf };

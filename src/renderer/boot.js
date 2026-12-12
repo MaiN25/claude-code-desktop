@@ -14,6 +14,11 @@ function handleConversationEvent(event) {
         delete state.mcpOff.pending;
         bridge.setPrefs({ mcpOff: state.mcpOff });
       }
+      if (state.chatModels.pending) {
+        state.chatModels[offKey()] = state.chatModels.pending;
+        delete state.chatModels.pending;
+        bridge.setPrefs({ chatModels: state.chatModels });
+      }
       state.model = event.model;
       state.toolCount = event.toolCount;
       state.connectors = event.mcpServers || [];
@@ -198,6 +203,15 @@ dom.mcpRefresh.addEventListener('click', refreshConnectors);
 dom.compactBtn.addEventListener('click', compactChat);
 dom.modelSelect.addEventListener('change', (e) => chooseModel({ model: e.target.value }));
 dom.effortSelect.addEventListener('change', (e) => chooseModel({ effort: e.target.value }));
+dom.compactAtSelect.addEventListener('change', (e) => {
+  state.compactAt = e.target.value ? Number(e.target.value) : null;
+  bridge.setPrefs({ compactAt: state.compactAt });
+  maybeNudgeCompact();
+});
+dom.subagentSelect.addEventListener('change', (e) => {
+  state.subagentModel = e.target.value;
+  bridge.setPrefs({ subagentModel: state.subagentModel });
+});
 dom.modelSelect.addEventListener('focus', loadModels);
 dom.keepAwake.addEventListener('click', async () => {
   const result = await bridge.keepAwake({ on: !state.keepAwake });
@@ -317,8 +331,18 @@ document.addEventListener('click', (e) => {
   state.forks = boot.forks || {};
   state.mcpOff = boot.mcpOff || {};
   state.spend = boot.spend || {};
-  state.chosenModel = boot.model || null;
-  state.effort = boot.effort || null;
+  state.chosenModel = state.defaultModel = boot.model || null;
+  state.effort = state.defaultEffort = boot.effort || null;
+  state.chatModels = boot.chatModels || {};
+  state.compactAt = boot.compactAt === undefined ? 200000 : boot.compactAt;
+  state.subagentModel = boot.subagentModel || 'sonnet';
+  const compactValue = state.compactAt ? String(state.compactAt) : '';
+  // A size set by hand in prefs.json gets its own entry rather than showing the wrong one.
+  if (![...dom.compactAtSelect.options].some((o) => o.value === compactValue)) {
+    dom.compactAtSelect.add(new Option(`${formatTokens(state.compactAt)} tokens`, compactValue), 0);
+  }
+  dom.compactAtSelect.value = compactValue;
+  dom.subagentSelect.value = state.subagentModel;
   state.desktopArchiveSeen = new Set(boot.desktopArchiveSeen || []);
   state.desktopGroupsSeen = new Set(boot.desktopGroupsSeen || []);
   state.archiveDecisions = boot.archiveDecisions || {};

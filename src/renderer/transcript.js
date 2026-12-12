@@ -342,7 +342,8 @@ async function branchAt(upTo, leg, suffix) {
   state.forks[childKey] = parentKey;
   const off = offSet();
   if (off.size) state.mcpOff[childKey] = [...off];
-  bridge.setPrefs({ forks: state.forks, mcpOff: state.mcpOff });
+  state.chatModels[childKey] = { model: state.chosenModel, effort: state.effort };
+  bridge.setPrefs({ forks: state.forks, mcpOff: state.mcpOff, chatModels: state.chatModels });
   const cwd = state.cwd;
   state.sidebarSig = '';
   await refreshSessions();
@@ -559,7 +560,7 @@ function reviewButton(filePath, edits) {
   const wrap = node('div', 'review');
   const button = node('button', 'btn btn-sm');
   button.textContent = 'Review this diff';
-  button.title = 'A read-only Sonnet sub-agent checks this change and nearby code. Costs a few cents.';
+  button.title = 'A read-only Sonnet sub-agent checks this change and nearby code. Costs a few cents; reviewing the same change again is free.';
   button.addEventListener('click', async (e) => {
     e.stopPropagation();
     button.disabled = true;
@@ -569,6 +570,9 @@ function reviewButton(filePath, edits) {
       cwd: state.cwd,
       filePath,
       diff: diffText(edits),
+      // The new text of each edit, so the app can attach the lines around it.
+      snippets: edits.filter((ed) => !ed.whole).map((ed) => String(ed.after || '')),
+      whole: edits.some((ed) => ed.whole),
     });
     button.remove();
     const out = node('div', 'review-body md');
@@ -579,10 +583,13 @@ function reviewButton(filePath, edits) {
     } else {
       out.innerHTML = renderMarkdown(result.text || 'No findings.');
       const cost = node('div', 'review-cost');
-      cost.textContent = `Reviewed by a Sonnet sub-agent · ${money(result.costUsd || 0)}`;
+      const label = result.partial ? 'Partial review: the sub-agent ran out of steps' : 'Reviewed by a Sonnet sub-agent';
+      cost.textContent = result.cached ? `${label} · saved earlier, no charge` : `${label} · ${money(result.costUsd || 0)}`;
       out.appendChild(cost);
-      recordSpend(result.costUsd);
-      renderSpend();
+      if (!result.cached) {
+        recordSpend(result.costUsd);
+        renderSpend();
+      }
     }
     wrap.appendChild(out);
     autoScroll();

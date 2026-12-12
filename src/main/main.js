@@ -52,6 +52,7 @@ const watch = require('./watch');
 const desktopGroups = require('./desktop-groups');
 const { Conversation } = require('./runner');
 const subagents = require('./subagents');
+const review = require('./review');
 const procs = require('./procs');
 const archive = require('./archive');
 const worktrees = require('./worktrees');
@@ -327,6 +328,17 @@ function buildMenu() {
 
 /* ------------------------------- IPC ------------------------------- */
 
+/**
+ * Cost settings, with their defaults. compactAt null keeps Claude Code's own
+ * window, which a settings.json may have raised to 1M tokens.
+ */
+function costPrefs(prefs) {
+  return {
+    compactAt: 'compactAt' in prefs ? prefs.compactAt : 200_000,
+    subagentModel: prefs.subagentModel || 'sonnet',
+  };
+}
+
 function fail(err) {
   const payload = { ok: false, error: err?.message || String(err) };
   if (err instanceof ProfileError && err.remedy) payload.remedy = err.remedy;
@@ -341,6 +353,8 @@ ipcMain.handle('app:bootstrap', async () => {
     model: prefs.model || null,
     // Medium unless chosen otherwise: most chat turns do not need deep thinking.
     effort: 'effort' in prefs ? prefs.effort : 'medium',
+    ...costPrefs(prefs),
+    chatModels: prefs.chatModels && typeof prefs.chatModels === 'object' ? prefs.chatModels : {},
     home: os.homedir(),
     lastProfile: prefs.lastProfile || null,
     lastCwd: prefs.lastCwd && fs.existsSync(prefs.lastCwd) ? prefs.lastCwd : os.homedir(),
@@ -603,10 +617,18 @@ ipcMain.handle('subagent:summarize', async (_e, { profileId, sessionId }) => {
 });
 
 /** S2: a read-only review of one diff, run in the chat's folder. */
-ipcMain.handle('subagent:review', async (_e, { profileId, cwd, filePath, diff }) => {
+let reviews = null;
+ipcMain.handle('subagent:review', async (_e, { profileId, cwd, filePath, diff, snippets, whole, fresh }) => {
   try {
+    reviews ||= review.reviewCache(path.join(app.getPath('userData'), 'reviews.json'));
+    const text = String(diff).slice(0, 40_000);
+    // The same change reviewed again (a reopened chat rebuilds its cards) costs nothing.
+    const cached = fresh ? null : reviews.get(filePath, text);
+    if (cached) return { ok: true, text: cached.text, costUsd: 0, partial: Boolean(cached.partial), cached: true };
     const dir = existingDir(cwd);
-    const r = await subagents.reviewDiff({ profileId, cwd: dir, filePath, diff: String(diff).slice(0, 40_000) });
+    const excerpt = whole ? '' : review.excerptFor(filePath, dir, Array.isArray(snippets) ? snippets : []);
+    const r = await subagents.reviewDiff({ profileId, cwd: dir, filePath, diff: text, excerpt, whole: Boolean(whole) });
+    if (r.text && !r.partial) reviews.set(filePath, text, { text: r.text, costUsd: r.costUsd });
     return { ok: true, ...r };
   } catch (err) {
     return fail(err);
@@ -693,7 +715,7 @@ function existingDir(dir) {
   return at || os.homedir();
 }
 
-ipcMain.handle('conv:start', async (_e, { profileId, cwd, resume, permissionMode, model, effort }) => {
+ipcMain.handle('conv:start', async (_e, { profileId, cwd, resume, permissionMode, model, effort, mcpOff }) => {
   try {
     const wanted = cwd || os.homedir();
     const dir = existingDir(wanted);
@@ -711,6 +733,8 @@ ipcMain.handle('conv:start', async (_e, { profileId, cwd, resume, permissionMode
       permissionMode: permissionMode || 'default',
       model: model || undefined,
       effort: effort || undefined,
+      ...costPrefs(loadPrefs()),
+      mcpOff: Array.isArray(mcpOff) ? mcpOff.filter((n) => typeof n === 'string') : [],
       emit: (event) => send('conv:event', event),
     });
     conversations.set(conversation.id, conversation);

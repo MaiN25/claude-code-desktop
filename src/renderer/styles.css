@@ -2262,6 +2262,8 @@ pre.quoted {
 
 .spend-row { display: flex; justify-content: space-between; padding: 2px 0; font-size: 13px; }
 .spend-label { color: var(--muted); }
+.cost-controls { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); display: grid; gap: 4px; }
+.cost-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
 .spend-value { font-family: var(--mono); font-size: 12.5px; }
 .spend-bars { display: flex; align-items: flex-end; gap: 6px; height: 64px; margin-top: 10px; }
 .spend-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 3px; }

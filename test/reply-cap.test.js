@@ -4,9 +4,15 @@ const assert = require('node:assert');
 const { replyBudget, capReply } = require('../src/main/reply-cap');
 
 test('budget is half the room under the threshold, within its bounds', () => {
-  assert.equal(replyBudget({ window: 200_000, used: 100_000 }), 30_000);
-  assert.equal(replyBudget({ window: 200_000, used: 0 }), 50_000, 'never above 25% of the window');
+  assert.equal(replyBudget({ window: 200_000, used: 130_000 }), 15_000);
+  assert.equal(replyBudget({ window: 200_000, used: 140_000 }), 10_000);
+  assert.equal(replyBudget({ window: 40_000, used: 0 }), 10_000, 'never above 25% of the window');
   assert.equal(replyBudget({ window: 200_000, used: 199_000 }), 2_000, 'never below the floor');
+});
+
+test('a large window does not raise the ceiling', () => {
+  assert.equal(replyBudget({ window: 1_000_000, used: 0 }), 15_000);
+  assert.equal(replyBudget({ window: 200_000, used: 0 }), 15_000);
 });
 
 test('a reply within budget is left alone', () => {

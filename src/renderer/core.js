@@ -61,6 +61,17 @@ const state = {
   /** Model and effort picked in the composer; null leaves it to the CLI's settings. */
   chosenModel: null,
   effort: null,
+  /** What new chats start with: the last pick. */
+  defaultModel: null,
+  defaultEffort: null,
+  /**
+   * Model and effort per chat key, so reopening a chat keeps its own: a chat
+   * resumed on another model re-sends its whole history uncached.
+   */
+  chatModels: {},
+  /** Auto-compact window in tokens (null: Claude Code's own) and the subagent tier. */
+  compactAt: 200000,
+  subagentModel: 'sonnet',
   /** Models the backend offers, filled once a chat is attached. */
   models: [],
   /** Branches made here: child session key -> the chat it came from. */
@@ -152,6 +163,8 @@ const dom = {
   composerModel: el('composer-model'),
   modelSelect: el('model-select'),
   effortSelect: el('effort-select'),
+  compactAtSelect: el('compact-at-select'),
+  subagentSelect: el('subagent-select'),
   dropOverlay: el('drop-overlay'),
   newGroup: el('new-group'),
   collapseAll: el('collapse-all'),

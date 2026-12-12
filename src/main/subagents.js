@@ -80,13 +80,31 @@ async function runNow({ prompt, system, model = 'haiku', tools = [], cwd, profil
     });
     let text = '';
     let costUsd = 0;
-    for await (const message of q) {
-      if (message.type !== 'result') continue;
-      costUsd = message.total_cost_usd || 0;
-      if (message.subtype === 'success') text = message.result || '';
-      else if (!text) throw new Error(message.result || message.subtype.replace(/_/g, ' '));
+    // The latest thing it said, so a run that hits its turn cap or the
+    // timeout still returns what it found instead of failing after being paid for.
+    let last = '';
+    let partial = false;
+    try {
+      for await (const message of q) {
+        if (message.type === 'assistant' && !message.parent_tool_use_id) {
+          const said = (message.message?.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+          if (said) last = said;
+          continue;
+        }
+        if (message.type !== 'result') continue;
+        costUsd = message.total_cost_usd || 0;
+        if (message.subtype === 'success') text = message.result || '';
+        else if (last) {
+          text = last;
+          partial = true;
+        } else throw new Error(message.result || message.subtype.replace(/_/g, ' '));
+      }
+    } catch (err) {
+      if (!(abortController.signal.aborted && last)) throw err;
+      text = last;
+      partial = true;
     }
-    return { text: text.trim(), costUsd };
+    return { text: text.trim(), costUsd, partial };
   } finally {
     clearTimeout(timer);
     if (pid) procs.killTree(pid, 1500);
@@ -112,19 +130,32 @@ async function titleChat({ profileId, excerpt }) {
   return { title: title.slice(0, 80), summary: summary.slice(0, 200), costUsd };
 }
 
-/** S2: a short read-only review of one change. */
-function reviewDiff({ profileId, cwd, filePath, diff }) {
+/**
+ * S2: a short read-only review of one change. The app attaches the file's
+ * current text around the change, so the reviewer spends its few tool calls
+ * on callers rather than re-reading the file it was handed: every tool
+ * result is re-sent on each later turn.
+ */
+function reviewDiff({ profileId, cwd, filePath, diff, excerpt = '', whole = false }) {
+  const given = whole
+    ? 'The diff is the whole new file, so do not Read it.'
+    : excerpt
+      ? 'The current text around the change is attached with line numbers; Read the file only for lines outside it.'
+      : '';
   return runSubagent({
     profileId,
     cwd,
     model: 'sonnet',
     tools: ['Read', 'Grep', 'Glob'],
-    maxTurns: 6,
+    maxTurns: 4,
     system:
-      'You review one code change. Open the file and check its callers before you judge; you cannot edit. '
-      + 'Reply with at most 5 bullets, most important first: bugs, broken callers, missed cases, risky behaviour. '
+      'You review one code change; you cannot edit. Check its callers before you judge. '
+      + 'Use at most 3 tool calls: Grep with output_mode files_with_matches or a head_limit, Read with offset and limit. '
+      + 'Then reply with at most 5 bullets, most important first: bugs, broken callers, missed cases, risky behaviour. '
       + 'If it looks right, say so in one line. No preamble, no praise, no restating the diff.',
-    prompt: `File: ${filePath}\n\nUnified diff:\n${diff}`,
+    prompt: [`File: ${filePath}`, given, `Unified diff:\n${diff}`, excerpt && `Current file around the change:\n${excerpt}`]
+      .filter(Boolean)
+      .join('\n\n'),
   });
 }
 

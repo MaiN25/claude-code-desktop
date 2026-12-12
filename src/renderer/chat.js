@@ -46,6 +46,8 @@ async function newChat({ keepFolder = true, notice } = {}) {
   state.lastCost = 0;
   state.nudged = false;
   delete state.mcpOff.pending;
+  delete state.chatModels.pending;
+  useChatModel();
   state.model = null;
   state.toolCount = null;
   if (!keepFolder) await setCwd(state.home);
@@ -93,6 +95,7 @@ async function openSession(session) {
   state.activeProfileId = session.profileId;
   state.activeSessionId = session.sessionId;
   state.pendingResume = session.sessionId;
+  useChatModel();
   restoreDraft();
   if (session.cwd) await setCwd(session.cwd);
   renderProfileSwitch();
@@ -147,6 +150,8 @@ async function ensureConversation() {
     permissionMode: state.permissionMode,
     model: state.chosenModel || undefined,
     effort: state.effort || undefined,
+    // Switched off before the first turn, so it starts with the right tool list.
+    mcpOff: [...offSet()],
   });
   if (!result.ok) {
     showBanner(result.error, result.remedy);
@@ -157,7 +162,6 @@ async function ensureConversation() {
   if (result.cwd && result.cwd !== state.cwd) await setCwd(result.cwd);
   state.pendingResume = null;
   clearBanner();
-  applyConnectorChoices();
   return true;
 }
 
@@ -207,6 +211,7 @@ const VIEW_FIELDS = [
   'lanes', 'toolIndex', 'subsessions', 'pendingTasks', 'orphanCards', 'agentIndex',
   'busy', 'queuedCount', 'totalCost', 'lastCost', 'model', 'toolCount', 'contextUsage',
   'connectors', 'outputs', 'bgTasks', 'nudged', 'stopping', 'permissionMode', 'models', 'modelsFor',
+  'chosenModel', 'effort',
 ];
 
 const findView = (test) => [...state.views.values()].find(test) || null;

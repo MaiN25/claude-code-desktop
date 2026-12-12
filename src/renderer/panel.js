@@ -89,8 +89,8 @@ async function refreshContextUsage(detail = 'summary') {
   maybeNudgeCompact();
 }
 
-/** Context share at which a chat is offered a compaction. */
-const COMPACT_AT = 80;
+/** Share of the auto-compact point at which a chat is offered a compaction. */
+const NUDGE_AT = 0.7;
 
 function contextPercent() {
   const usage = state.contextUsage;
@@ -101,17 +101,33 @@ function contextPercent() {
   return max && typeof total === 'number' ? Math.round((total / max) * 100) : null;
 }
 
+/** Tokens in context now, and where auto-compact runs: the window, or the earlier point set here. */
+function compactProgress() {
+  const usage = state.contextUsage;
+  if (!usage || usage.error) return null;
+  const max = usage.maxTokens ?? usage.max_tokens;
+  const total = usage.totalTokens ?? usage.total_tokens;
+  if (!max || typeof total !== 'number') return null;
+  return { total, at: state.compactAt ? Math.min(max, state.compactAt) : max };
+}
+
 /**
- * A long chat re-sends its whole history every turn. Past COMPACT_AT percent,
- * offer the two cheap ways out once: compact with steering, or start fresh.
+ * A long chat re-sends its whole history every turn. Nearing the compact
+ * point, offer the two cheap ways out: compact with steering, or start fresh.
+ * It offers again after the chat drops back below, as it does after a compaction.
  */
 function maybeNudgeCompact() {
-  const pct = contextPercent();
-  if (pct === null || pct < COMPACT_AT || state.nudged || state.busy) return;
+  const p = compactProgress();
+  if (!p) return;
+  if (p.total < p.at * NUDGE_AT) {
+    state.nudged = false;
+    return;
+  }
+  if (state.nudged || state.busy) return;
   state.nudged = true;
   const card = node('div', 'notice nudge');
   const text = node('span');
-  text.textContent = `This chat uses ${pct}% of its context, so every turn re-sends a lot. Compact it, or start a new chat for a new task.`;
+  text.textContent = `This chat holds ${formatTokens(p.total)} tokens, and every turn re-sends them. Compact it, or start a new chat for a new task.`;
   const compactNow = node('button', 'btn btn-sm btn-accent');
   compactNow.textContent = 'Compact now';
   compactNow.addEventListener('click', () => {
@@ -181,11 +197,23 @@ async function loadModels() {
   }
 }
 
+/** Put this chat's own model and effort in the pickers, or the defaults for one never set. */
+function useChatModel() {
+  const saved = state.activeSessionId ? state.chatModels[offKey()] : null;
+  state.chosenModel = saved ? saved.model || null : state.defaultModel;
+  state.effort = saved ? saved.effort || null : state.defaultEffort;
+  renderModelPicker();
+}
+
 async function chooseModel({ model, effort }) {
   if (model !== undefined) state.chosenModel = model || null;
   if (effort !== undefined) state.effort = effort || null;
   renderModelPicker();
-  bridge.setPrefs({ model: state.chosenModel, effort: state.effort });
+  // Saved for this chat, and as the start for new chats.
+  state.defaultModel = state.chosenModel;
+  state.defaultEffort = state.effort;
+  state.chatModels[choiceKey()] = { model: state.chosenModel, effort: state.effort };
+  bridge.setPrefs({ model: state.chosenModel, effort: state.effort, chatModels: state.chatModels });
   if (state.conversationId) {
     await bridge.setModel({
       conversationId: state.conversationId,
@@ -226,12 +254,6 @@ async function setConnector(name, enabled) {
   if (state.conversationId) await bridge.toggleMcp({ conversationId: state.conversationId, name, enabled });
   renderConnectors();
   refreshConnectors();
-}
-
-/** Apply this chat's switched-off connectors once it is attached. */
-async function applyConnectorChoices() {
-  if (!state.conversationId) return;
-  for (const name of offSet()) await bridge.toggleMcp({ conversationId: state.conversationId, name, enabled: false });
 }
 
 function renderConnectors() {

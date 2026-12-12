@@ -56,6 +56,10 @@ const OVERRIDES = [
   'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS',
   'CLOUD_ML_REGION',
   'CLAUDE_CONFIG_DIR',
+  // Cost settings the app sets per chat; a shell value must not override them.
+  'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
+  'CLAUDE_CODE_SUBAGENT_MODEL',
+  'MAX_MCP_OUTPUT_TOKENS',
 ];
 
 class ProfileError extends Error {
@@ -182,19 +186,18 @@ function shareDefaultConfig(configDir) {
   } else {
     warnings.push('Could not copy MCP servers from ~/.claude.json; starting without them.');
   }
+  // Returned as an object, not a --settings file: the SDK's own `settings`
+  // option replaces that flag, so the runner merges the two into one.
   const settings = readJsonOr(path.join(DEFAULT_CONFIG_DIR, 'settings.json'), null);
+  const shared = {};
   if (settings) {
-    const shared = {};
     for (const key of ['enabledPlugins', 'extraKnownMarketplaces', 'pluginConfigs']) {
       if (key in settings) shared[key] = settings[key];
     }
-    const file = path.join(configDir, 'shared-plugin-settings.json');
-    writePrivateJson(file, shared);
-    extraArgs.settings = file;
   } else {
     warnings.push('Could not copy plugin settings from ~/.claude/settings.json; starting without them.');
   }
-  return { extraArgs, warnings };
+  return { extraArgs, settings: shared, warnings };
 }
 
 /**
@@ -280,15 +283,16 @@ function resolveProfile(id, { check = false } = {}) {
   if (f.sonnetModel) env.ANTHROPIC_DEFAULT_SONNET_MODEL = f.sonnetModel;
   if (f.haikuModel) env.ANTHROPIC_DEFAULT_HAIKU_MODEL = f.haikuModel;
 
-  if (check) return { profile, env: {}, extraArgs: {}, warnings: [] };
+  if (check) return { profile, env: {}, extraArgs: {}, settings: {}, warnings: [] };
 
   let extraArgs = {};
+  let settings = {};
   let warnings = [];
   if (provider.shareConnectors && configDir !== DEFAULT_CONFIG_DIR) {
     fs.mkdirSync(configDir, { recursive: true });
-    ({ extraArgs, warnings } = shareDefaultConfig(configDir));
+    ({ extraArgs, settings, warnings } = shareDefaultConfig(configDir));
   }
-  return { profile, env, extraArgs, warnings };
+  return { profile, env, extraArgs, settings, warnings };
 }
 
 /**

@@ -176,6 +176,27 @@
               <span class="muted small" title="Estimated by Claude Code from token counts; your provider may bill differently">estimated</span>
             </div>
             <div id="spend"></div>
+            <div class="cost-controls">
+              <label class="cost-row" title="Compact long chats at this size. Every turn re-sends the whole history, so a smaller window costs less per turn.">
+                <span class="spend-label">Compact at</span>
+                <select id="compact-at-select" class="meta-select">
+                  <option value="150000">150k tokens</option>
+                  <option value="200000">200k tokens</option>
+                  <option value="300000">300k tokens</option>
+                  <option value="500000">500k tokens</option>
+                  <option value="">Claude Code setting</option>
+                </select>
+              </label>
+              <label class="cost-row" title="Model for subagents Claude starts, when their definition names none. A chat already on that model or cheaper keeps its own.">
+                <span class="spend-label">Subagents use</span>
+                <select id="subagent-select" class="meta-select">
+                  <option value="sonnet">Sonnet</option>
+                  <option value="haiku">Haiku</option>
+                  <option value="inherit">Chat's model</option>
+                </select>
+              </label>
+              <div class="muted small">Applies to chats started or reopened after a change.</div>
+            </div>
           </div>
 
           <div class="panel-section">
