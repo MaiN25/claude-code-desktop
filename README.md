@@ -22,6 +22,24 @@ To build a double-clickable `.app`:
 npm run dist     # output in dist/
 ```
 
+## Testing
+
+```sh
+npm test         # unit tests, no network
+npm run smoke    # live end-to-end check, under a cent on Haiku
+```
+
+`npm run smoke` launches the app with a throwaway data folder, runs a few tiny
+real chats in a temporary folder (a streamed reply, a file edit behind a
+permission card, a fork, a background chat) and checks that closing every chat
+leaves no Claude Code process behind. It deletes every session it created.
+Run it after any change to the renderer.
+
+The renderer is plain scripts loaded in order by `index.html`, no bundler:
+`core.js` (state, DOM, utilities), `transcript.js`, `dialogs.js`,
+`sidebar.js`, `providers.js`, `panel.js`, `chat.js`, and `boot.js`, which is
+last because it is the only one that runs code at load.
+
 ## How it works
 
 ```

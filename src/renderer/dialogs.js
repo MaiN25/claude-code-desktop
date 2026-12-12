@@ -1,0 +1,158 @@
+'use strict';
+/* Dialogs and the floating menu. */
+
+/* --------------------------- dialog and menu --------------------------- */
+
+/**
+ * Electron has no `window.prompt`, so naming and confirming go through this.
+ * Resolves to the entered string, `true` for a bare confirm, or null on cancel.
+ */
+function openDialog({ title, body = '', value = null, okLabel = 'Save', danger = false, items = null, extraLabel = null }) {
+  const wantsInput = value !== null;
+  dom.dialogTitle.textContent = title;
+  dom.dialogBody.textContent = body;
+  dom.dialogBody.hidden = !body;
+  dom.dialogInput.hidden = !wantsInput;
+  dom.dialogInput.value = wantsInput ? value : '';
+  dom.dialogListWrap.hidden = !items;
+  dom.dialogList.innerHTML = '';
+  if (items) {
+    for (const item of items) {
+      const row = node('label', 'dialog-item');
+      const box = node('input');
+      box.type = 'checkbox';
+      box.checked = item.checked !== false;
+      box.value = item.key;
+      const text = node('span', 'dialog-item-text');
+      const label = node('span', 'dialog-item-label');
+      label.textContent = item.label;
+      text.appendChild(label);
+      if (item.sub) {
+        const sub = node('span', 'dialog-item-sub');
+        sub.textContent = item.sub;
+        text.appendChild(sub);
+      }
+      row.append(box, text);
+      dom.dialogList.appendChild(row);
+    }
+  }
+  dom.dialogExtra.hidden = !extraLabel;
+  dom.dialogExtra.textContent = extraLabel || '';
+  dom.dialogOk.textContent = okLabel;
+  dom.dialogOk.classList.toggle('btn-danger', danger);
+  dom.dialogOk.classList.toggle('btn-accent', !danger);
+  dom.dialog.hidden = false;
+  if (wantsInput) {
+    dom.dialogInput.focus();
+    dom.dialogInput.select();
+  } else {
+    dom.dialogOk.focus();
+  }
+
+  const boxes = () => [...dom.dialogList.querySelectorAll('input')];
+  const syncCount = () => {
+    if (!items) return;
+    const all = boxes();
+    const on = all.filter((b) => b.checked).length;
+    dom.dialogSelected.textContent = `${on} of ${all.length} selected`;
+    dom.dialogToggleAll.textContent = on === all.length ? 'Select none' : 'Select all';
+    dom.dialogOk.disabled = on === 0 && !extraLabel;
+  };
+  syncCount();
+
+  return new Promise((resolve) => {
+    const onToggleAll = () => {
+      const all = boxes();
+      const target = all.some((b) => !b.checked);
+      for (const b of all) b.checked = target;
+      syncCount();
+    };
+    const close = (result) => {
+      dom.dialog.hidden = true;
+      dom.dialogOk.disabled = false;
+      dom.dialogList.removeEventListener('change', syncCount);
+      dom.dialogToggleAll.removeEventListener('click', onToggleAll);
+      dom.dialogForm.removeEventListener('submit', onSubmit);
+      dom.dialogExtra.removeEventListener('click', onExtra);
+      dom.dialogCancel.removeEventListener('click', onCancel);
+      dom.dialog.removeEventListener('mousedown', onBackdrop);
+      document.removeEventListener('keydown', onKey, true);
+      resolve(result);
+    };
+    const checked = () => [...dom.dialogList.querySelectorAll('input:checked')].map((b) => b.value);
+    const onSubmit = (e) => {
+      e.preventDefault();
+      if (items) return close({ action: 'ok', keys: checked() });
+      if (!wantsInput) return close(true);
+      const text = dom.dialogInput.value.trim();
+      if (text) close(text);
+    };
+    const onExtra = () => close({ action: 'extra', keys: checked() });
+    const onCancel = () => close(null);
+    const onBackdrop = (e) => {
+      if (e.target === dom.dialog) close(null);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close(null);
+      }
+    };
+    dom.dialogList.addEventListener('change', syncCount);
+    dom.dialogToggleAll.addEventListener('click', onToggleAll);
+    dom.dialogForm.addEventListener('submit', onSubmit);
+    dom.dialogExtra.addEventListener('click', onExtra);
+    dom.dialogCancel.addEventListener('click', onCancel);
+    dom.dialog.addEventListener('mousedown', onBackdrop);
+    document.addEventListener('keydown', onKey, true);
+  });
+}
+
+const askName = (title, value, okLabel = 'Save') => openDialog({ title, value, okLabel });
+const askConfirm = (title, body, okLabel = 'Delete') =>
+  openDialog({ title, body, okLabel, danger: true });
+
+/** Pop a menu next to `anchor`. Items: {label, action, danger} | {heading} | 'sep'. */
+function openMenu(anchor, items) {
+  closeMenu();
+  dom.menu.innerHTML = '';
+  for (const item of items) {
+    if (item === 'sep') {
+      dom.menu.appendChild(node('div', 'menu-sep'));
+      continue;
+    }
+    if (item.heading) {
+      const head = node('div', 'menu-heading');
+      head.textContent = item.heading;
+      dom.menu.appendChild(head);
+      continue;
+    }
+    const button = node('button', `menu-item${item.danger ? ' danger' : ''}`);
+    button.textContent = item.label;
+    if (item.hint) {
+      const hint = node('span', 'menu-hint');
+      hint.textContent = item.hint;
+      button.appendChild(hint);
+    }
+    button.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeMenu();
+      item.action();
+    });
+    dom.menu.appendChild(button);
+  }
+
+  dom.menu.hidden = false;
+  // Measure, then keep the menu inside the window.
+  const box = anchor.getBoundingClientRect();
+  const menu = dom.menu.getBoundingClientRect();
+  const left = Math.min(box.left, window.innerWidth - menu.width - 8);
+  const below = box.bottom + 4;
+  const top = below + menu.height > window.innerHeight ? Math.max(8, box.top - menu.height - 4) : below;
+  dom.menu.style.left = `${Math.max(8, left)}px`;
+  dom.menu.style.top = `${top}px`;
+}
+
+function closeMenu() {
+  dom.menu.hidden = true;
+}

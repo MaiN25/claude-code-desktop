@@ -11,6 +11,10 @@ const path = require('node:path');
 // menu bar, the dock tile and the About box at that point.
 app.setName('Claude Code');
 
+// Test runs (npm run smoke) point the app at a throwaway data folder, so
+// they never read or write your prefs, providers, drafts or process list.
+if (process.env.CCD_USER_DATA) app.setPath('userData', process.env.CCD_USER_DATA);
+
 /**
  * Opened from Finder or the Dock, a macOS app gets launchd's PATH
  * (/usr/bin:/bin:/usr/sbin:/sbin), not the shell's. The CLI and everything it

@@ -1,0 +1,389 @@
+'use strict';
+/* Renderer core: shared state, DOM handles, utilities and transcript lanes. */
+
+const bridge = window.api;
+const { renderMarkdown, escapeHtml } = window.Markdown;
+const Groups = window.Groups;
+const { toolVerb, summarizeSteps } = window.Steps;
+const Diff = window.Diff;
+
+/** Sidebar groupings. A stored mode outside this set falls back to 'recent'. */
+const SIDEBAR_MODES = new Set(['recent', 'project', 'group']);
+
+/** Mime type for dragging a chat onto a group; also marks the drag as internal. */
+const DRAG_SESSION = 'application/x-ccd-session';
+
+/** Mime type for dragging a group onto another group, which reparents it. */
+const DRAG_GROUP = 'application/x-ccd-group';
+
+/** Lane key for the main conversation thread; subsession lanes use a tool_use id. */
+const MAIN_LANE = '__main__';
+
+const state = {
+  profiles: [],
+  profileId: null,
+  cwd: null,
+  home: '',
+  conversationId: null,
+  /** Session to resume on the next send, when a history item was opened. */
+  pendingResume: null,
+  /** True while stored history is being rendered, so step groups start folded. */
+  replaying: false,
+  /** Chats whose Claude Desktop archive flag has already been honoured once. */
+  desktopArchiveSeen: new Set(),
+  /** Claude Desktop group ids already brought over, so none is imported twice. */
+  desktopGroupsSeen: new Set(),
+  activeSessionId: null,
+  activeProfileId: null,
+  sessions: [],
+  filter: '',
+  attachments: [],
+  busy: false,
+  permissionMode: 'default',
+
+  sidebarMode: 'recent',
+  collapsedProjects: new Set(),
+  collapsedParents: new Set(),
+  /** User-made groups: [{ id, name, sessions: [sessionKey] }] */
+  groups: [],
+  collapsedGroups: new Set(),
+  // Keys drawn in the current sidebar render; reset at the start of each pass.
+  shownThisPass: new Set(),
+  /** Rows the user has opened in Groups mode: `g:<id>`, `p:<root>`, `archived`.
+      Tracked as opened rather than collapsed so a fresh profile starts closed. */
+  openRows: new Set(),
+  /** Whether Archived appears in the list at all. Off unless asked for. */
+  showArchived: false,
+  /** Session keys the user has archived out of the lists. */
+  archived: new Set(),
+  /** Session keys pinned to the top of the sidebar. */
+  pinned: new Set(),
+  /** Model and effort picked in the composer; null leaves it to the CLI's settings. */
+  chosenModel: null,
+  effort: null,
+  /** Models the backend offers, filled once a chat is attached. */
+  models: [],
+  /** Branches made here: child session key -> the chat it came from. */
+  forks: {},
+  /** Chats in the compressed archive: [{ key, title, cwd, before, after, ... }]. */
+  compressed: [],
+  /** Chats still running in the background: conversationId -> parked view. */
+  views: new Map(),
+  /** True while a parked chat's buffered events are replayed on return. */
+  replayingBuffer: false,
+  /** Search inside chats: { term, loading, hits, picks } or null. */
+  textSearch: null,
+  /** Connectors switched off: chat key (or `new`) -> server names. */
+  mcpOff: {},
+  /** Spend by day: 'YYYY-MM-DD' -> { usd, turns, input, output }. */
+  spend: {},
+  /** Messages sent while Claude was working, not yet started as a turn. */
+  queuedCount: 0,
+  /** Whether the context nudge was already shown for this chat. */
+  nudged: false,
+  /** Last cumulative cost reported, so each turn's footer shows its own share. */
+  lastCost: 0,
+  /** Signature of the last sidebar render, to skip identical rebuilds. */
+  sidebarSig: '',
+  /** sessionKey -> { action: 'keep'|'snooze', at } so the prompt stops nagging. */
+  archiveDecisions: {},
+  /** `${profileId}:${sessionId}` -> child session keys, parent's start order */
+  childrenByParent: new Map(),
+  /** `${profileId}:${sessionId}` -> parent key */
+  parentByChild: new Map(),
+  /** `${profileId}:${sessionId}` -> live status of a still-running session */
+  liveStatus: new Map(),
+  /** `${profileId}:${sessionId}` -> session, for resolving links */
+  sessionsByKey: new Map(),
+  theme: 'system',
+
+  /** laneKey -> { container, stream, toolCards:Map } */
+  lanes: new Map(),
+  /** toolId -> { card, laneKey } — lets a subsession attach to the call that spawned it. */
+  toolIndex: new Map(),
+  /** toolId -> { card, laneKey, agentId, loaded } */
+  subsessions: new Map(),
+  /** Replayed subagent index: [{ agentId, parentToolUseId, title }] */
+  agentIndex: [],
+  /** task_started frames seen before their tool_use block arrived. */
+  pendingTasks: new Map(),
+  /** agentId -> flat fallback card, removed once the agent is linked to its parent. */
+  orphanCards: new Map(),
+
+  outputs: [],
+  connectors: [],
+  bgTasks: [],
+  contextUsage: null,
+  totalCost: 0,
+  model: null,
+  toolCount: null,
+  env: null,
+  keepAwake: false,
+};
+
+const el = (id) => document.getElementById(id);
+const dom = {
+  app: el('app'),
+  sidebar: el('sidebar'),
+  sessionList: el('session-list'),
+  sessionCount: el('session-count'),
+  sessionSearch: el('session-search'),
+  sidebarModes: el('sidebar-modes'),
+  panel: el('panel'),
+  sidebarResizer: el('sidebar-resizer'),
+  panelResizer: el('panel-resizer'),
+  newChat: el('new-chat'),
+  refresh: el('refresh-sessions'),
+  profileSwitch: el('profile-switch'),
+  cwdBtn: el('cwd-btn'),
+  cwdText: el('cwd-text'),
+  permissionMode: el('permission-mode'),
+  themeBtn: el('theme-btn'),
+  panelBtn: el('panel-btn'),
+  messages: el('messages'),
+  emptyState: el('empty-state'),
+  banner: el('banner'),
+  attachments: el('attachments'),
+  input: el('input'),
+  sendBtn: el('send-btn'),
+  stopBtn: el('stop-btn'),
+  attachBtn: el('attach-btn'),
+  statusHint: el('status-line'),
+  composerModel: el('composer-model'),
+  modelSelect: el('model-select'),
+  effortSelect: el('effort-select'),
+  dropOverlay: el('drop-overlay'),
+  newGroup: el('new-group'),
+  collapseAll: el('collapse-all'),
+  menu: el('menu'),
+  dialog: el('dialog'),
+  dialogForm: el('dialog-form'),
+  dialogTitle: el('dialog-title'),
+  dialogBody: el('dialog-body'),
+  dialogInput: el('dialog-input'),
+  dialogOk: el('dialog-ok'),
+  dialogExtra: el('dialog-extra'),
+  dialogList: el('dialog-list'),
+  dialogListWrap: el('dialog-listwrap'),
+  dialogSelected: el('dialog-selected'),
+  dialogToggleAll: el('dialog-toggle-all'),
+  dialogCancel: el('dialog-cancel'),
+
+  envBackend: el('env-backend'),
+  envProject: el('env-project'),
+  envParent: el('env-parent'),
+  envBranch: el('env-branch'),
+  envModel: el('env-model'),
+  ctxPct: el('ctx-pct'),
+  ctxTokens: el('ctx-tokens'),
+  ctxBar: el('ctx-bar'),
+  ctxList: el('ctx-list'),
+  ctxUntil: el('ctx-until'),
+  ctxRefresh: el('ctx-refresh'),
+  compactBtn: el('compact-btn'),
+  connectors: el('connectors'),
+  mcpRefresh: el('mcp-refresh'),
+  bgTasks: el('bg-tasks'),
+  outputs: el('outputs'),
+  keepAwake: el('keep-awake'),
+  spend: el('spend'),
+
+  slDot: el('sl-dot'),
+  slState: el('sl-state'),
+  slModel: el('sl-model'),
+  slMeter: el('sl-meter'),
+  slCtx: el('sl-ctx'),
+  slTools: el('sl-tools'),
+  slCost: el('sl-cost'),
+  slCwd: el('sl-cwd'),
+  slBranch: el('sl-branch'),
+};
+
+/* ----------------------------- utilities ----------------------------- */
+
+const tilde = (p) => (p && state.home && p.startsWith(state.home) ? '~' + p.slice(state.home.length) : p || '');
+
+/** Worktrees live under <project>/.claude/worktrees/<name>; group them with their project. */
+function projectRootOf(cwd) {
+  if (!cwd) return null;
+  const i = cwd.indexOf('/.claude/worktrees/');
+  return i > -1 ? cwd.slice(0, i) : cwd;
+}
+
+function worktreeNameOf(cwd) {
+  if (!cwd) return null;
+  const i = cwd.indexOf('/.claude/worktrees/');
+  return i > -1 ? cwd.slice(i + '/.claude/worktrees/'.length) : null;
+}
+
+/** Last two path segments — enough to recognise a folder without the full path. */
+function shortPath(p) {
+  if (!p) return '—';
+  const parts = tilde(p).split('/').filter(Boolean);
+  if (parts.length <= 2) return tilde(p);
+  return '…/' + parts.slice(-2).join('/');
+}
+
+function formatTokens(n) {
+  if (typeof n !== 'number' || !isFinite(n)) return '—';
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1).replace(/\.0$/, '') + 'M';
+  if (n >= 1000) return (n / 1000).toFixed(n >= 100_000 ? 0 : 1).replace(/\.0$/, '') + 'K';
+  return String(n);
+}
+
+function relativeTime(ms) {
+  const mins = Math.round((Date.now() - ms) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.round(hours / 24);
+  return days < 7 ? `${days}d ago` : new Date(ms).toLocaleDateString();
+}
+
+function dayGroup(ms) {
+  const now = new Date();
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (ms >= midnight) return 'Today';
+  if (ms >= midnight - 86400000) return 'Yesterday';
+  if (ms >= midnight - 6 * 86400000) return 'Previous 7 days';
+  return new Date(ms).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+}
+
+/** A one-line gist of a tool call, in the style of the CLI's tool headers. */
+function summarizeTool(name, input) {
+  if (!input || typeof input !== 'object') return '';
+  const pick = (...keys) => keys.map((k) => input[k]).find((v) => typeof v === 'string' && v);
+  switch (name) {
+    case 'Bash':
+      return input.command || '';
+    case 'Read':
+    case 'Write':
+    case 'Edit':
+    case 'NotebookEdit':
+      return tilde(input.file_path || input.notebook_path || '');
+    case 'Grep':
+      return `${input.pattern || ''}${input.path ? ' in ' + tilde(input.path) : ''}`;
+    case 'Glob':
+      return input.pattern || '';
+    case 'WebFetch':
+      return input.url || '';
+    case 'WebSearch':
+      return input.query || '';
+    case 'Agent':
+    case 'Task':
+      return input.description || '';
+    case 'Skill':
+      return input.skill || '';
+    default:
+      return pick('command', 'query', 'pattern', 'url', 'path', 'file_path', 'description', 'jql', 'statement') || '';
+  }
+}
+
+const SUBAGENT_TOOLS = /^(Agent|Task)$/;
+
+function node(tag, className, html) {
+  const n = document.createElement(tag);
+  if (className) n.className = className;
+  if (html !== undefined) n.innerHTML = html;
+  return n;
+}
+
+/**
+ * Jump to the newest message.
+ *
+ * `behavior: 'instant'` is not a detail: the transcript sets
+ * `scroll-behavior: smooth` for the person's own scrolling, and under that a
+ * programmatic scroll animates — each new call restarting the animation, so
+ * following a replay of 667 turns crawled and stopped 245,000px short of the
+ * end. Smooth stays for wheel and keyboard; our own scrolls land at once.
+ */
+function scrollToEnd() {
+  const box = dom.messages;
+  box.scrollTo({ top: box.scrollHeight, behavior: 'instant' });
+}
+
+function autoScroll(force = false) {
+  const box = dom.messages;
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+  if (force || nearBottom) scrollToEnd();
+}
+
+/**
+ * Hold the view at the newest message while the transcript settles.
+ *
+ * One scroll to the bottom is not enough on a long history: tables, code
+ * blocks and fonts lay out after the turns are in the DOM, and every reflow
+ * grows the scroll height under a position already set. On a 265,000px
+ * transcript that left the view stranded thousands of pixels from the end.
+ * Any scrolling of their own ends it immediately.
+ */
+function pinToBottom(ms = 1200) {
+  const box = dom.messages;
+  let stop = false;
+  const release = () => {
+    stop = true;
+    for (const event of ['wheel', 'touchstart', 'keydown', 'mousedown']) {
+      box.removeEventListener(event, release);
+      window.removeEventListener(event, release);
+    }
+  };
+  for (const event of ['wheel', 'touchstart', 'keydown', 'mousedown']) {
+    box.addEventListener(event, release, { passive: true });
+    window.addEventListener(event, release, { passive: true });
+  }
+  const deadline = performance.now() + ms;
+  const tick = () => {
+    if (stop) return;
+    scrollToEnd();
+    if (performance.now() < deadline) requestAnimationFrame(tick);
+    else release();
+  };
+  requestAnimationFrame(tick);
+}
+
+/* ------------------------------- lanes ------------------------------- */
+
+/**
+ * A lane is one transcript stream with its own live bubble and tool map: the
+ * main thread, or a subsession rendered inside the card that spawned it.
+ */
+function laneFor(key) {
+  const laneKey = key || MAIN_LANE;
+  if (state.lanes.has(laneKey)) return state.lanes.get(laneKey);
+
+  let container;
+  if (laneKey === MAIN_LANE) {
+    container = dom.messages;
+  } else {
+    // A subsession whose card has not been seen yet still needs somewhere to
+    // go, so it gets its own card rather than leaking into the main thread.
+    const host = state.subsessions.get(laneKey) || attachSubsessionCard(laneKey, { description: 'Subsession' });
+    container = host.laneContainer;
+  }
+  const lane = { key: laneKey, container, stream: null, toolCards: new Map(), steps: null };
+  state.lanes.set(laneKey, lane);
+  return lane;
+}
+
+function appendTurn(laneKey, child) {
+  const lane = laneFor(laneKey);
+  if (lane.key === MAIN_LANE) dom.emptyState.hidden = true;
+  const turn = node('div', 'turn');
+  turn.appendChild(child);
+  lane.container.appendChild(turn);
+  autoScroll();
+  return turn;
+}
+
+function clearMessages() {
+  dom.messages.innerHTML = '';
+  dom.messages.appendChild(dom.emptyState);
+  dom.emptyState.hidden = false;
+  state.lanes.clear();
+  state.toolIndex.clear();
+  state.subsessions.clear();
+  state.pendingTasks.clear();
+  state.orphanCards.clear();
+  state.agentIndex = [];
+}
