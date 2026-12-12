@@ -53,6 +53,7 @@ const desktopGroups = require('./desktop-groups');
 const { Conversation } = require('./runner');
 const subagents = require('./subagents');
 const review = require('./review');
+const toolStore = require('./tool-store');
 const procs = require('./procs');
 const archive = require('./archive');
 const worktrees = require('./worktrees');
@@ -885,6 +886,7 @@ app.whenReady().then(() => {
   }
   // A crash or force-quit last time can leave CLI processes and their MCP
   // servers running with no window to stop them.
+  toolStore.sweep(app.getPath('userData'));
   const swept = procs.sweepOrphans();
   if (swept) console.log(`[procs] stopped ${swept} process group(s) left by a previous run`);
   const booted = loadPrefs();

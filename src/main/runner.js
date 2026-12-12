@@ -15,6 +15,7 @@ const { resolveProfile, modelFor } = require('./profiles');
 const { claudeBinary } = require('./cli-binary');
 const { replyBudget, capReply, DEFAULT_WINDOW } = require('./reply-cap');
 const procs = require('./procs');
+const toolStore = require('./tool-store');
 
 let sdkPromise = null;
 /** Load (once) the ESM Agent SDK from CommonJS. */
@@ -159,11 +160,15 @@ class Conversation {
     this.context = { window: DEFAULT_WINDOW, used: 0 };
   }
 
-  /** PostToolUse hook: cut an MCP reply that would eat too much of the window. */
+  /**
+   * PostToolUse hook: compress a big MCP reply by kind. A lossy cut keeps the
+   * full reply in a local file the shortened one points to.
+   */
   async #capMcpReply(input) {
-    const capped = capReply(input?.tool_response, replyBudget(this.context));
+    const save = (text) => toolStore.save(procs.dataDir(), text, { tool: input?.tool_name });
+    const capped = capReply(input?.tool_response, replyBudget(this.context), save);
     if (!capped) return { continue: true };
-    this.#emit({ kind: 'notice', level: 'info', text: `Trimmed a large ${input.tool_name} reply to save context.` });
+    this.#emit({ kind: 'notice', level: 'info', text: `Compressed a large ${input.tool_name} reply to save context.` });
     return { continue: true, hookSpecificOutput: { hookEventName: 'PostToolUse', updatedMCPToolOutput: capped } };
   }
 
@@ -199,6 +204,8 @@ class Conversation {
         cwd: this.cwd,
         env,
         extraArgs,
+        // Where full copies of compressed replies go, so reading one back needs no permission card.
+        additionalDirectories: [toolStore.ensureDir(procs.dataDir())],
         // One settings object: the SDK's `settings` option replaces a --settings flag.
         settings: { ...settings, bashOutputMaxChars: BASH_OUTPUT_MAX_CHARS },
         ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),

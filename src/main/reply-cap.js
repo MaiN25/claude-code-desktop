@@ -27,9 +27,42 @@ function replyBudget({ window = DEFAULT_WINDOW, used = 0 } = {}) {
   return Math.round(Math.min(window * MAX_SHARE, MAX_TOKENS, Math.max(MIN_TOKENS, room / 2)));
 }
 
-const note = (shown, total) =>
-  `\n\n[Reply cut to ${shown.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} characters to protect `
-  + 'the context window. Do not repeat this call as is: narrow it with a filter, a smaller limit or a page.]';
+const { compressText, tidyText, NOTE_ROOM } = require('./compress');
+
+/** Replies smaller than this are left exactly as they are. */
+const TIDY_FROM = 8_000;
+/** A lossless tidy is used only when it saves at least this share. */
+const TIDY_MIN_SAVING = 0.15;
+
+const fmt = (n) => n.toLocaleString('en-US');
+
+function noteFor({ kind, lossy, shown, total, savedAt }) {
+  if (!lossy) {
+    return `\n\n[Reformatted to save context (${fmt(total)} → ${fmt(shown)} characters): whitespace removed, repeated `
+      + 'lines counted, uniform lists of objects shown as {columns, rows}. Nothing was dropped.]';
+  }
+  const what = `[Compressed ${kind === 'text' ? '' : `${kind} `}reply: ${fmt(shown)} of ${fmt(total)} characters kept. `;
+  return savedAt
+    ? `\n\n${what}The full reply is saved at ${savedAt}: Grep it, or Read it with offset and limit, for anything left out, rather than repeating the call.]`
+    : `\n\n${what}Do not repeat this call as is: narrow it with a filter, a smaller limit or a page.]`;
+}
+
+/**
+ * Shrink one reply's text, or return null to leave it alone. Over the limit
+ * it is compressed by kind and the full text saved via `save`; under it, a
+ * big reply is only tidied, and only when that pays.
+ */
+function shrink(text, limit, save) {
+  if (text.length <= TIDY_FROM) return null;
+  if (text.length <= limit) {
+    const t = tidyText(text);
+    if (t.text.length > text.length * (1 - TIDY_MIN_SAVING)) return null;
+    return { text: t.text + noteFor({ kind: t.kind, lossy: false, shown: t.text.length, total: text.length }), lossy: false };
+  }
+  const r = compressText(text, Math.max(1_000, limit - NOTE_ROOM));
+  const savedAt = r.lossy && save ? save(text) : null;
+  return { text: r.text + noteFor({ ...r, shown: r.text.length, total: text.length, savedAt }), lossy: r.lossy, kind: r.kind };
+}
 
 /** The text blocks of a tool response, in whatever shape the SDK passed it. */
 function textBlocks(response) {
@@ -40,38 +73,34 @@ function textBlocks(response) {
 }
 
 /**
- * Returns a replacement response when `response` is over budget, else null.
- * The shape of the input (string, block array, or `{ content: [...] }`) is kept.
+ * Returns a replacement response when `response` is big, else null. The shape
+ * (string, block array, or `{ content: [...] }`) is kept; several text blocks
+ * are joined into one, in the place of the first, around any other blocks.
+ * @param {(fullText:string)=>string|null} [save]  stores the full reply, returns its path
  */
-function capReply(response, budgetTokens) {
+function capReply(response, budgetTokens, save) {
   const limit = budgetTokens * CHARS_PER_TOKEN;
 
-  if (typeof response === 'string') {
-    if (response.length <= limit) return null;
-    return response.slice(0, limit) + note(limit, response.length);
-  }
+  if (typeof response === 'string') return shrink(response, limit, save)?.text ?? null;
 
   const blocks = textBlocks(response);
   if (!blocks) return null;
-  const total = blocks.reduce((n, b) => n + (b?.type === 'text' ? String(b.text || '').length : 0), 0);
-  if (total <= limit) return null;
+  const texts = blocks.filter((b) => b?.type === 'text');
+  if (!texts.length) return null;
+  const joined = texts.map((b) => String(b.text || '')).join('\n');
+  const out = shrink(joined, limit, save);
+  if (!out) return null;
 
-  let left = limit;
   const kept = [];
+  let placed = false;
   for (const block of blocks) {
-    if (block?.type !== 'text') {
-      kept.push(block);
-      continue;
+    if (block?.type !== 'text') kept.push(block);
+    else if (!placed) {
+      kept.push({ ...block, text: out.text });
+      placed = true;
     }
-    if (left <= 0) continue;
-    const text = String(block.text || '');
-    kept.push({ ...block, text: text.slice(0, left) });
-    left -= text.length;
   }
-  const last = [...kept].reverse().find((b) => b?.type === 'text');
-  if (last) last.text += note(limit, total);
-
   return Array.isArray(response) ? kept : { ...response, content: kept };
 }
 
-module.exports = { replyBudget, capReply, DEFAULT_WINDOW, THRESHOLD };
+module.exports = { replyBudget, capReply, DEFAULT_WINDOW, THRESHOLD, TIDY_FROM };
