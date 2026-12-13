@@ -90,10 +90,11 @@
                 <option value="max">Max effort</option>
               </select>
               <select id="permission-mode" class="meta-select" title="How tool permissions are handled">
-                <option value="default">Ask each time</option>
-                <option value="acceptEdits">Auto-accept edits</option>
-                <option value="plan">Plan mode</option>
-                <option value="bypassPermissions">Bypass (no prompts)</option>
+                <option value="default" title="Every edit and command asks first">Ask each time</option>
+                <option value="acceptEdits" title="File edits go ahead without asking; commands and connectors still ask">Accept edits, ask for the rest</option>
+                <option value="auto" title="Claude Code approves edits, commands and connector calls it judges safe, and asks about the rest">Auto: Claude Code decides</option>
+                <option value="plan" title="Claude plans and reads but changes nothing until you approve the plan">Plan mode</option>
+                <option value="bypassPermissions" title="Nothing asks. Use only in a folder you can afford to lose">Bypass (no prompts)</option>
               </select>
             </div>
           </footer>
@@ -173,7 +174,7 @@
           <div class="panel-section">
             <div class="panel-title">
               <span>Spend</span>
-              <span class="muted small" title="Estimated by Claude Code from token counts; your provider may bill differently">estimated</span>
+              <span class="muted small" title="From Claude Code's own cost records for every chat on this Mac (terminal and other apps too), plus this app's helper jobs. Estimates at list price: a gateway or cloud may bill differently.">estimated</span>
             </div>
             <div id="spend"></div>
             <div class="cost-controls">
@@ -190,12 +191,50 @@
               <label class="cost-row" title="Model for subagents Claude starts, when their definition names none. A chat already on that model or cheaper keeps its own.">
                 <span class="spend-label">Subagents use</span>
                 <select id="subagent-select" class="meta-select">
+                  <option value="auto" title="Haiku for lookups and searches, Sonnet for anything that needs judgement">Picked per task</option>
                   <option value="sonnet">Sonnet</option>
                   <option value="haiku">Haiku</option>
                   <option value="inherit">Chat's model</option>
                 </select>
               </label>
-              <div class="muted small">Applies to chats started or reopened after a change.</div>
+              <label class="cost-row" title="A subagent starts with fresh context of its own, and its report lands in the chat too. Only when needed: Claude does focused work itself and delegates only large, separable work, or when you or a skill ask. Never: the subagent tool is off.">
+                <span class="spend-label">Use subagents</span>
+                <select id="subagent-use-select" class="meta-select">
+                  <option value="needed">Only when needed</option>
+                  <option value="free">When Claude decides</option>
+                  <option value="off">Never</option>
+                </select>
+              </label>
+              <label class="cost-row" title="Wait: the answer comes after every subagent has reported back (several still run side by side). Background: Claude may answer first and pick up their findings in later turns.">
+                <span class="spend-label">Subagents run</span>
+                <select id="subagents-wait-select" class="meta-select">
+                  <option value="wait">Wait for results</option>
+                  <option value="background">In the background</option>
+                </select>
+              </label>
+              <label class="cost-row" title="A read-only Sonnet sub-agent reviews the files Claude changed, once per turn. A few cents per turn with changes.">
+                <span class="spend-label">Review changes</span>
+                <select id="auto-review-select" class="meta-select">
+                  <option value="turn">After each turn</option>
+                  <option value="off">Only when I ask</option>
+                </select>
+              </label>
+              <label class="cost-row" title="When you come back to a chat past 50k tokens after its cache expired (1 hour on a subscription, 5 minutes otherwise), offer to compact before sending.">
+                <span class="spend-label">Expired cache</span>
+                <select id="cold-compact-select" class="meta-select">
+                  <option value="on">Offer to compact</option>
+                  <option value="off">Never</option>
+                </select>
+              </label>
+              <label class="cost-row" title="In a chat past 40k tokens, Sonnet checks whether your message starts a new piece of work, and if so offers a new chat. About $0.004 per check. After a push: offered for the next message without a check.">
+                <span class="spend-label">New task, new chat</span>
+                <select id="topic-check-select" class="meta-select">
+                  <option value="on">Suggest it</option>
+                  <option value="push">Suggest it, and after a push</option>
+                  <option value="off">Never</option>
+                </select>
+              </label>
+              <div class="muted small">Compact and subagent settings apply to chats started or reopened after a change.</div>
             </div>
           </div>
 
@@ -208,8 +247,8 @@
           </div>
 
           <div class="panel-section">
-            <div class="panel-title">Background tasks</div>
-            <div id="bg-tasks"><div class="panel-empty">None running.</div></div>
+            <div class="panel-title">Subagents and tasks</div>
+            <div id="bg-tasks"><div class="panel-empty">None yet in this chat.</div></div>
           </div>
 
           <div class="panel-section">
@@ -240,6 +279,7 @@
     <script src="groups.js"></script>
     <script src="steps.js"></script>
     <script src="diff.js"></script>
+    <script src="spend.js"></script>
     <script src="core.js"></script>
     <script src="transcript.js"></script>
     <script src="dialogs.js"></script>

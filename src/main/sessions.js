@@ -8,6 +8,7 @@
  * and read the wrong profile's history.
  */
 
+const { parseTaskNotification } = require('./task-notes');
 const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
@@ -62,9 +63,11 @@ async function listForProfile(profileId, { limit = 80, dir } = {}) {
     .map((s) => ({
       profileId,
       sessionId: s.sessionId,
-      title: s.customTitle || s.summary || s.firstPrompt || 'Untitled',
-      // Where the title came from: a raw first prompt is what S1 retitles.
-      titleSource: s.customTitle ? 'custom' : s.summary ? 'summary' : 'prompt',
+      // Claude Code's `summary` falls back to the latest prompt when it has
+      // written no title of its own, so a title built on it changed with every
+      // message. The first prompt never changes; S1 then gives it a real title.
+      title: s.customTitle || s.firstPrompt || s.summary || 'Untitled',
+      titleSource: s.customTitle ? 'custom' : 'prompt',
       lastModified: s.lastModified,
       cwd: s.cwd || null,
       gitBranch: s.gitBranch || null,
@@ -240,6 +243,12 @@ function normalize(messages, { mainThreadOnly = false } = {}) {
 
     if (entry.type === 'user') {
       const blocks = Array.isArray(content) ? content : [{ type: 'text', text: String(content ?? '') }];
+      const note = blocks.filter((b) => b.type === 'text').map((b) => parseTaskNotification(b.text)).find(Boolean);
+      if (note && (note.toolId || note.summary)) {
+        out.push({ role: 'task-result', ...note });
+        continue;
+      }
+      if (note) continue;
       const parts = userParts(blocks);
       const toolResults = blocks.filter((b) => b.type === 'tool_result');
       for (const r of toolResults) {
@@ -258,7 +267,12 @@ function normalize(messages, { mainThreadOnly = false } = {}) {
       // Skip tool-result-only envelopes, reminders, and CLI plumbing. `text`
       // stays the user's own words so anything reading a turn's text — search,
       // titles — is unaffected by the split.
-      if (parts.length) {
+      // Text Claude Code adds on its own (a skill's instructions after the
+      // Skill tool, for one) is stored as a user message marked isMeta. It is
+      // not something you wrote, so it is shown as a note, not your bubble.
+      if (parts.length && entry.isMeta) {
+        out.push({ role: 'meta', text: parts.filter((p) => p.kind === 'text').map((p) => p.text).join('\n') });
+      } else if (parts.length) {
         out.push({
           role: 'user',
           text: parts.filter((p) => p.kind === 'text').map((p) => p.text).join('\n'),
@@ -573,7 +587,184 @@ function fork(profileId, sessionId, { upTo, title } = {}) {
   return withProfile(profileId, ({ forkSession }) => forkSession(sessionId, { ...(upTo ? { upToMessageId: upTo } : {}), ...(title ? { title } : {}) }));
 }
 
+/**
+ * The running cost total Claude Code saved in a chat's history file. A
+ * resumed chat's totals start from it, so the app subtracts it to get what
+ * this run spent; without that, the first turn after reopening a chat was
+ * counted as costing everything the chat ever cost.
+ */
+async function savedCostTotal(profileId, sessionId) {
+  const file = transcriptPath(profileId, sessionId);
+  if (!file) return 0;
+  try {
+    const text = await fs.promises.readFile(file, 'utf8');
+    const at = text.lastIndexOf('"type":"cost-state"');
+    if (at < 0) return 0;
+    const start = text.lastIndexOf('\n', at) + 1;
+    const end = text.indexOf('\n', at);
+    const record = JSON.parse(text.slice(start, end < 0 ? undefined : end));
+    return Number(record.totalCostUSD) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+const MODEL_FIELDS = { input: 'inputTokens', cacheRead: 'cacheReadInputTokens', cacheWrite: 'cacheCreationInputTokens', output: 'outputTokens' };
+
+const localDay = (iso) => {
+  const d = iso ? new Date(iso) : new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+/**
+ * The cost records in one history file, as spend per day. Claude Code writes
+ * a cumulative record (total, and per model its tokens and cost) at points
+ * such as a process exiting; the growth between two records is charged to
+ * the day of the later one. Records copied in from another chat (a fork
+ * carries its parent's) are skipped by their session id.
+ */
+function costDaysOf(text, sessionId) {
+  const days = {};
+  let prev = { total: 0, models: {} };
+  let at = 0;
+  for (;;) {
+    at = text.indexOf('"type":"cost-state"', at);
+    if (at < 0) break;
+    const start = text.lastIndexOf('\n', at) + 1;
+    let end = text.indexOf('\n', at);
+    if (end < 0) end = text.length;
+    const tsAt = text.lastIndexOf('"timestamp":"', start);
+    const ts = tsAt >= 0 ? text.slice(tsAt + 13, text.indexOf('"', tsAt + 13)) : null;
+    at = end;
+    let rec;
+    try {
+      rec = JSON.parse(text.slice(start, end));
+    } catch {
+      continue;
+    }
+    if (rec.sessionId && rec.sessionId !== sessionId) continue;
+    const total = Number(rec.totalCostUSD) || 0;
+    // A /clear starts the totals over: the record is then all new.
+    const reset = total < prev.total;
+    const base = reset ? { total: 0, models: {} } : prev;
+    const usd = total - base.total;
+    if (usd > 0.000001) {
+      const day = (days[localDay(ts)] ||= { usd: 0, models: {}, tok: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, modelTok: {} });
+      day.usd += usd;
+      for (const [model, m] of Object.entries(rec.modelUsage || {})) {
+        const was = base.models[model] || {};
+        const cost = (Number(m.costUSD) || 0) - (Number(was.costUSD) || 0);
+        if (cost > 0) day.models[model] = (day.models[model] || 0) + cost;
+        const mt = (day.modelTok[model] ||= { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, usd: 0 });
+        mt.usd += Math.max(0, cost);
+        for (const [k, f] of Object.entries(MODEL_FIELDS)) {
+          const n = Math.max(0, (Number(m[f]) || 0) - (Number(was[f]) || 0));
+          day.tok[k] += n;
+          mt[k] += n;
+        }
+      }
+    }
+    prev = { total, models: rec.modelUsage || {} };
+  }
+  return days;
+}
+
+/** The last cost record of a chat, for "This chat" before a turn has run: { total, models }. */
+async function savedCostState(profileId, sessionId) {
+  const file = transcriptPath(profileId, sessionId);
+  if (!file) return null;
+  try {
+    const days = costDaysOf(await fs.promises.readFile(file, 'utf8'), sessionId);
+    const out = { usd: 0, models: {}, tok: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, modelTok: {} };
+    for (const d of Object.values(days)) {
+      out.usd += d.usd;
+      for (const [m, v] of Object.entries(d.models)) out.models[m] = (out.models[m] || 0) + v;
+      for (const k of Object.keys(out.tok)) out.tok[k] += d.tok[k];
+      for (const [m, t] of Object.entries(d.modelTok)) {
+        const o = (out.modelTok[m] ||= { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, usd: 0 });
+        for (const k of Object.keys(o)) o[k] += t[k];
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Spend per day over the last `days` days, for every chat of the given
+ * providers, from Claude Code's own cost records. `cache` (path -> { size,
+ * mtimeMs, sessionId, days }) is reused for unchanged files and updated.
+ */
+async function spendHistory(profileIds, { days = 30, cache = {} } = {}) {
+  const since = Date.now() - days * 86400000;
+  const result = {};
+  const seen = new Set();
+  for (const profileId of profileIds) {
+    const folder = configDirFor(profileId);
+    if (!folder) continue;
+    const root = path.join(folder, 'projects');
+    let dirs = [];
+    try {
+      dirs = await fs.promises.readdir(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const dir of dirs) {
+      if (!dir.isDirectory()) continue;
+      let names = [];
+      try {
+        names = await fs.promises.readdir(path.join(root, dir.name));
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        if (!name.endsWith('.jsonl')) continue;
+        const file = path.join(root, dir.name, name);
+        let st;
+        try {
+          st = await fs.promises.stat(file);
+        } catch {
+          continue;
+        }
+        if (st.mtimeMs < since) continue;
+        seen.add(file);
+        const sessionId = name.slice(0, -6);
+        let entry = cache[file];
+        if (!entry || entry.size !== st.size || entry.mtimeMs !== st.mtimeMs) {
+          let text = '';
+          try {
+            text = await fs.promises.readFile(file, 'utf8');
+          } catch {
+            continue;
+          }
+          entry = { size: st.size, mtimeMs: st.mtimeMs, days: costDaysOf(text, sessionId) };
+          cache[file] = entry;
+        }
+        const key = `${profileId}:${sessionId}`;
+        for (const [day, d] of Object.entries(entry.days)) {
+          const out = (result[day] ||= { usd: 0, models: {}, tok: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, modelTok: {}, chats: {} });
+          out.usd += d.usd;
+          out.chats[key] = (out.chats[key] || 0) + d.usd;
+          for (const [m, v] of Object.entries(d.models)) out.models[m] = (out.models[m] || 0) + v;
+          for (const k of Object.keys(out.tok)) out.tok[k] += d.tok[k];
+          for (const [m, t] of Object.entries(d.modelTok)) {
+            const o = (out.modelTok[m] ||= { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, usd: 0 });
+            for (const k of Object.keys(o)) o[k] += t[k];
+          }
+        }
+      }
+    }
+  }
+  for (const file of Object.keys(cache)) if (!seen.has(file)) delete cache[file];
+  return result;
+}
+
 module.exports = {
+  costDaysOf,
+  savedCostState,
+  spendHistory,
+  savedCostTotal,
   locate,
   fork,
   openingExcerpt,

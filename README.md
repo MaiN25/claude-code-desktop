@@ -25,9 +25,17 @@ npm run dist     # output in dist/
 ## Testing
 
 ```sh
-npm test         # unit tests, no network
-npm run smoke    # live end-to-end check, under a cent on Haiku
+npm test                  # unit tests, no network
+npm run smoke             # live end-to-end check, under a cent on Haiku
+npm run smoke -- --review # adds a diff review and its cache, about 2 cents
+npm run check:tokens      # live check of the token savings, about 5 cents
 ```
+
+`npm run check:tokens` drives real chats through the app's runner against a
+local test connector with synthetic data. It checks the compact window,
+connectors switched off before the first turn, the subagent model and brief,
+the Bash output limit, and that a large connector reply is compressed, still
+parses, and has a full copy Claude can search without a permission card.
 
 `npm run smoke` launches the app with a throwaway data folder, runs a few tiny
 real chats in a temporary folder (a streamed reply, a file edit behind a

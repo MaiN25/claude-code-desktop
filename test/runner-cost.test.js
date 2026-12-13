@@ -19,3 +19,20 @@ test('subagents get a cheaper tier only, never a dearer one', () => {
   assert.equal(subagentModelFor('none', 'sonnet', 'haiku'), 'haiku');
   assert.equal(subagentModelFor('none', 'opus', 'inherit'), null);
 });
+
+test('the Default model is read from the provider, then settings.json', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { defaultModelOf } = require('../src/main/runner');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-cfg-'));
+  try {
+    assert.equal(defaultModelOf({ ANTHROPIC_MODEL: 'gw-haiku' }, dir), 'gw-haiku');
+    assert.equal(defaultModelOf({}, dir), undefined);
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ model: 'haiku' }));
+    assert.equal(defaultModelOf({}, dir), 'haiku');
+    assert.equal(subagentModelFor('none', defaultModelOf({}, dir), 'sonnet'), null, 'a Haiku default keeps Haiku subagents');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

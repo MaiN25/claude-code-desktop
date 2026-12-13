@@ -7,18 +7,22 @@ function handleConversationEvent(event) {
   const lane = event.lane || MAIN_LANE;
 
   switch (event.kind) {
-    case 'init':
+    case 'init': {
+      // Choices made before a chat had an id belong to that chat only: a
+      // reopened chat already has its own, and must not take a leftover.
+      const wasNew = !state.activeSessionId;
       state.activeSessionId = event.sessionId;
-      if (state.mcpOff.pending) {
+      if (wasNew && state.mcpOff.pending) {
         state.mcpOff[offKey()] = state.mcpOff.pending;
-        delete state.mcpOff.pending;
         bridge.setPrefs({ mcpOff: state.mcpOff });
       }
-      if (state.chatModels.pending) {
-        state.chatModels[offKey()] = state.chatModels.pending;
-        delete state.chatModels.pending;
-        bridge.setPrefs({ chatModels: state.chatModels });
-      }
+      if (wasNew && state.chatModels.pending) state.chatModels[offKey()] = state.chatModels.pending;
+      delete state.mcpOff.pending;
+      delete state.chatModels.pending;
+      // A chat started on the defaults records them too, so a later change
+      // of default for another chat does not move this one to a new model.
+      if (!state.chatModels[offKey()]) state.chatModels[offKey()] = { model: state.chosenModel, effort: state.effort };
+      bridge.setPrefs({ chatModels: state.chatModels });
       state.model = event.model;
       state.toolCount = event.toolCount;
       state.connectors = event.mcpServers || [];
@@ -29,6 +33,7 @@ function handleConversationEvent(event) {
       refreshSessions();
       refreshContextUsage();
       break;
+    }
     case 'task-started':
       // The card may not exist yet; remember it until the tool_use arrives.
       if (event.toolId) {
@@ -39,6 +44,7 @@ function handleConversationEvent(event) {
     case 'background-tasks':
       state.bgTasks = event.tasks || [];
       renderBackgroundTasks();
+      updateNotFinalMarker();
       break;
     case 'delta':
       addDelta(lane, event.channel, event.text);
@@ -55,11 +61,22 @@ function handleConversationEvent(event) {
     case 'tool-result':
       addToolResult(event.toolId, event.text, event.isError, lane);
       break;
+    case 'command-state':
+      state.sawCommandStates = true;
+      updateQueuedMessage(event.uuid, event.state);
+      break;
+    case 'task-result':
+      addTaskResult(event);
+      break;
+    case 'permission-settled':
+      settlePermissionCard(event.requestId, event.text);
+      break;
     case 'permission-request':
       addPermissionRequest(event);
       if (!document.hasFocus() && !state.replayingBuffer) notify('Claude needs your OK', `${currentTitle()}: ${event.toolName}`);
       break;
     case 'turn-end':
+      state.lastActivity = Date.now();
       for (const key of state.lanes.keys()) sealStream(key);
       // A stop already said "Stopped."; the SDK's matching error result adds nothing.
       if (event.text && !state.stopping) addNotice(event.text, event.isError ? 'error' : 'info');
@@ -68,20 +85,29 @@ function handleConversationEvent(event) {
       if (typeof event.costUsd === 'number') {
         const turnCost = Math.max(0, event.costUsd - state.lastCost);
         state.lastCost = event.costUsd;
-        state.totalCost = event.costUsd;
+        state.totalCost = event.lifetimeCostUsd ?? event.costUsd;
         addTurnFooter({ ...event, costUsd: turnCost });
-        if (!event.spent) recordSpend(turnCost, event.usage);
+        if (!event.spent) {
+          recordSpend(turnCost, event.usage, {
+            kind: 'chat', model: state.model, chatKey: state.activeSessionId ? `${state.activeProfileId || state.profileId}:${state.activeSessionId}` : null, title: currentTitle(),
+          });
+        }
         renderSpend();
       } else {
         addTurnFooter(event);
       }
       finishTurnGroup(MAIN_LANE, event.durationMs);
+      markIfNotFinal();
+      if (!state.replayingBuffer) autoReviewTurn();
       if (!document.hasFocus() && !state.replayingBuffer && !state.queuedCount) notify('Reply finished', currentTitle());
       if (state.queuedCount > 0) {
-        // The next queued message is now its own turn; stay busy for it.
-        state.queuedCount -= 1;
-        dom.messages.querySelector('.bubble-user.queued')?.classList.remove('queued');
-        startTurnGroup(MAIN_LANE);
+        // A message still waiting becomes the next turn; stay busy for it.
+        // With state reports, its "started" opens that turn; without, do it here.
+        if (!state.sawCommandStates) {
+          state.queuedCount -= 1;
+          unmarkQueued();
+          startTurnGroup(MAIN_LANE);
+        }
         break;
       }
       setBusy(false);
@@ -189,9 +215,13 @@ dom.refresh.addEventListener('click', refreshSessions);
 // History changes outside this window: a terminal session, Claude Desktop, or a
 // second window of this app. The main process watches the files; focus is the
 // belt-and-braces catch in case an event was missed while the app was away.
-bridge.onSessionsChanged(() => refreshSessions());
+bridge.onSessionsChanged(() => {
+  refreshSessions();
+  // A chat's process wrote its cost record, or another app used Claude Code.
+  loadSpendHistory({ soon: true });
+});
 bridge.onSpend(({ usd }) => {
-  recordSpend(usd);
+  recordSpend(usd, null, { kind: 'title' });
   renderSpend();
 });
 window.addEventListener('focus', () => refreshSessions());
@@ -207,6 +237,24 @@ dom.compactAtSelect.addEventListener('change', (e) => {
   state.compactAt = e.target.value ? Number(e.target.value) : null;
   bridge.setPrefs({ compactAt: state.compactAt });
   maybeNudgeCompact();
+});
+dom.subagentUseSelect.addEventListener('change', (e) => {
+  bridge.setPrefs({ subagentUse: e.target.value });
+});
+dom.subagentsWaitSelect.addEventListener('change', (e) => {
+  bridge.setPrefs({ subagentsWait: e.target.value === 'wait' });
+});
+dom.coldCompactSelect.addEventListener('change', (e) => {
+  state.coldCompact = e.target.value === 'on';
+  bridge.setPrefs({ coldCompact: state.coldCompact });
+});
+dom.topicCheckSelect.addEventListener('change', (e) => {
+  state.topicCheck = e.target.value;
+  bridge.setPrefs({ topicCheck: state.topicCheck });
+});
+dom.autoReviewSelect.addEventListener('change', (e) => {
+  state.autoReview = e.target.value;
+  bridge.setPrefs({ autoReview: state.autoReview });
 });
 dom.subagentSelect.addEventListener('change', (e) => {
   state.subagentModel = e.target.value;
@@ -271,10 +319,22 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !dom.menu.hidden) closeMenu();
 });
 dom.permissionMode.addEventListener('change', async (e) => {
-  state.permissionMode = e.target.value;
+  const before = state.permissionMode;
+  const mode = e.target.value;
   if (state.conversationId) {
-    await bridge.setPermissionMode({ conversationId: state.conversationId, mode: state.permissionMode });
+    const r = await bridge.setPermissionMode({ conversationId: state.conversationId, mode });
+    if (!r.ok) {
+      // Put the picker back: it must show the mode the chat really runs in.
+      dom.permissionMode.value = before;
+      renderStatusLine();
+      addNotice(`Could not switch to "${e.target.selectedOptions[0]?.textContent || mode}": ${r.error || 'Claude Code refused the change.'}`);
+      return;
+    }
   }
+  state.permissionMode = mode;
+  // Remembered for the next launch, except Bypass: the app never starts in a
+  // mode where nothing asks.
+  bridge.setPrefs({ permissionMode: mode === 'bypassPermissions' ? 'default' : mode });
 });
 
 // Drag and drop onto the window attaches files.
@@ -331,11 +391,24 @@ document.addEventListener('click', (e) => {
   state.forks = boot.forks || {};
   state.mcpOff = boot.mcpOff || {};
   state.spend = boot.spend || {};
+  loadSpendHistory();
   state.chosenModel = state.defaultModel = boot.model || null;
   state.effort = state.defaultEffort = boot.effort || null;
   state.chatModels = boot.chatModels || {};
+  state.chatTools = boot.chatTools || {};
   state.compactAt = boot.compactAt === undefined ? 200000 : boot.compactAt;
-  state.subagentModel = boot.subagentModel || 'sonnet';
+  state.subagentModel = boot.subagentModel || 'auto';
+  state.autoReview = boot.autoReview || 'turn';
+  state.topicCheck = boot.topicCheck || 'on';
+  state.coldCompact = boot.coldCompact !== false;
+  state.permissionMode = boot.permissionMode || 'default';
+  dom.permissionMode.value = state.permissionMode;
+  renderStatusLine();
+  dom.subagentsWaitSelect.value = boot.subagentsWait === false ? 'background' : 'wait';
+  dom.subagentUseSelect.value = boot.subagentUse || 'needed';
+  dom.coldCompactSelect.value = state.coldCompact ? 'on' : 'off';
+  dom.topicCheckSelect.value = state.topicCheck;
+  dom.autoReviewSelect.value = state.autoReview;
   const compactValue = state.compactAt ? String(state.compactAt) : '';
   // A size set by hand in prefs.json gets its own entry rather than showing the wrong one.
   if (![...dom.compactAtSelect.options].some((o) => o.value === compactValue)) {

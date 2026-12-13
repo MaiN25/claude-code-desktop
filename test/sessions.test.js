@@ -35,7 +35,7 @@ test('the output a slash command captured is not shown as something the user sai
   assert.equal(turns.at(-1).text, 'compacting');
 });
 
-test('caveats and background-task notices are plumbing too', () => {
+test('caveats and empty background-task notices are plumbing too', () => {
   const plumbing = [
     user('<local-command-caveat>Caveat: the messages below…</local-command-caveat>'),
     user('<task-notification>agent finished</task-notification>'),

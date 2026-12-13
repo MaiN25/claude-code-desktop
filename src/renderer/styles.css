@@ -2514,3 +2514,70 @@ pre.quoted {
 .tidy-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .tidy-text .wt-name { font-family: var(--sans); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #tidy-link { margin-left: auto; margin-right: 8px; font-size: 11.5px; }
+
+/* Turn outline: the plan or what was done, pinned under your message. */
+.turn-outline { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; background: var(--panel); font-size: 13px; }
+.outline-title { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.turn-outline.live .outline-title::after { content: ' …'; }
+.outline-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.outline-list li { position: relative; padding-left: 18px; line-height: 1.45; overflow-wrap: anywhere; }
+.outline-list .step-line::before { content: '✓'; position: absolute; left: 0; color: var(--muted); }
+.turn-outline.live .step-line.current::before { content: '◌'; }
+.outline-list .plan-item::before { content: '○'; position: absolute; left: 0; color: var(--muted); }
+.outline-list .plan-item.doing::before { content: '◐'; color: var(--accent); }
+.outline-list .plan-item.done { color: var(--muted); }
+.outline-list .plan-item.done::before { content: '✓'; }
+
+/* Spend breakdown: click a row to open it. */
+button.spend-row { width: 100%; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; border-radius: 6px; padding: 3px 4px; text-align: left; }
+button.spend-row:hover, button.spend-row.open { background: var(--panel-2); }
+.spend-detail { margin: 2px 0 8px 8px; padding-left: 8px; border-left: 2px solid var(--border); display: grid; gap: 1px; }
+.spend-detail-title { font-size: 11px; color: var(--faint); margin-top: 6px; text-transform: uppercase; letter-spacing: 0.03em; }
+.spend-detail-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; padding: 1px 0; background: none; border: 0; color: inherit; font-family: inherit; text-align: left; width: 100%; }
+button.spend-detail-row { cursor: pointer; }
+button.spend-detail-row:hover .spend-label { color: var(--text); text-decoration: underline; }
+.spend-detail-row .spend-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.auto-review { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
+.auto-review-head { font-size: 12px; color: var(--muted); }
+
+/* A background subagent's report, where it arrived. */
+.task-findings { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 8px 12px; background: var(--panel); }
+.task-findings > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.task-findings > .md { margin-top: 6px; max-height: 420px; overflow: auto; }
+.task-report { max-height: 320px; overflow: auto; }
+
+#input.sending { opacity: 0.6; }
+
+/* A queued message: × takes it back; edit, rewind and fork wait until it runs. */
+.bubble-user.queued { position: relative; padding-right: 34px; }
+.queued-cancel { position: absolute; top: 6px; right: 8px; width: 22px; height: 22px; border-radius: 50%; border: 0; background: transparent; color: var(--muted); font-size: 16px; line-height: 20px; cursor: pointer; }
+.queued-cancel:hover { background: var(--panel-2); color: var(--text); }
+.turn.is-queued > .msg-actions { display: none; }
+.bubble-user.read-mid-reply { border-style: dashed; }
+
+/* Subagents list: click a row to go to its findings. */
+button.task-row { width: 100%; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 6px; }
+button.task-row:hover { background: var(--panel-2); }
+.task-row.running .glyph { color: var(--accent); }
+.task-row.stopped .glyph, .task-row.failed .glyph { color: var(--warn); }
+.flash { outline: 2px solid var(--accent); outline-offset: 2px; transition: outline-color 1s; }
+
+/* A subagent's card: In progress, then Finished with its findings. */
+.task-card { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 8px 12px; background: var(--panel); }
+.task-card > summary { cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 13.5px; list-style: none; }
+.task-card > summary::-webkit-details-marker { display: none; }
+.task-name { flex: 1; font-weight: 500; }
+.task-pill { font-size: 11.5px; padding: 1px 8px; border-radius: 999px; background: var(--panel-2); color: var(--muted); }
+.task-card.running .task-pill { color: var(--accent); }
+.task-card.running .task-pill::before { content: '◌ '; }
+.task-card.done { border-left-color: #4a9d5b; }
+.task-card.done .task-pill { color: #4a9d5b; }
+.task-card.done .task-pill::before { content: '✓ '; }
+.task-card.stopped, .task-card.failed { border-left-color: var(--warn); }
+.task-card.stopped .task-pill, .task-card.failed .task-pill { color: var(--warn); }
+.task-body { margin-top: 6px; max-height: 420px; overflow: auto; font-size: 13.5px; }
+.task-note { display: block; background: none; border: 0; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; padding: 2px 0; text-align: left; }
+.task-note:hover { color: var(--text); text-decoration: underline; }
+.task-note.stopped, .task-note.failed { color: var(--warn); }
+.task-done-toggle { margin: 4px 0 0 4px; font-size: 12px; }

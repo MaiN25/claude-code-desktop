@@ -43,6 +43,11 @@ async function newChat({ keepFolder = true, notice } = {}) {
   state.contextUsage = null;
   state.connectors = [];
   state.totalCost = 0;
+  state.chatSpend = null;
+  state.lastActivity = null;
+  state.chatBase = null;
+  state.tasks = new Map();
+  state.taskCards = new Map();
   state.lastCost = 0;
   state.nudged = false;
   delete state.mcpOff.pending;
@@ -83,8 +88,13 @@ async function openSession(session) {
   await leaveCurrent();
   state.lastCost = 0;
   state.totalCost = 0;
+  state.chatSpend = null;
+  state.tasks = new Map();
+  state.taskCards = new Map();
+  state.bgTasks = [];
   state.nudged = false;
   renderSpend();
+  renderBackgroundTasks();
   clearMessages();
   clearBanner();
   setBusy(false);
@@ -95,6 +105,10 @@ async function openSession(session) {
   state.activeProfileId = session.profileId;
   state.activeSessionId = session.sessionId;
   state.pendingResume = session.sessionId;
+  state.lastActivity = session.lastModified || null;
+  loadChatCost(session.profileId, session.sessionId);
+  delete state.mcpOff.pending;
+  delete state.chatModels.pending;
   useChatModel();
   restoreDraft();
   if (session.cwd) await setCwd(session.cwd);
@@ -141,33 +155,191 @@ async function openSession(session) {
   }
 }
 
-async function ensureConversation() {
-  if (state.conversationId) return true;
-  const result = await bridge.startConversation({
-    profileId: state.profileId,
-    cwd: state.cwd,
-    resume: state.pendingResume || undefined,
-    permissionMode: state.permissionMode,
-    model: state.chosenModel || undefined,
-    effort: state.effort || undefined,
-    // Switched off before the first turn, so it starts with the right tool list.
-    mcpOff: [...offSet()],
+/**
+ * Attach the open chat to a Claude Code process, starting one if needed.
+ * Callers that arrive while a start is under way share it: two at once used
+ * to start two processes for one chat, and one of them ran on unseen. A
+ * start that finishes after you moved to another chat is stopped again.
+ */
+let starting = null;
+function ensureConversation() {
+  if (state.conversationId) return Promise.resolve(true);
+  if (starting) return starting;
+  const forChat = () => `${state.profileId}:${state.activeSessionId || ''}:${state.pendingResume || ''}`;
+  const wanted = forChat();
+  starting = (async () => {
+    const result = await bridge.startConversation({
+      profileId: state.profileId,
+      cwd: state.cwd,
+      resume: state.pendingResume || undefined,
+      permissionMode: state.permissionMode,
+      model: state.chosenModel || undefined,
+      effort: state.effort || undefined,
+      // Switched off before the first turn, so it starts with the right tool list.
+      mcpOff: [...offSet()],
+      // Tools this chat turned on; kept for its life so its cached prompt stays the same.
+      allowTools: state.activeSessionId ? state.chatTools[offKey()] || [] : [],
+    });
+    if (!result.ok) {
+      showBanner(result.error, result.remedy);
+      return false;
+    }
+    if (forChat() !== wanted || state.conversationId) {
+      bridge.disposeConversation({ conversationId: result.conversationId });
+      return Boolean(state.conversationId);
+    }
+    state.conversationId = result.conversationId;
+    state.activeProfileId = state.profileId;
+    if (result.cwd && result.cwd !== state.cwd) await setCwd(result.cwd);
+    state.pendingResume = null;
+    clearBanner();
+    return true;
+  })().finally(() => {
+    starting = null;
   });
-  if (!result.ok) {
-    showBanner(result.error, result.remedy);
-    return false;
-  }
-  state.conversationId = result.conversationId;
-  state.activeProfileId = state.profileId;
-  if (result.cwd && result.cwd !== state.cwd) await setCwd(result.cwd);
-  state.pendingResume = null;
-  clearBanner();
-  return true;
+  return starting;
 }
 
+/** Context size from which compacting a chat with an expired cache is worth offering. */
+const COLD_COMPACT_FROM = 50_000;
+
+/**
+ * After a pause longer than the cache lives, the next message re-writes the
+ * chat's whole context to the cache whatever happens. Compacting first costs
+ * about that much once, and makes every turn after it cheaper, so it is
+ * offered then. Resolves true when the message should go ahead as it is.
+ */
+async function sendAfterColdCheck(text) {
+  const used = state.contextUsage?.totalTokens ?? state.contextUsage?.total_tokens ?? 0;
+  const type = state.profiles.find((p) => p.id === (state.activeProfileId || state.profileId))?.type;
+  if (!state.coldCompact || state.skipColdCheck || state.busy || !state.activeSessionId || used < COLD_COMPACT_FROM
+    || !Spend.cacheExpired({ lastActivity: state.lastActivity, providerType: type })) {
+    state.skipColdCheck = false;
+    return true;
+  }
+  const idle = Math.round((Date.now() - state.lastActivity) / 60_000);
+  const card = node('div', 'notice nudge cold-nudge');
+  const say = node('span');
+  say.textContent = `This chat was idle ${idle >= 120 ? `${Math.round(idle / 60)} hours` : `${idle} minutes`}, so its cache has expired: `
+    + `your next message re-writes all ${formatTokens(used)} tokens of it anyway. Compacting first costs about the same once, and every turn after is cheaper.`;
+  const compactFirst = node('button', 'btn btn-sm btn-accent');
+  compactFirst.textContent = 'Compact, then send';
+  compactFirst.addEventListener('click', async () => {
+    card.remove();
+    if (!(await ensureConversation())) return;
+    await compactChat();
+    // Sent while compacting, it is queued and runs as the next turn.
+    state.skipColdCheck = true;
+    state.skipTopicCheck = true;
+    dom.input.value = text;
+    send();
+  });
+  const asIs = node('button', 'btn btn-sm');
+  asIs.textContent = 'Send as it is';
+  asIs.addEventListener('click', () => {
+    card.remove();
+    state.skipColdCheck = true;
+    dom.input.value = text;
+    send();
+  });
+  card.append(say, compactFirst, asIs);
+  appendTurn(MAIN_LANE, card);
+  autoScroll(true);
+  return false;
+}
+
+/**
+ * Context size from which a new task is worth a new chat. About 28k of any
+ * chat is fixed setup a new chat carries too, so from 40k a chat has enough
+ * history of its own that leaving it behind saves on every round trip.
+ */
+const TOPIC_CHECK_FROM = 40_000;
+
+/**
+ * In a long chat, a message that starts an unrelated task would re-send the
+ * whole history every turn. Sonnet is asked (about $0.004, a few seconds);
+ * if it says new, a card offers a fresh chat. Resolves true
+ * when the message should go ahead here.
+ */
+async function sendHereOrNew(text) {
+  const used = state.contextUsage?.totalTokens ?? state.contextUsage?.total_tokens ?? 0;
+  // After a push the work is shipped: offer a fresh chat for what comes next, no check needed.
+  if (state.topicCheck === 'push' && state.pushed && !state.skipTopicCheck && state.conversationId && used >= PUSH_FRESH_FROM) {
+    state.pushed = false;
+    return offerNewChat(text, used, `Your work is pushed. This chat holds ${formatTokens(used)} tokens that every turn would re-send; start the next task in a new chat?`
+      + ' Claude there will not know what happened here, so add a line of context if it needs it.');
+  }
+  state.pushed = false;
+  if (state.topicCheck === 'off' || state.skipTopicCheck || !state.conversationId || state.busy || used < TOPIC_CHECK_FROM || text.length < 15) {
+    state.skipTopicCheck = false;
+    return true;
+  }
+  const recent = [...dom.messages.querySelectorAll('.bubble-user')].slice(-3).map((b) => b.textContent.slice(0, 400)).join('\n---\n');
+  const check = bridge.topicCheck({ profileId: state.activeProfileId || state.profileId, title: currentTitle(), recent, next: text });
+  const r = await Promise.race([check, new Promise((res) => setTimeout(() => res(null), 6000))]);
+  if (r?.ok && r.costUsd) {
+    recordSpend(r.costUsd, null, { kind: 'topic' });
+    renderSpend();
+  }
+  if (!r?.ok || r.verdict !== 'new') return true;
+  return offerNewChat(text, used, `This looks like a new task. This chat holds ${formatTokens(used)} tokens that every turn would re-send; a new chat starts small.`);
+}
+
+/** Context size from which a push makes a new chat worth offering. */
+const PUSH_FRESH_FROM = 30_000;
+
+/** The card offering a new chat for this message, or to keep it here. Resolves false: the message waits for the choice. */
+function offerNewChat(text, used, message) {
+  const card = node('div', 'notice nudge topic-nudge');
+  const say = node('span');
+  say.textContent = message;
+  const fresh = node('button', 'btn btn-sm btn-accent');
+  fresh.textContent = 'Start a new chat';
+  fresh.addEventListener('click', async () => {
+    card.remove();
+    await newChat({ keepFolder: true });
+    dom.input.value = text;
+    send();
+  });
+  const here = node('button', 'btn btn-sm');
+  here.textContent = 'Keep it here';
+  here.addEventListener('click', () => {
+    card.remove();
+    state.skipTopicCheck = true;
+    dom.input.value = text;
+    send();
+  });
+  card.append(say, fresh, here);
+  appendTurn(MAIN_LANE, card);
+  autoScroll(true);
+  return false;
+}
+
+/**
+ * One send at a time. The checks before a send can take a few seconds, and
+ * a second Enter meanwhile used to send the same message again, queued.
+ */
+let sending = false;
 async function send() {
+  if (sending) return;
   const text = dom.input.value.trim();
   if (!text && !state.attachments.length) return;
+  sending = true;
+  // The box is locked while the checks run, so it is plain the message is on its way.
+  dom.input.readOnly = true;
+  dom.input.classList.add('sending');
+  try {
+    if (!(await sendAfterColdCheck(text))) return;
+    if (!(await sendHereOrNew(text))) return;
+    await sendNow(text);
+  } finally {
+    sending = false;
+    dom.input.readOnly = false;
+    dom.input.classList.remove('sending');
+  }
+}
+
+async function sendNow(text) {
   if (!(await ensureConversation())) return;
   // While Claude works, a message is queued: the CLI runs it as the next turn.
   const queued = state.busy;
@@ -184,10 +356,7 @@ async function send() {
   if (queued) {
     state.queuedCount += 1;
     const bubble = dom.messages.lastElementChild?.querySelector('.bubble-user');
-    if (bubble) {
-      bubble.classList.add('queued');
-      bubble.title = 'Queued: runs when the current reply ends';
-    }
+    if (bubble) markQueued(bubble, result.uuid);
   } else {
     startTurnGroup(MAIN_LANE);
   }
@@ -210,7 +379,7 @@ const VIEW_FIELDS = [
   'conversationId', 'activeSessionId', 'activeProfileId', 'profileId', 'cwd', 'pendingResume',
   'lanes', 'toolIndex', 'subsessions', 'pendingTasks', 'orphanCards', 'agentIndex',
   'busy', 'queuedCount', 'totalCost', 'lastCost', 'model', 'toolCount', 'contextUsage',
-  'connectors', 'outputs', 'bgTasks', 'nudged', 'stopping', 'permissionMode', 'models', 'modelsFor',
+  'connectors', 'outputs', 'bgTasks', 'tasks', 'taskCards', 'pushed', 'nudged', 'stopping', 'permissionMode', 'models', 'modelsFor', 'chatSpend', 'lastActivity', 'chatBase',
   'chosenModel', 'effort',
 ];
 
@@ -223,9 +392,16 @@ function currentTitle() {
 
 /** Move a running chat aside so the window can show another. Returns false when idle. */
 function parkCurrentChat() {
-  if (!state.conversationId || !state.busy) return false;
+  // Background subagents die with the chat's process, so a chat that still
+  // has some keeps running in the background like a busy one.
+  if (!state.conversationId || !(state.busy || state.bgTasks?.length)) return false;
   const view = { saved: {}, buffered: [], status: 'working', title: currentTitle(), since: Date.now() };
   for (const field of VIEW_FIELDS) view.saved[field] = state[field];
+  // A chat sent before its id arrived keeps its unsaved choices with it,
+  // for its init event to file under the right key when it is replayed.
+  view.pendingChoices = { off: state.mcpOff.pending, model: state.chatModels.pending };
+  delete state.mcpOff.pending;
+  delete state.chatModels.pending;
   view.nodes = [...dom.messages.childNodes].filter((n) => n !== dom.emptyState);
   for (const n of view.nodes) n.remove();
   state.views.set(state.conversationId, view);
@@ -251,6 +427,10 @@ async function resumeParked(view) {
   for (const n of view.nodes) dom.messages.appendChild(n);
   for (const field of VIEW_FIELDS) state[field] = view.saved[field];
   state.views.delete(view.saved.conversationId);
+  delete state.mcpOff.pending;
+  delete state.chatModels.pending;
+  if (view.pendingChoices?.off) state.mcpOff.pending = view.pendingChoices.off;
+  if (view.pendingChoices?.model) state.chatModels.pending = view.pendingChoices.model;
   dom.permissionMode.value = state.permissionMode;
   if (state.cwd) await setCwd(state.cwd);
   setBusy(state.busy);
@@ -285,7 +465,12 @@ function bufferEvent(view, event) {
     notify('Claude needs your OK', `${view.title}: ${event.toolName}`, view);
   } else if (event.kind === 'turn-end') {
     if (typeof event.costUsd === 'number') {
-      recordSpend(Math.max(0, event.costUsd - (s.lastCost || 0)), event.usage);
+      const turnCost = Math.max(0, event.costUsd - (s.lastCost || 0));
+      s.lastCost = event.costUsd;
+      s.totalCost = event.lifetimeCostUsd ?? event.costUsd;
+      recordSpend(turnCost, event.usage, {
+        kind: 'chat', model: s.model, chatKey: `${s.activeProfileId || s.profileId}:${s.activeSessionId}`, title: view.title, view: s,
+      });
       renderSpend();
       event.spent = true;
     }

@@ -163,7 +163,11 @@ function renderModelPicker() {
   select.appendChild(def);
   // The SDK lists its own "default" entry; ours already stands for it.
   const offered = state.models.filter((m) => m.value !== 'default');
-  const known = offered.length ? offered : current ? [{ value: current, label: current }] : [];
+  // Until a chat has started there is no list from the backend yet, so offer
+  // the three tiers: every provider maps these aliases to its own names.
+  const tiers = [{ value: 'opus', label: 'Opus' }, { value: 'sonnet', label: 'Sonnet' }, { value: 'haiku', label: 'Haiku' }];
+  const fallback = current && !tiers.some((t) => t.value === current) ? [...tiers, { value: current, label: current }] : tiers;
+  const known = offered.length ? offered : fallback;
   for (const m of known) {
     const opt = node('option');
     opt.value = m.value;
@@ -308,13 +312,51 @@ async function refreshConnectors() {
   renderConnectors();
 }
 
+/**
+ * Every subagent this chat started, running ones first, then what each
+ * returned; rebuilt from history on open, so compaction does not lose it.
+ * Click one to go to its findings. Other background tasks (a long command)
+ * are listed after.
+ */
 function renderBackgroundTasks() {
   dom.bgTasks.innerHTML = '';
-  if (!state.bgTasks.length) {
-    dom.bgTasks.innerHTML = '<div class="panel-empty">None running.</div>';
+  const agents = [...state.tasks.values()];
+  const agentToolIds = new Set(agents.map((t) => t.toolId));
+  const others = state.bgTasks.filter((t) => !(t.subagentType || /agent/i.test(t.taskType || '')));
+  if (!agents.length && !others.length) {
+    dom.bgTasks.innerHTML = '<div class="panel-empty">None yet in this chat.</div>';
     return;
   }
-  for (const task of state.bgTasks) {
+  const order = { running: 0, stopped: 1, failed: 1, done: 2 };
+  agents.sort((a, b) => (order[a.status] ?? 2) - (order[b.status] ?? 2) || b.startedAt - a.startedAt);
+  // Running and failed ones stay in view; finished ones fold under one line.
+  const done = agents.filter((t) => t.status === 'done');
+  const shown = state.showDoneTasks ? agents : agents.filter((t) => t.status !== 'done');
+  for (const task of shown) {
+    const row = node('button', `panel-row task-row ${task.status}`);
+    const glyph = node('span', 'glyph');
+    glyph.textContent = task.status === 'running' ? '◌' : task.status === 'done' ? '✓' : '!';
+    const value = node('span', 'value');
+    value.textContent = task.description || 'Subagent';
+    const trail = node('span', 'trail');
+    const mins = Math.max(1, Math.round(((task.finishedAt || Date.now()) - task.startedAt) / 60000));
+    trail.textContent = task.status === 'running' ? `running${task.live ? ` ${mins}m` : ''}` : task.status;
+    row.title = task.status === 'done' ? 'Go to its findings' : task.status === 'running' ? 'Go to it' : 'It returned no findings';
+    row.addEventListener('click', () => revealTask(task.toolId));
+    row.append(glyph, value, trail);
+    dom.bgTasks.appendChild(row);
+  }
+  if (done.length) {
+    const toggle = node('button', 'link-btn task-done-toggle');
+    toggle.textContent = state.showDoneTasks ? 'Hide finished' : `${done.length} finished`;
+    toggle.addEventListener('click', () => {
+      state.showDoneTasks = !state.showDoneTasks;
+      renderBackgroundTasks();
+    });
+    dom.bgTasks.appendChild(toggle);
+  }
+  for (const task of others) {
+    if (agentToolIds.has(task.toolId)) continue;
     const row = node('div', 'panel-row');
     const glyph = node('span', 'glyph');
     glyph.textContent = '◇';
@@ -362,15 +404,22 @@ const dayKey = (d = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 /** Add one turn's cost and tokens to today's total; keep 60 days. */
-function recordSpend(usd, usage) {
+/**
+ * Record a charge for today, and for the open chat when it is a chat turn.
+ * meta: { kind, model, chatKey, title, view } — `view` is a parked chat's
+ * saved state, so a background chat's turns count towards its own total.
+ */
+function recordSpend(usd, usage, meta = {}) {
   if (!(usd > 0)) return;
+  // A chat turn is in Claude Code's own cost records, which the days are
+  // built from; only this run's part is kept here, until those records have it.
+  if ((meta.kind || 'chat') === 'chat') {
+    const holder = meta.view || state;
+    holder.chatSpend = Spend.addToDay(holder.chatSpend, usd, usage, meta);
+    return;
+  }
   const today = dayKey();
-  const day = state.spend[today] || { usd: 0, turns: 0, input: 0, output: 0 };
-  day.usd += usd;
-  day.turns += 1;
-  day.input += (usage?.input_tokens || 0) + (usage?.cache_read_input_tokens || 0) + (usage?.cache_creation_input_tokens || 0);
-  day.output += usage?.output_tokens || 0;
-  state.spend[today] = day;
+  state.spend[today] = Spend.addToDay(state.spend[today], usd, usage, meta);
   const cutoff = dayKey(new Date(Date.now() - 60 * 86400000));
   for (const key of Object.keys(state.spend)) if (key < cutoff) delete state.spend[key];
   bridge.setPrefs({ spend: state.spend });
@@ -378,42 +427,126 @@ function recordSpend(usd, usage) {
 
 const money = (usd) => (usd >= 100 ? `$${usd.toFixed(0)}` : usd >= 1 ? `$${usd.toFixed(2)}` : `$${usd.toFixed(3)}`);
 
-/** This chat, today, 7 and 30 days, and a bar per day for the last week. */
+const KIND_LABELS = { earlier: 'Not broken down (recorded earlier)', chat: 'Chats', review: 'Diff reviews', title: 'Chat titles', search: 'Search ranking', summary: 'Chat summaries', topic: 'New-task checks' };
+const TOKEN_LABELS = [
+  ['output', 'Output (what Claude writes)'],
+  ['cacheWrite', 'Cache writes (new context)'],
+  ['cacheRead', 'Cache reads (context re-read)'],
+  ['input', 'Uncached input'],
+  ['earlier', 'Not broken down (recorded earlier)'],
+];
+
+/** The breakdown under a spend row: by token type, by source, top chats, by model. */
+function spendDetail(data, { chats = true } = {}) {
+  const box = node('div', 'spend-detail');
+  const section = (title, rows) => {
+    const shown = rows.filter(([, usd]) => usd >= 0.0005).sort((a, b) => b[1] - a[1]);
+    if (!shown.length) return;
+    const h = node('div', 'spend-detail-title');
+    h.textContent = title;
+    box.appendChild(h);
+    for (const [label, usd, extra, onClick] of shown) {
+      const row = node(onClick ? 'button' : 'div', 'spend-detail-row');
+      const name = node('span', 'spend-label');
+      name.textContent = label;
+      const value = node('span', 'spend-value');
+      value.textContent = `${money(usd)}${data.usd ? ` · ${Math.round((usd / data.usd) * 100)}%` : ''}`;
+      if (extra) row.title = extra;
+      if (onClick) row.addEventListener('click', onClick);
+      row.append(name, value);
+      box.appendChild(row);
+    }
+  };
+  section('By token type (estimated split)', TOKEN_LABELS.map(([k, label]) => [label, data.split?.[k] || 0, `${(data.tok?.[k] || 0).toLocaleString()} tokens`]));
+  section('By source', Object.entries(data.kinds || {}).map(([k, usd]) => [KIND_LABELS[k] || k, usd]));
+  if (chats) {
+    section('Top chats', Object.entries(data.chats || {}).slice(0).sort((a, b) => b[1].usd - a[1].usd).slice(0, 5).map(([key, c]) => [
+      c.title || 'Untitled', c.usd, 'Open this chat', () => {
+        const session = state.sessionsByKey.get(key);
+        if (session) openSession(session);
+      },
+    ]));
+  }
+  section('By model', Object.entries(data.models || {}).map(([m, usd]) => [m, usd]));
+  if (!box.childElementCount) {
+    const empty = node('div', 'muted small');
+    empty.textContent = 'No breakdown recorded yet.';
+    box.appendChild(empty);
+  }
+  return box;
+}
+
+/** This chat, today, 7 and 30 days; click a row for its breakdown; a bar per day for the last week. */
+const titleOf = (key) => state.sessionsByKey.get(key)?.title || 'Untitled';
+
+/**
+ * One day's spend: Claude Code's cost records for every chat, the app's own
+ * helper jobs, and for today what open chats spent that is not in the
+ * records yet (Claude Code writes them when a chat's process ends).
+ */
+function spendOn(date) {
+  const key = dayKey(date);
+  const live = key === dayKey()
+    ? [state.chatSpend, ...[...state.views.values()].map((v) => v.saved.chatSpend)]
+    : [];
+  return Spend.mergeDays([Spend.fromRecords(state.history[key], titleOf), Spend.helpersOnly(state.spend[key]), ...live]);
+}
+
+/** Load spend history from Claude Code's records; cheap after the first time. */
+let historyTimer = null;
+function loadSpendHistory({ soon = false } = {}) {
+  clearTimeout(historyTimer);
+  historyTimer = setTimeout(async () => {
+    const r = await bridge.spendHistory();
+    if (r.ok) {
+      state.history = r.days || {};
+      renderSpend();
+    }
+  }, soon ? 5000 : 0);
+}
+
+/** What the open chat cost before this run, from its own records. */
+async function loadChatCost(profileId, sessionId) {
+  state.chatBase = null;
+  const r = await bridge.chatCost({ profileId, sessionId });
+  if (r.ok && r.cost && state.activeSessionId === sessionId) {
+    state.chatBase = Spend.fromRecords(r.cost);
+    renderSpend();
+  }
+}
+
 function renderSpend() {
   dom.spend.innerHTML = '';
-  const sum = (days) => {
-    let usd = 0;
-    let turns = 0;
-    for (let i = 0; i < days; i += 1) {
-      const d = state.spend[dayKey(new Date(Date.now() - i * 86400000))];
-      if (d) {
-        usd += d.usd;
-        turns += d.turns;
-      }
-    }
-    return { usd, turns };
-  };
+  const range = (n) => Spend.mergeDays(Array.from({ length: n }, (_, i) => spendOn(new Date(Date.now() - i * 86400000))));
+  const chat = Spend.mergeDays([state.chatBase, state.chatSpend]);
+  chat.usd = Math.max(chat.usd, state.totalCost || 0);
   const rows = [
-    ['This chat', { usd: state.totalCost, turns: null }],
-    ['Today', sum(1)],
-    ['Last 7 days', sum(7)],
-    ['Last 30 days', sum(30)],
+    ['This chat', chat, { chats: false }],
+    ['Today', range(1)],
+    ['Last 7 days', range(7)],
+    ['Last 30 days', range(30)],
   ];
-  for (const [label, { usd, turns }] of rows) {
-    const row = node('div', 'spend-row');
+  for (const [label, data, opts] of rows) {
+    const open = state.spendOpen === label;
+    const row = node('button', `spend-row${open ? ' open' : ''}`);
     const name = node('span', 'spend-label');
     name.textContent = label;
     const value = node('span', 'spend-value');
-    value.textContent = money(usd || 0);
-    if (turns) value.title = `${turns} turn${turns === 1 ? '' : 's'}`;
+    value.textContent = money(data.usd || 0);
+    row.title = `${data.turns ? `${data.turns} charge${data.turns === 1 ? '' : 's'}. ` : ''}Click for the breakdown`;
+    row.addEventListener('click', () => {
+      state.spendOpen = open ? null : label;
+      renderSpend();
+    });
     row.append(name, value);
     dom.spend.appendChild(row);
+    if (open) dom.spend.appendChild(spendDetail(data, opts));
   }
 
   const week = [];
   for (let i = 6; i >= 0; i -= 1) {
     const date = new Date(Date.now() - i * 86400000);
-    week.push({ date, usd: state.spend[dayKey(date)]?.usd || 0 });
+    week.push({ date, usd: spendOn(date).usd });
   }
   const top = Math.max(...week.map((d) => d.usd));
   if (top > 0) {

@@ -37,6 +37,8 @@ let chain = Promise.resolve();
  * @param {number} [job.timeoutMs]
  */
 function runSubagent(job) {
+  // A check the user is waiting on cannot queue behind a two-minute review.
+  if (job.queue === false) return runNow(job);
   const run = chain.then(() => runNow(job));
   chain = run.then(
     () => undefined,
@@ -100,7 +102,9 @@ async function runNow({ prompt, system, model = 'haiku', tools = [], cwd, profil
         } else throw new Error(message.result || message.subtype.replace(/_/g, ' '));
       }
     } catch (err) {
-      if (!(abortController.signal.aborted && last)) throw err;
+      // The SDK throws on a run that hits its turn cap, and on the timeout's
+      // abort; either way, what it had said so far is still worth showing.
+      if (!last) throw err;
       text = last;
       partial = true;
     }
@@ -184,4 +188,38 @@ async function rankSearch({ profileId, question, candidates }) {
   return { picks, costUsd };
 }
 
-module.exports = { runSubagent, titleChat, reviewDiff, rankSearch };
+/**
+ * Is the next message a new task, or more of the same chat? Answered by
+ * Sonnet from the chat's title, its last messages and the new one: Haiku
+ * judged borderline cases ("use this setup to build a new agent") either way
+ * from one run to the next. About $0.004 a check, run only in long chats. A new task in a
+ * long chat re-sends all of that chat's history on every turn for nothing.
+ */
+async function topicCheck({ profileId, title, recent, next }) {
+  const { text, costUsd } = await runSubagent({
+    profileId,
+    model: 'sonnet',
+    tools: [],
+    maxTurns: 1,
+    queue: false,
+    timeoutMs: 15_000,
+    system:
+      'A chat has been producing one deliverable. Decide whether a new message asks for more of that same deliverable, '
+      + 'or for a different one.\n'
+      + 'Same: fixing, testing, explaining, adjusting, committing or pushing what this chat made; answering a question about it; "continue".\n'
+      + 'New: any other deliverable, even one that uses or builds on what this chat made, because a fresh chat can do it from a one-line brief. '
+      + 'A message that names a new thing to create ("a new agent", "a dashboard", "a doc", "release notes") is new. '
+      + 'Openers like "now that we got that", "next", "moving on" usually mean new.\n'
+      + 'Examples: "also fix the typo in that file" → same. "push it" → same. "why did that test fail?" → same. '
+      + '"now that the API works, build a dashboard for it" → new. "next, write the release notes" → new. '
+      + '"use this setup to create a new agent" → new.\n'
+      + 'Reply in two lines. Line 1: the deliverable this chat was producing, then the one the new message asks for. '
+      + 'Line 2: exactly one word, same or new.',
+    prompt: `Chat title: ${title}\n\nRecent messages:\n${recent}\n\nNew message:\n${next}`,
+  });
+  // The verdict is the last line; the line before it is the reason, which steadies the answer.
+  const last = text.trim().split('\n').pop().trim().toLowerCase();
+  return { verdict: /^\W*new\W*$/.test(last) ? 'new' : 'same', costUsd };
+}
+
+module.exports = { runSubagent, titleChat, reviewDiff, rankSearch, topicCheck };

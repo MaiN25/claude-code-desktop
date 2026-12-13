@@ -7,13 +7,24 @@
  */
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 
 const MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 const MAX_BYTES = 200 * 1024 * 1024;
 
-const dirOf = (dataDir) => path.join(dataDir, 'tool-output');
+const dirOf = (root) => path.join(root, 'tool-output');
+
+/**
+ * Where the copies live: a path with no spaces. Claude reads them back with
+ * shell commands too, and a path like "Application Support" pushes it into
+ * quoting or a variable, which Claude Code cannot vet as read-only, so it
+ * asks permission. CCD_DATA_DIR (tests) wins.
+ */
+function root() {
+  return process.env.CCD_DATA_DIR || path.join(os.homedir(), 'Library', 'Caches', 'ClaudeCodeDesktop');
+}
 
 /** The folder, created if needed (Claude Code expects an added directory to exist). */
 function ensureDir(dataDir) {
@@ -26,8 +37,15 @@ function ensureDir(dataDir) {
   return dir;
 }
 
+let savesSinceSweep = 0;
+
 /** Save `text`; returns its path, or null when it cannot be written. */
 function save(dataDir, text, { tool = 'tool' } = {}) {
+  // A long session must not grow the folder past its cap before next launch.
+  if (++savesSinceSweep >= 50) {
+    savesSinceSweep = 0;
+    sweep(dataDir);
+  }
   try {
     const dir = dirOf(dataDir);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -77,4 +95,4 @@ function sweep(dataDir, { maxAgeMs = MAX_AGE_MS, maxBytes = MAX_BYTES, now = Dat
   return removed;
 }
 
-module.exports = { save, sweep, dirOf, ensureDir };
+module.exports = { save, sweep, dirOf, ensureDir, root };

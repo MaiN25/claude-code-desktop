@@ -135,7 +135,7 @@ try {
   });
 
   // Haiku at low effort, in a scratch folder, asking each time.
-  await ev(`dom.dialog.hidden = true; state.chosenModel = state.defaultModel = 'haiku'; state.effort = state.defaultEffort = 'low'; state.permissionMode = 'default'; await setCwd(${JSON.stringify(workDir)}); await newChat({ keepFolder: true }); return true;`);
+  await ev(`dom.dialog.hidden = true; state.chosenModel = state.defaultModel = 'haiku'; state.effort = state.defaultEffort = 'low'; state.permissionMode = 'default'; state.topicCheck = 'off'; state.autoReview = ${process.argv.includes('--review') ? "'turn'" : "'off'"}; await setCwd(${JSON.stringify(workDir)}); await newChat({ keepFolder: true }); return true;`);
 
   await step('A reply streams and finishes', async () => {
     await ev(`dom.input.value = 'Reply with exactly the word SMOKE-OK and nothing else.'; await send(); return true;`);
@@ -147,7 +147,7 @@ try {
   });
 
   await step('A file edit asks for permission, shows a diff, folds the turn', async () => {
-    await ev(`dom.input.value = 'Use the Write tool to create hello.txt in the current folder containing exactly: hi. Then reply DONE.'; await send(); return true;`);
+    await ev(`dom.input.value = 'First use Bash to run: ls . Then use the Write tool to create hello.txt in the current folder containing exactly: hi. Then reply DONE.'; await send(); return true;`);
     await until('document.querySelector(".permission:not(.resolved) .btn-accent")');
     const diffLines = await ev('return document.querySelectorAll(".permission:not(.resolved) .diff-line").length');
     await ev('document.querySelector(".permission:not(.resolved) .btn-accent").click(); return true;');
@@ -158,6 +158,26 @@ try {
     if (!folded) throw new Error('the turn was not folded into a "Worked" row');
     return `${diffLines} diff line(s), ${folded} folded turn(s)`;
   });
+
+  await step('The turn keeps a visible outline of what was done', async () => {
+    const outline = await ev('const o = [...document.querySelectorAll("#messages .turn-outline")].pop(); return o && !o.closest("[hidden]") ? o.querySelectorAll("li").length + ":" + o.querySelector(".outline-title").textContent : null');
+    if (!outline) throw new Error('no outline, or it is hidden in the folded details');
+    return outline;
+  });
+
+  await step('Spend rows open a breakdown', async () => {
+    const opened = await ev('const row = [...dom.spend.querySelectorAll(".spend-row")].find(r => r.textContent.includes("Today")); row.click(); await new Promise(r => setTimeout(r, 100)); return [...dom.spend.querySelectorAll(".spend-detail-title")].map(t => t.textContent).join(" | ")');
+    await ev('state.spendOpen = null; renderSpend(); return true;');
+    if (!/token type/.test(opened)) throw new Error(`breakdown showed: ${opened || 'nothing'}`);
+    return opened;
+  });
+
+  if (process.argv.includes('--review')) {
+    await step('Changed files are reviewed when the turn ends', async () => {
+      await until('[...document.querySelectorAll("#messages .auto-review")].some(c => c.querySelector(".review-body"))', { timeout: 180_000 });
+      return await ev('return [...document.querySelectorAll("#messages .auto-review .review-cost")].pop()?.textContent || "reviewed"');
+    });
+  }
 
   await step('Fork from a reply opens a shorter branch under the original', async () => {
     const parent = await ev('return (state.activeProfileId || state.profileId) + ":" + state.activeSessionId');
@@ -171,6 +191,118 @@ try {
     if (after >= before) throw new Error(`fork has ${after} replies, original ${before}`);
     if (!nested) throw new Error('fork is not nested under its original');
     return `${before} → ${after} replies`;
+  });
+
+  await step('Each chat keeps its own model and effort', async () => {
+    const first = [...created][0];
+    await ev(`await newChat({ keepFolder: true }); await chooseModel({ model: 'sonnet', effort: 'medium' }); return true;`);
+    const reopened = await ev(`await openSession(state.sessionsByKey.get(${JSON.stringify(first)})); return [state.chosenModel, state.effort].join('/');`);
+    const fresh = await ev(`await newChat({ keepFolder: true }); return [state.chosenModel, state.effort].join('/');`);
+    // Back to the cheap defaults for the steps that follow.
+    await ev(`state.chosenModel = state.defaultModel = 'haiku'; state.effort = state.defaultEffort = 'low'; renderModelPicker(); return true;`);
+    if (reopened !== 'haiku/low') throw new Error(`reopened chat came back on ${reopened}`);
+    if (fresh !== 'sonnet/medium') throw new Error(`a new chat started on ${fresh}, not the last pick`);
+    return `reopened ${reopened}, new chat ${fresh}`;
+  });
+
+  await step('A big chat back after its cache expired offers to compact first', async () => {
+    // Pretend the open chat is large and was last used two hours ago; nothing is sent.
+    const shown = await ev(`
+      await openSession(state.sessionsByKey.get(${JSON.stringify([...created][0])}));
+      const saved = { usage: state.contextUsage, last: state.lastActivity };
+      state.contextUsage = { ...(state.contextUsage || {}), totalTokens: 90000, maxTokens: 200000 };
+      state.lastActivity = Date.now() - 2 * 3600_000;
+      state.coldCompact = true;
+      const went = await sendAfterColdCheck('Next step please');
+      const card = document.querySelector('#messages .cold-nudge');
+      const text = card ? card.textContent : '';
+      card?.closest('.turn')?.remove();
+      state.contextUsage = saved.usage; state.lastActivity = saved.last;
+      return went ? 'sent without asking' : text;`);
+    if (!/cache has expired/.test(shown)) throw new Error(shown || 'no card');
+    return 'card offered';
+  });
+
+  await step('After a push, the next message is offered a new chat', async () => {
+    // Pretend a push just succeeded in this chat; nothing is sent.
+    const shown = await ev(`
+      await openSession(state.sessionsByKey.get(${JSON.stringify([...created][0])}));
+      const saved = { usage: state.contextUsage, mode: state.topicCheck };
+      state.contextUsage = { ...(state.contextUsage || {}), totalTokens: 45000, maxTokens: 200000 };
+      state.topicCheck = 'push'; state.pushed = true;
+      const went = await sendHereOrNew('Now fix the login page');
+      const card = document.querySelector('#messages .topic-nudge');
+      const text = card ? card.textContent : '';
+      card?.closest('.turn')?.remove();
+      state.contextUsage = saved.usage; state.topicCheck = saved.mode;
+      return went ? 'sent without asking' : text;`);
+    if (!/pushed/.test(shown)) throw new Error(shown || 'no card');
+    return 'card offered';
+  });
+
+  await step('Opening a chat starts exactly one Claude Code process', async () => {
+    const first = [...created][0];
+    // Several parts of the window ask for the chat at once when it opens.
+    await ev(`await newChat({ keepFolder: true }); const s = state.sessionsByKey.get(${JSON.stringify(first)}); await Promise.all([openSession(s), ensureConversation(), refreshContextUsage(), refreshConnectors()]); return true;`);
+    await sleep(3000);
+    const file = path.join(dataDir, 'children.json');
+    const n = JSON.parse(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '[]').length;
+    if (n !== 1) throw new Error(`${n} processes for one open chat`);
+    return '1 process';
+  });
+
+  if (process.argv.includes('--review')) {
+    await step('Review this diff runs once, then comes from the cache', async () => {
+      const args = `{ profileId: state.profileId, cwd: ${JSON.stringify(workDir)}, filePath: 'hello.txt', diff: '+hi', snippets: [], whole: true }`;
+      const r1 = await ev(`return await bridge.reviewDiff(${args});`, { timeout: 180_000 });
+      const r2 = await ev(`return await bridge.reviewDiff(${args});`);
+      if (!r1.ok) throw new Error(r1.error);
+      if (!r2.cached || r2.costUsd !== 0 || r2.text !== r1.text) throw new Error('the second review was not served from the cache');
+      return `first $${(r1.costUsd || 0).toFixed(4)}${r1.partial ? ' (partial)' : ''}, second cached`;
+    });
+  }
+
+  await step('A queued message can be taken back with ×', async () => {
+    await ev(`await newChat({ keepFolder: true }); dom.input.value = 'Write the numbers 1 to 150, one per line, then the word END.'; await send(); return true;`);
+    await until('state.busy === true', { timeout: 20_000 });
+    await ev(`dom.input.value = 'Reply with the word BANANA only.'; await send(); return true;`);
+    await until('document.querySelector("#messages .bubble-user.queued .queued-cancel")', { timeout: 20_000 });
+    await ev('document.querySelector("#messages .bubble-user.queued .queued-cancel").click(); return true;');
+    await until('!document.querySelector("#messages .bubble-user.queued")', { timeout: 10_000 });
+    await until('state.busy === false', { timeout: 90_000 });
+    await remember();
+    const banana = await ev('return [...document.querySelectorAll("#messages .bubble-assistant")].some(b => b.textContent.includes("BANANA"))');
+    if (banana) throw new Error('the taken-back message ran anyway');
+    return 'taken back, never ran, not left working';
+  });
+
+  await step('A message read mid-reply does not leave the chat stuck working', async () => {
+    await ev(`await newChat({ keepFolder: true }); dom.input.value = 'First run this with Bash: sleep 6 . Then reply DONE-A.'; await send(); return true;`);
+    // Sent while the command runs, Claude Code hands it to Claude at its next step.
+    await until('[...document.querySelectorAll("#messages .card .card-status, #messages .card [class*=status]")].some(s => /running/.test(s.textContent))', { timeout: 60_000 });
+    await ev(`dom.input.value = 'Also include the word DONE-B in your reply.'; await send(); return true;`);
+    await until('state.busy === false', { timeout: 90_000 });
+    await remember();
+    const how = await ev('const b = [...document.querySelectorAll("#messages .bubble-user")].pop(); return b.classList.contains("read-mid-reply") ? "read mid-reply" : b.classList.contains("queued") ? "still marked queued" : "ran as its own turn"');
+    if (how === 'still marked queued') throw new Error(how);
+    return `${how}, then idle`;
+  });
+
+  await step('A subagent gets one card: In progress, then Finished with its findings', async () => {
+    await ev(`await newChat({ keepFolder: true });
+      window.__pills = [];
+      new MutationObserver(() => { const p = document.querySelector('#messages .task-card .task-pill'); if (p && window.__pills[window.__pills.length - 1] !== p.textContent) window.__pills.push(p.textContent); })
+        .observe(dom.messages, { subtree: true, childList: true, characterData: true });
+      dom.input.value = 'Use the Agent tool once, subagent_type general-purpose, description "List files", prompt "List the files in the current folder and reply with their names." Then reply DONE.';
+      await send(); return true;`);
+    await until('state.busy === false', { timeout: 120_000 });
+    await remember();
+    const r = await ev('const c = document.querySelector("#messages .task-card"); return { pills: window.__pills, body: c ? c.querySelector(".task-body").textContent.length : 0, folded: c ? Boolean(c.closest(".work-body")) : null, panel: dom.bgTasks.textContent }');
+    if (!r.pills.length) throw new Error('no subagent card');
+    if (r.pills[r.pills.length - 1] !== 'Finished') throw new Error(`card ended as ${r.pills.join(' → ')}`);
+    if (r.folded) throw new Error('the card is hidden in the folded steps');
+    if (!/1 finished|done/.test(r.panel)) throw new Error(`panel: ${r.panel}`);
+    return `${r.pills.join(' → ')}, ${r.body} chars of findings, listed in the panel`;
   });
 
   await step('A chat keeps running in the background and comes back', async () => {

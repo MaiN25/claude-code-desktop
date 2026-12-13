@@ -103,3 +103,52 @@ test('the store saves a private copy and sweeps old ones', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('long ids are never rounded: such JSON is left as text', () => {
+  const text = `{\n  "id": 12345678901234567890,\n  "pad": "${'x'.repeat(9_000)}"\n}`;
+  assert.match(tidyText(text).text, /12345678901234567890/);
+  assert.match(compressText(text, 2_000).text, /12345678901234567890/);
+});
+
+test('a lossless table needs every key in every row', () => {
+  assert.equal(_internal.asTable([{ a: 1, b: 2 }, { a: 1 }, { a: 1, b: null }], true), null);
+  assert.ok(_internal.asTable([{ a: 1, b: 2 }, { a: 1, b: 3 }, { a: 1, b: null }], true));
+});
+
+test('Windows line endings are normalised', () => {
+  const r = compressText(`${'ok\r\n'.repeat(3_000)}done\r\n`, 500);
+  assert.ok(!r.text.includes('\r'));
+  assert.match(r.text, /ok {2}\(×3000\)/);
+});
+
+test('very long single lines stay fast', () => {
+  for (const text of ['a.'.repeat(50_000), '/'.repeat(100_000), `a${' '.repeat(100_000)}b`]) {
+    const start = Date.now();
+    compressText(text, 5_000);
+    tidyText(text);
+    assert.ok(Date.now() - start < 200, `${Date.now() - start}ms`);
+  }
+});
+
+test('the saved copy of JSON has one record per line, led by its path', () => {
+  const { searchableCopy } = require('../src/main/compress');
+  const copy = searchableCopy(JSON.stringify({ total: 2, issues: [{ key: 'A-1', summary: 'first' }, { key: 'A-2', summary: 'second' }], nextCursor: 'c' }, null, 2));
+  assert.equal(copy.records, true);
+  assert.deepEqual(copy.text.split('\n'), [
+    'total: 2',
+    'issues[0]: {"key":"A-1","summary":"first"}',
+    'issues[1]: {"key":"A-2","summary":"second"}',
+    'nextCursor: "c"',
+  ]);
+  assert.equal(searchableCopy('plain log\nline').records, false);
+});
+
+test('saved copies live in a path with no spaces', () => {
+  const saved = process.env.CCD_DATA_DIR;
+  delete process.env.CCD_DATA_DIR;
+  try {
+    assert.ok(!/\s/.test(toolStore.dirOf(toolStore.root())), toolStore.dirOf(toolStore.root()));
+  } finally {
+    if (saved !== undefined) process.env.CCD_DATA_DIR = saved;
+  }
+});

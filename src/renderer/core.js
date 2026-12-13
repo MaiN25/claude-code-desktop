@@ -4,7 +4,7 @@
 const bridge = window.api;
 const { renderMarkdown, escapeHtml } = window.Markdown;
 const Groups = window.Groups;
-const { toolVerb, summarizeSteps } = window.Steps;
+const { toolVerb, summarizeSteps, outlineSteps, applyPlanTool } = window.Steps;
 const Diff = window.Diff;
 
 /** Sidebar groupings. A stored mode outside this set falls back to 'recent'. */
@@ -69,9 +69,24 @@ const state = {
    * resumed on another model re-sends its whole history uncached.
    */
   chatModels: {},
+  /** Normally-off tools a chat turned on, by chat key: ["Artifact", ...]. */
+  chatTools: {},
   /** Auto-compact window in tokens (null: Claude Code's own) and the subagent tier. */
   compactAt: 200000,
-  subagentModel: 'sonnet',
+  subagentModel: 'auto',
+  /** 'turn': review each turn's file changes when it ends; 'off': only on request. */
+  autoReview: 'turn',
+  /** Offer a new chat when a message in a long chat starts a new task. */
+  topicCheck: 'on',
+  /** A push succeeded in this chat since your last message: the next one may start fresh. */
+  pushed: false,
+  pendingPush: null,
+  skipTopicCheck: false,
+  /** Offer to compact a big chat whose cache expired, before its next message. */
+  coldCompact: true,
+  skipColdCheck: false,
+  /** When the open chat last finished a turn, or was last changed on disk. */
+  lastActivity: null,
   /** Models the backend offers, filled once a chat is attached. */
   models: [],
   /** Branches made here: child session key -> the chat it came from. */
@@ -86,8 +101,25 @@ const state = {
   textSearch: null,
   /** Connectors switched off: chat key (or `new`) -> server names. */
   mcpOff: {},
-  /** Spend by day: 'YYYY-MM-DD' -> { usd, turns, input, output }. */
+  /** Spend by day: 'YYYY-MM-DD' -> a Spend.addToDay record. */
   spend: {},
+  /** The open chat's charges since it was opened, and which spend row is expanded. */
+  chatSpend: null,
+  spendOpen: null,
+  /** Spend per day from Claude Code's cost records, and the open chat's cost before this run. */
+  history: {},
+  chatBase: null,
+  /** The "Not final" note under an answer given while subagents still run. */
+  notFinalMarker: null,
+  /** Latest reported state of each message sent while Claude worked, and whether Claude Code reports them. */
+  cmdStates: {},
+  /** Subagents this chat started: toolId -> { description, status, startedAt, finishedAt }. */
+  tasks: new Map(),
+  /** The visible card of each subagent: toolId -> { box, pill, body, name }. */
+  taskCards: new Map(),
+  /** Whether the Subagents list shows finished ones too. */
+  showDoneTasks: false,
+  sawCommandStates: false,
   /** Messages sent while Claude was working, not yet started as a turn. */
   queuedCount: 0,
   /** Whether the context nudge was already shown for this chat. */
@@ -165,6 +197,11 @@ const dom = {
   effortSelect: el('effort-select'),
   compactAtSelect: el('compact-at-select'),
   subagentSelect: el('subagent-select'),
+  autoReviewSelect: el('auto-review-select'),
+  topicCheckSelect: el('topic-check-select'),
+  coldCompactSelect: el('cold-compact-select'),
+  subagentsWaitSelect: el('subagents-wait-select'),
+  subagentUseSelect: el('subagent-use-select'),
   dropOverlay: el('drop-overlay'),
   newGroup: el('new-group'),
   collapseAll: el('collapse-all'),

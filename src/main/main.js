@@ -86,11 +86,22 @@ function saveNote(key, note) {
   }
 }
 
-/** S1, in the background: title the few chats that still have none. */
+/**
+ * S1, in the background: title the few recent chats that still have none.
+ * Older chats keep their first prompt as title; a failed attempt is not
+ * retried for a day, so a refresh never turns into a loop of paid calls.
+ */
 const titling = new Set();
+const TITLE_RECENT_MS = 14 * 24 * 3600 * 1000;
+const TITLE_RETRY_MS = 24 * 3600 * 1000;
 function titleUntitled(list) {
+  const now = Date.now();
   const todo = list
-    .filter((s) => s.titleSource === 'prompt' && !notes()[`${s.profileId}:${s.sessionId}`]?.title)
+    .filter((s) => s.titleSource === 'prompt' && now - (s.lastModified || 0) < TITLE_RECENT_MS)
+    .filter((s) => {
+      const note = notes()[`${s.profileId}:${s.sessionId}`];
+      return !note?.title && !(note?.titleFailedAt && now - note.titleFailedAt < TITLE_RETRY_MS);
+    })
     .filter((s) => !titling.has(`${s.profileId}:${s.sessionId}`))
     .slice(0, 3);
   for (const s of todo) {
@@ -100,12 +111,18 @@ function titleUntitled(list) {
       .openingExcerpt(s.profileId, s.sessionId)
       .then((excerpt) => (excerpt ? subagents.titleChat({ profileId: s.profileId, excerpt }) : null))
       .then((r) => {
-        if (!r?.title) return;
+        if (!r?.title) {
+          saveNote(key, { titleFailedAt: Date.now() });
+          return;
+        }
         saveNote(key, { title: r.title, summary: r.summary });
         send('spend', { usd: r.costUsd });
         send('sessions:changed');
       })
-      .catch((err) => console.error('[titles]', err.message))
+      .catch((err) => {
+        saveNote(key, { titleFailedAt: Date.now() });
+        console.error('[titles]', err.message);
+      })
       .finally(() => titling.delete(key));
   }
 }
@@ -195,6 +212,13 @@ function createWindow() {
 
   // The window only ever shows index.html. A link that slips past the
   // renderer's click handler must not replace the app with a web page.
+  // Electron shows no menu on right-click by default. The sidebar rows have
+  // their own; everywhere else gets the usual text menu.
+  mainWindow.webContents.on('context-menu', (_event, params) => {
+    const items = textMenu(params, mainWindow.webContents);
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: mainWindow });
+  });
+
   mainWindow.webContents.on('will-navigate', (event, url) => {
     event.preventDefault();
     if (isWebUrl(url)) shell.openExternal(url);
@@ -336,8 +360,51 @@ function buildMenu() {
 function costPrefs(prefs) {
   return {
     compactAt: 'compactAt' in prefs ? prefs.compactAt : 200_000,
-    subagentModel: prefs.subagentModel || 'sonnet',
+    subagentModel: prefs.subagentModel || 'auto',
+    advancedTools: Boolean(prefs.advancedTools),
+    autoReview: prefs.autoReview || 'turn',
+    // 'on' | 'push' (also after a push) | 'off'; older prefs stored true/false.
+    topicCheck: prefs.topicCheck === false ? 'off' : ['on', 'push', 'off'].includes(prefs.topicCheck) ? prefs.topicCheck : 'on',
+    coldCompact: prefs.coldCompact !== false,
+    // The last mode chosen; Bypass is never restored at launch.
+    permissionMode: ['default', 'acceptEdits', 'auto', 'plan'].includes(prefs.permissionMode) ? prefs.permissionMode : 'default',
+    subagentsWait: prefs.subagentsWait !== false,
+    subagentUse: ['needed', 'free', 'off'].includes(prefs.subagentUse) ? prefs.subagentUse : 'needed',
   };
+}
+
+/** The right-click menu for text: spelling, edit actions, look up, links. */
+function textMenu(params, contents) {
+  const items = [];
+  const sep = () => items.length && items[items.length - 1].type !== 'separator' && items.push({ type: 'separator' });
+  const { editFlags = {}, selectionText = '', isEditable, misspelledWord, dictionarySuggestions = [], linkURL } = params;
+  if (isEditable && misspelledWord) {
+    for (const word of dictionarySuggestions.slice(0, 5)) items.push({ label: word, click: () => contents.replaceMisspelling(word) });
+    if (!dictionarySuggestions.length) items.push({ label: 'No guesses found', enabled: false });
+    items.push({ label: 'Learn spelling', click: () => contents.session.addWordToSpellCheckerDictionary(misspelledWord) });
+    sep();
+  }
+  const text = selectionText.trim();
+  if (text && process.platform === 'darwin') {
+    const shown = text.length > 24 ? `${text.slice(0, 24)}…` : text;
+    items.push({ label: `Look Up “${shown}”`, click: () => contents.showDefinitionForSelection() });
+    sep();
+  }
+  if (isEditable) {
+    items.push({ role: 'undo', enabled: editFlags.canUndo }, { role: 'redo', enabled: editFlags.canRedo });
+    sep();
+    items.push({ role: 'cut', enabled: editFlags.canCut });
+  }
+  if (isEditable || text) items.push({ role: 'copy', enabled: editFlags.canCopy || Boolean(text) });
+  if (isEditable) items.push({ role: 'paste', enabled: editFlags.canPaste }, { role: 'pasteAndMatchStyle', enabled: editFlags.canPaste });
+  if (isEditable || text) items.push({ role: 'selectAll' });
+  if (linkURL && isWebUrl(linkURL)) {
+    sep();
+    items.push({ label: 'Open Link in Browser', click: () => shell.openExternal(linkURL) });
+    items.push({ label: 'Copy Link', click: () => require('electron').clipboard.writeText(linkURL) });
+  }
+  if (items.length && items[items.length - 1].type === 'separator') items.pop();
+  return items;
 }
 
 function fail(err) {
@@ -356,6 +423,7 @@ ipcMain.handle('app:bootstrap', async () => {
     effort: 'effort' in prefs ? prefs.effort : 'medium',
     ...costPrefs(prefs),
     chatModels: prefs.chatModels && typeof prefs.chatModels === 'object' ? prefs.chatModels : {},
+    chatTools: prefs.chatTools && typeof prefs.chatTools === 'object' ? prefs.chatTools : {},
     home: os.homedir(),
     lastProfile: prefs.lastProfile || null,
     lastCwd: prefs.lastCwd && fs.existsSync(prefs.lastCwd) ? prefs.lastCwd : os.homedir(),
@@ -547,6 +615,34 @@ ipcMain.handle('sessions:list', async (_e, opts) => {
   }
 });
 
+/** Spend per day from Claude Code's own cost records, with a cache of parsed files. */
+let spendCache = null;
+const SPEND_CACHE_FILE = () => path.join(app.getPath('userData'), 'spend-index.json');
+ipcMain.handle('spend:history', async () => {
+  try {
+    if (!spendCache) {
+      try {
+        spendCache = JSON.parse(fs.readFileSync(SPEND_CACHE_FILE(), 'utf8'));
+      } catch {
+        spendCache = {};
+      }
+    }
+    const days = await sessions.spendHistory(profilesApi.listProfiles().map((p) => p.id), { days: 31, cache: spendCache });
+    fs.writeFile(SPEND_CACHE_FILE(), JSON.stringify(spendCache), () => {});
+    return { ok: true, days };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+ipcMain.handle('spend:chat', async (_e, { profileId, sessionId }) => {
+  try {
+    return { ok: true, cost: await sessions.savedCostState(profileId, sessionId) };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
 ipcMain.handle('sessions:transcript', async (_e, { profileId, sessionId }) => {
   try {
     return { ok: true, turns: await sessions.transcript(profileId, sessionId) };
@@ -622,14 +718,17 @@ let reviews = null;
 ipcMain.handle('subagent:review', async (_e, { profileId, cwd, filePath, diff, snippets, whole, fresh }) => {
   try {
     reviews ||= review.reviewCache(path.join(app.getPath('userData'), 'reviews.json'));
-    const text = String(diff).slice(0, 40_000);
-    // The same change reviewed again (a reopened chat rebuilds its cards) costs nothing.
-    const cached = fresh ? null : reviews.get(filePath, text);
-    if (cached) return { ok: true, text: cached.text, costUsd: 0, partial: Boolean(cached.partial), cached: true };
+    const full = String(diff);
+    const text = full.slice(0, 40_000);
     const dir = existingDir(cwd);
     const excerpt = whole ? '' : review.excerptFor(filePath, dir, Array.isArray(snippets) ? snippets : []);
+    // Keyed on the whole diff and the file around it: the same change reviewed
+    // again costs nothing, but a change to the code around it is reviewed anew.
+    const key = `${full}\0${excerpt}`;
+    const cached = fresh ? null : reviews.get(filePath, key);
+    if (cached) return { ok: true, text: cached.text, costUsd: 0, partial: Boolean(cached.partial), cached: true };
     const r = await subagents.reviewDiff({ profileId, cwd: dir, filePath, diff: text, excerpt, whole: Boolean(whole) });
-    if (r.text && !r.partial) reviews.set(filePath, text, { text: r.text, costUsd: r.costUsd });
+    if (r.text && !r.partial) reviews.set(filePath, key, { text: r.text, costUsd: r.costUsd });
     return { ok: true, ...r };
   } catch (err) {
     return fail(err);
@@ -655,6 +754,15 @@ ipcMain.handle('sessions:search', async (_e, { term }) => {
 ipcMain.handle('subagent:rank', async (_e, { profileId, question, candidates }) => {
   try {
     return { ok: true, ...(await subagents.rankSearch({ profileId: profileId || 'ai', question, candidates: (candidates || []).slice(0, 30) })) };
+  } catch (err) {
+    return fail(err);
+  }
+});
+
+ipcMain.handle('subagent:topic', async (_e, { profileId, title, recent, next }) => {
+  try {
+    const clip = (s, n) => String(s || '').slice(0, n);
+    return { ok: true, ...(await subagents.topicCheck({ profileId: profileId || 'ai', title: clip(title, 200), recent: clip(recent, 1500), next: clip(next, 800) })) };
   } catch (err) {
     return fail(err);
   }
@@ -716,7 +824,7 @@ function existingDir(dir) {
   return at || os.homedir();
 }
 
-ipcMain.handle('conv:start', async (_e, { profileId, cwd, resume, permissionMode, model, effort, mcpOff }) => {
+ipcMain.handle('conv:start', async (_e, { profileId, cwd, resume, permissionMode, model, effort, mcpOff, allowTools }) => {
   try {
     const wanted = cwd || os.homedir();
     const dir = existingDir(wanted);
@@ -736,6 +844,7 @@ ipcMain.handle('conv:start', async (_e, { profileId, cwd, resume, permissionMode
       effort: effort || undefined,
       ...costPrefs(loadPrefs()),
       mcpOff: Array.isArray(mcpOff) ? mcpOff.filter((n) => typeof n === 'string') : [],
+      allowTools: Array.isArray(allowTools) ? allowTools.filter((n) => typeof n === 'string') : [],
       emit: (event) => send('conv:event', event),
     });
     conversations.set(conversation.id, conversation);
@@ -751,11 +860,17 @@ ipcMain.handle('conv:send', (_e, { conversationId, text, attachments }) => {
   const conversation = conversations.get(conversationId);
   if (!conversation) return { ok: false, error: 'That chat is no longer running.' };
   try {
-    conversation.send(text, attachments || []);
-    return { ok: true };
+    const uuid = conversation.send(text, attachments || []);
+    return { ok: true, uuid };
   } catch (err) {
     return fail(err);
   }
+});
+
+ipcMain.handle('conv:cancel-queued', async (_e, { conversationId, uuid }) => {
+  const conversation = conversations.get(conversationId);
+  if (!conversation) return { ok: false, error: 'That chat is no longer running.' };
+  return { ok: true, cancelled: await conversation.cancelQueued(String(uuid || '')) };
 });
 
 ipcMain.handle('conv:permission', (_e, { conversationId, requestId, decision, message, updatedInput }) => {
@@ -774,7 +889,7 @@ ipcMain.handle('conv:interrupt', async (_e, { conversationId }) => {
 ipcMain.handle('conv:permission-mode', async (_e, { conversationId, mode }) => {
   const conversation = conversations.get(conversationId);
   if (!conversation) return { ok: false, error: 'That chat is no longer running.' };
-  return { ok: await conversation.setPermissionMode(mode) };
+  return conversation.setPermissionMode(mode);
 });
 
 ipcMain.handle('conv:model', async (_e, { conversationId, model, effort }) => {
@@ -886,7 +1001,7 @@ app.whenReady().then(() => {
   }
   // A crash or force-quit last time can leave CLI processes and their MCP
   // servers running with no window to stop them.
-  toolStore.sweep(app.getPath('userData'));
+  toolStore.sweep(toolStore.root());
   const swept = procs.sweepOrphans();
   if (swept) console.log(`[procs] stopped ${swept} process group(s) left by a previous run`);
   const booted = loadPrefs();
@@ -925,7 +1040,8 @@ app.on('window-all-closed', () => {
  */
 let stopConfirmed = false;
 function okToStopChats(verb) {
-  const running = [...conversations.values()].filter((c) => c.busy).length;
+  // A chat whose reply ended can still have subagents running in the background.
+  const running = [...conversations.values()].filter((c) => c.working).length;
   if (!running || stopConfirmed) return true;
   const choice = dialog.showMessageBoxSync(mainWindow || undefined, {
     type: 'warning',

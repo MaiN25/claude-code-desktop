@@ -6,7 +6,20 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-process.env.CCD_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-procs-'));
+// Every temp folder this file makes is removed when it finishes.
+const made = [];
+const tmp = (prefix) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+};
+// On exit, not after the last test: killed processes can still write their
+// registry into the data folder while the runner winds down.
+process.on('exit', () => {
+  for (const dir of made) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+process.env.CCD_DATA_DIR = tmp('ccd-procs-');
 const procs = require('../src/main/procs');
 
 const alive = (pid) => {

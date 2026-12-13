@@ -49,6 +49,10 @@ contextBridge.exposeInMainWorld('api', {
   reviewDiff: invoke('subagent:review'),
   searchChats: invoke('sessions:search'),
   rankSearch: invoke('subagent:rank'),
+  topicCheck: invoke('subagent:topic'),
+  cancelQueued: invoke('conv:cancel-queued'),
+  spendHistory: invoke('spend:history'),
+  chatCost: invoke('spend:chat'),
 
   /** Cost of background sub-agent work, for the spend panel. */
   onSpend(handler) {

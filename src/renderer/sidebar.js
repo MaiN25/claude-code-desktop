@@ -405,11 +405,15 @@ function sessionMenuItems(session) {
       const result = await bridge.summarizeChat({ profileId: session.profileId, sessionId: session.sessionId });
       if (!result.ok) return showBanner(result.error, result.remedy);
       session.aiSummary = result.summary;
-      recordSpend(result.costUsd);
+      recordSpend(result.costUsd, null, { kind: 'summary' });
       renderSpend();
       state.sidebarSig = '';
       renderSessions();
     },
+  });
+  items.push({
+    label: 'Generate artifact…',
+    action: () => generateArtifact(session),
   });
   items.push({
     label: 'Rename chat…',
@@ -1436,7 +1440,7 @@ async function rankTextSearch() {
   ts.ranking = false;
   if (result.ok) {
     ts.picks = result.picks;
-    recordSpend(result.costUsd);
+    recordSpend(result.costUsd, null, { kind: 'search' });
     renderSpend();
   } else {
     ts.error = result.error;
@@ -1615,4 +1619,35 @@ async function refreshSessionTree() {
     state.childrenByParent.set(parent, [...(state.childrenByParent.get(parent) || []), child]);
   }
   renderSessions();
+}
+
+
+const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData'];
+
+/**
+ * "Generate artifact": the Artifact tools are off in every chat by default
+ * (their definitions alone are 12k+ tokens a request). This turns them on for
+ * this chat only, restarting its Claude Code process once so they load, then
+ * asks Claude to make the page. The chat keeps them from then on.
+ */
+async function generateArtifact(session) {
+  const key = `${session.profileId}:${session.sessionId}`;
+  const what = await askName('Generate artifact', 'A shareable page that summarises this chat', 'Generate');
+  if (!what) return;
+  const current = state.conversationId && `${state.activeProfileId || state.profileId}:${state.activeSessionId}` === key;
+  if (current && state.busy) return addNotice('Wait for the current reply to finish, then try again.');
+  if (!current) await openSession(session);
+  const had = state.chatTools[key] || [];
+  if (!ARTIFACT_TOOLS.every((t) => had.includes(t))) {
+    state.chatTools[key] = [...new Set([...had, ...ARTIFACT_TOOLS])];
+    bridge.setPrefs({ chatTools: state.chatTools });
+    if (state.conversationId) {
+      await bridge.disposeConversation({ conversationId: state.conversationId });
+      state.conversationId = null;
+      state.pendingResume = session.sessionId;
+    }
+    addNotice('Artifact tools turned on for this chat. Its next request writes the cache once.');
+  }
+  dom.input.value = `Create a claude.ai artifact: ${what}. Use the Artifact tool, then give me its link.`;
+  await send();
 }

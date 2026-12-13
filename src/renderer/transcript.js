@@ -160,9 +160,60 @@ function addStep(laneKey, cardRoot, name, input) {
   steps.body.appendChild(cardRoot);
   steps.items.push({ name, input });
   const lane = laneFor(laneKey);
-  if (lane.turnOpen) lane.turnItems.push({ name, input });
+  if (lane.turnOpen) {
+    lane.turnItems.push({ name, input });
+    if (lane.key === MAIN_LANE) updateOutline(lane, name, input);
+  }
   steps.summary.textContent = summarizeSteps(steps.items);
   return steps;
+}
+
+/**
+ * The turn's outline, pinned under your message: Claude's plan with its
+ * progress when it makes one with its to-do tools, else what it has done so
+ * far, a line per run of steps. It stays in view after the turn folds, so
+ * what was done is readable without opening the details.
+ */
+function updateOutline(lane, name, input) {
+  const plan = applyPlanTool(lane.turnPlan, name, input);
+  if (plan) lane.turnPlan = plan;
+  const steps = lane.turnItems.filter((i) => i.name !== 'Thinking');
+  if (!lane.outline && !(lane.turnPlan?.length) && steps.length < 2) return;
+  if (!lane.outline) {
+    const row = node('div', 'turn turn-outline-row');
+    const box = node('div', 'turn-outline live');
+    row.appendChild(box);
+    if (lane.turnAnchor) lane.turnAnchor.after(row);
+    else lane.container.prepend(row);
+    lane.outline = box;
+  }
+  renderOutline(lane);
+}
+
+function renderOutline(lane) {
+  const box = lane.outline;
+  if (!box) return;
+  box.innerHTML = '';
+  const title = node('div', 'outline-title');
+  const list = node('ul', 'outline-list');
+  if (lane.turnPlan?.length) {
+    const done = lane.turnPlan.filter((t) => t.status === 'completed').length;
+    title.textContent = `Plan · ${done} of ${lane.turnPlan.length} done`;
+    for (const t of lane.turnPlan) {
+      const li = node('li', `plan-item ${t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'doing' : ''}`);
+      li.textContent = t.text;
+      list.appendChild(li);
+    }
+  } else {
+    const lines = outlineSteps(lane.turnItems);
+    title.textContent = lane.turnOpen ? 'Working on it' : 'What Claude did';
+    lines.forEach((line, i) => {
+      const li = node('li', `step-line${lane.turnOpen && i === lines.length - 1 ? ' current' : ''}`);
+      li.textContent = line;
+      list.appendChild(li);
+    });
+  }
+  box.append(title, list);
 }
 
 /** Close the open group: the next thing said starts a new run. */
@@ -293,6 +344,83 @@ function addAssistantText(text, laneKey, kind = 'text', meta = {}) {
  * Hover actions under a message. Every one of them branches: the original
  * chat is never cut short or rewritten, so nothing here loses history.
  */
+/**
+ * A message waiting for the current reply to end. Edit, rewind and fork do
+ * not apply until it runs; × takes it back out of Claude Code's queue.
+ */
+function markQueued(bubble, uuid) {
+  bubble.classList.add('queued');
+  bubble.title = 'Waiting: Claude reads it at its next step, or after this reply';
+  if (uuid) bubble.dataset.uuid = uuid;
+  bubble.closest('.turn')?.classList.add('is-queued');
+  // Its first state report can arrive before the send call has returned.
+  const early = uuid && state.cmdStates[uuid];
+  if (early) updateQueuedMessage(uuid, early);
+}
+
+/**
+ * Follow a sent-while-working message through Claude Code's states. The ×
+ * is offered only while it is really waiting: taken back any earlier or
+ * later, it would run anyway.
+ */
+function updateQueuedMessage(uuid, cmdState) {
+  state.cmdStates[uuid] = cmdState;
+  const bubble = [...dom.messages.querySelectorAll('.bubble-user')].find((b) => b.dataset.uuid === uuid);
+  if (!bubble) return;
+  const turn = bubble.closest('.turn');
+  if (cmdState === 'queued' && bubble.classList.contains('queued')) addQueuedCancel(bubble, uuid);
+  if (cmdState === 'cancelled') {
+    if (bubble.classList.contains('queued')) state.queuedCount = Math.max(0, state.queuedCount - 1);
+    turn?.remove();
+  }
+  if (cmdState === 'started' && bubble.classList.contains('queued')) {
+    state.queuedCount = Math.max(0, state.queuedCount - 1);
+    bubble.classList.remove('queued');
+    bubble.querySelector('.queued-cancel')?.remove();
+    turn?.classList.remove('is-queued');
+    if (state.lanes.get(MAIN_LANE)?.turnOpen) {
+      // Read into the reply already under way, not a turn of its own.
+      bubble.title = 'Claude read this while it was working';
+      bubble.classList.add('read-mid-reply');
+    } else {
+      startTurnGroup(MAIN_LANE);
+      setBusy(true);
+    }
+  }
+}
+
+function addQueuedCancel(bubble, uuid) {
+  if (bubble.querySelector('.queued-cancel')) return;
+  const turn = bubble.closest('.turn');
+  const x = node('button', 'queued-cancel');
+  x.textContent = '×';
+  x.title = 'Take this message back';
+  x.setAttribute('aria-label', 'Take this queued message back');
+  x.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    x.disabled = true;
+    const r = await bridge.cancelQueued({ conversationId: state.conversationId, uuid });
+    if (r.ok && r.cancelled) {
+      turn?.remove();
+      state.queuedCount = Math.max(0, state.queuedCount - 1);
+      return;
+    }
+    x.disabled = false;
+    addNotice('That message has already started, so it cannot be taken back. Stop the reply with ⌘. if you need to.');
+  });
+  bubble.appendChild(x);
+}
+
+/** The next queued message has started (Claude Code without state reports). */
+function unmarkQueued() {
+  const bubble = dom.messages.querySelector('.bubble-user.queued');
+  if (!bubble) return;
+  bubble.classList.remove('queued');
+  bubble.title = '';
+  bubble.querySelector('.queued-cancel')?.remove();
+  bubble.closest('.turn')?.classList.remove('is-queued');
+}
+
 function addMessageActions(turn, meta) {
   if (!turn || turn.querySelector(':scope > .msg-actions')) return;
   const bar = node('div', `msg-actions ${meta.role}`);
@@ -449,7 +577,12 @@ async function rewindTo(meta) {
   dom.input.focus();
 }
 
+/** A git push, by command or by a connector's push tool. */
+const isPush = (name, input) => (name === 'Bash' && /\bgit\s+push\b/.test(String(input?.command || ''))) || /^mcp__.+__push$/.test(name);
+
 function addToolUse(toolId, name, input, laneKey) {
+  if (!state.replaying && (laneKey || MAIN_LANE) === MAIN_LANE && isPush(name, input)) state.pendingPush = toolId;
+  if ((name === 'Agent' || name === 'Task') && (laneKey || MAIN_LANE) === MAIN_LANE) trackTask(toolId, input);
   sealStream(laneKey);
   const lane = laneFor(laneKey);
   // The row reads as a verb — "Ran", "Read", "Reply in thread" — with the
@@ -575,27 +708,73 @@ function reviewButton(filePath, edits) {
       whole: edits.some((ed) => ed.whole),
     });
     button.remove();
-    const out = node('div', 'review-body md');
-    if (!result.ok) bannerForKnownError(result.error);
-    if (!result.ok) {
-      out.textContent = `Review failed: ${result.error}`;
-      out.classList.add('error');
-    } else {
-      out.innerHTML = renderMarkdown(result.text || 'No findings.');
-      const cost = node('div', 'review-cost');
-      const label = result.partial ? 'Partial review: the sub-agent ran out of steps' : 'Reviewed by a Sonnet sub-agent';
-      cost.textContent = result.cached ? `${label} · saved earlier, no charge` : `${label} · ${money(result.costUsd || 0)}`;
-      out.appendChild(cost);
-      if (!result.cached) {
-        recordSpend(result.costUsd);
-        renderSpend();
-      }
-    }
-    wrap.appendChild(out);
+    wrap.appendChild(reviewBody(result));
     autoScroll();
   });
   wrap.appendChild(button);
   return wrap;
+}
+
+/** A finished review: its findings, who reviewed and what it cost. */
+function reviewBody(result) {
+  const out = node('div', 'review-body md');
+  if (!result.ok) {
+    bannerForKnownError(result.error);
+    out.textContent = `Review failed: ${result.error}`;
+    out.classList.add('error');
+    return out;
+  }
+  out.innerHTML = renderMarkdown(result.text || 'No findings.');
+  const cost = node('div', 'review-cost');
+  const label = result.partial ? 'Partial review: the sub-agent ran out of steps' : 'Reviewed by a Sonnet sub-agent';
+  cost.textContent = result.cached ? `${label} · saved earlier, no charge` : `${label} · ${money(result.costUsd || 0)}`;
+  out.appendChild(cost);
+  if (!result.cached) {
+    recordSpend(result.costUsd, null, { kind: 'review' });
+    renderSpend();
+  }
+  return out;
+}
+
+/**
+ * After a turn that changed files, one review of all its changes, unless
+ * turned off. One call for the turn costs less than one per edit, and it
+ * sees how the changes fit together. It runs in the background.
+ */
+function autoReviewTurn() {
+  if (state.autoReview === 'off' || state.replaying) return;
+  const items = state.lanes.get(MAIN_LANE)?.turnItems || [];
+  const byFile = new Map();
+  for (const item of items) {
+    const edits = Diff.editsOf(item.name, item.input);
+    if (!edits) continue;
+    const file = item.input?.file_path || item.input?.notebook_path || 'a file';
+    if (!byFile.has(file)) byFile.set(file, []);
+    byFile.get(file).push(...edits);
+  }
+  if (!byFile.size) return;
+  const files = [...byFile.keys()];
+  const one = files.length === 1 ? byFile.get(files[0]) : null;
+  const card = node('div', 'review auto-review');
+  const head = node('div', 'auto-review-head');
+  head.textContent = `Reviewing this turn's changes (${files.length} file${files.length === 1 ? '' : 's'})…`;
+  card.appendChild(head);
+  appendTurn(MAIN_LANE, card);
+  const conversationId = state.conversationId;
+  bridge.reviewDiff({
+    profileId: state.activeProfileId || state.profileId,
+    cwd: state.cwd,
+    filePath: one ? files[0] : `${files.length} files: ${files.map((f) => f.split('/').pop()).join(', ')}`,
+    diff: files.map((f) => `### ${f}\n${diffText(byFile.get(f))}`).join('\n\n'),
+    snippets: one ? one.filter((ed) => !ed.whole).map((ed) => String(ed.after || '')) : [],
+    whole: Boolean(one?.some((ed) => ed.whole)),
+  }).then((result) => {
+    // The chat may have been left meanwhile; the card went with it.
+    if (!card.isConnected && state.conversationId !== conversationId) return;
+    head.textContent = `Review of this turn's changes (${files.length} file${files.length === 1 ? '' : 's'})`;
+    card.appendChild(reviewBody(result));
+    autoScroll();
+  });
 }
 
 function diffLine(line) {
@@ -614,6 +793,10 @@ function diffLine(line) {
 }
 
 function addToolResult(toolId, text, isError, laneKey) {
+  if (toolId && toolId === state.pendingPush) {
+    state.pushed = !isError;
+    state.pendingPush = null;
+  }
   const lane = laneFor(laneKey);
   const card = lane.toolCards.get(toolId) || state.toolIndex.get(toolId)?.card;
   const body = text || '(no output)';
@@ -628,6 +811,15 @@ function addToolResult(toolId, text, isError, laneKey) {
     return;
   }
 
+  // A subagent run in the background answers "launched" first; its findings come later.
+  if (state.tasks.has(toolId)) {
+    if (/Async agent launched|running in the background/i.test(body)) {
+      card.statusEl.textContent = 'running in the background';
+      return;
+    }
+    finishTask(toolId, isError ? 'failed' : 'done');
+    settleTaskCard(toolId, isError ? 'failed' : 'done', body);
+  }
   card.statusEl.textContent = isError ? 'error' : 'done';
   card.statusEl.classList.add(isError ? 'bad' : 'ok');
   if (isError) card.root.classList.add('error');
@@ -944,12 +1136,178 @@ function addPlanCard({ requestId, input, planText }) {
   });
 }
 
+const runningAgents = () => (state.bgTasks || []).filter((t) => t.subagentType || /agent/i.test(t.taskType || ''));
+
+/**
+ * An answer written while subagents still work in the background reads as
+ * final when it is not. Say so under it, and say again when they are done.
+ */
+function markIfNotFinal() {
+  const n = runningAgents().length;
+  if (!n || state.replaying) return;
+  const card = node('div', 'notice warn not-final');
+  card.textContent = `Not final: ${n} subagent${n === 1 ? ' is' : 's are'} still working. Their findings arrive in follow-up replies.`;
+  appendTurn(MAIN_LANE, card);
+  state.notFinalMarker = card;
+}
+
+function updateNotFinalMarker() {
+  const card = state.notFinalMarker;
+  if (!card?.isConnected) return;
+  const n = runningAgents().length;
+  if (n) {
+    card.textContent = `Not final: ${n} subagent${n === 1 ? ' is' : 's are'} still working. Their findings arrive in follow-up replies.`;
+    return;
+  }
+  card.classList.remove('warn');
+  card.textContent = 'All subagents have reported back; their findings are in the replies below.';
+  state.notFinalMarker = null;
+}
+
+/**
+ * One card per subagent, in view (not folded into the steps): its name and
+ * "In progress" when it launches, flipped to Finished, Stopped or Failed when
+ * it reports, with its findings inside.
+ */
+function addTaskCard(toolId, input) {
+  sealStream(MAIN_LANE);
+  const box = node('details', 'task-card running');
+  box.dataset.toolId = toolId;
+  const head = node('summary');
+  const name = node('span', 'task-name');
+  name.textContent = input?.description || 'Subagent';
+  const pill = node('span', 'task-pill');
+  pill.textContent = 'In progress';
+  head.append(name, pill);
+  const body = node('div', 'task-body md');
+  body.innerHTML = `<p class="muted">Working on: ${escapeHtml(String(input?.prompt || '').slice(0, 300))}${String(input?.prompt || '').length > 300 ? '…' : ''}</p>`;
+  box.append(head, body);
+  appendTurn(MAIN_LANE, box).classList.add('task-card-row');
+  state.taskCards.set(toolId, { box, pill, body, name: name.textContent });
+}
+
+const TASK_LABELS = { done: 'Finished', stopped: 'Stopped', failed: 'Failed', running: 'In progress' };
+
+/** Flip a subagent's card to its outcome, with its findings. */
+function settleTaskCard(toolId, status, result) {
+  const card = state.taskCards.get(toolId);
+  if (!card) return null;
+  card.box.className = `task-card ${status}`;
+  card.pill.textContent = TASK_LABELS[status] || status;
+  if (result) {
+    card.body.innerHTML = renderMarkdown(result);
+    card.box.open = true;
+  } else if (status !== 'done') {
+    card.body.innerHTML = '<p>It returned no findings. Ask Claude to run it again if you need them.</p>';
+    card.box.open = true;
+  }
+  return card;
+}
+
+/** The card for a notice that names an agent but not its call. */
+const taskCardByName = (name) => [...state.taskCards.entries()].find(([, c]) => c.name === name)?.[0] || null;
+
+/**
+ * A background subagent's report arrives later, as a message Claude Code
+ * adds to the chat. Its card flips in place; a one-line note here says so
+ * and goes to it, since the card may be far above.
+ */
+function addTaskResult({ toolId, status, summary, result }) {
+  const named = /"([^"]+)"/.exec(summary || '')?.[1];
+  const id = (toolId && state.taskCards.has(toolId) && toolId) || (named && taskCardByName(named)) || toolId;
+  const outcome = result || status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped';
+  const card = settleTaskCard(id, outcome, result);
+  finishTask(id, outcome, { description: named });
+  const old = id ? state.toolIndex.get(id)?.card : null;
+  if (old) old.statusEl.textContent = TASK_LABELS[outcome].toLowerCase();
+  const note = node('button', `task-note ${outcome}`);
+  note.textContent = `${card?.name || named || 'A subagent'}: ${TASK_LABELS[outcome].toLowerCase()}${result ? '. Findings are in its card' : ', with no findings'} ↑`;
+  note.addEventListener('click', () => revealTask(id));
+  appendTurn(MAIN_LANE, note).classList.add('task-card-row');
+  // No card at all (older history): show the findings right here.
+  if (!card && result) {
+    const box = node('details', 'task-card done');
+    box.open = true;
+    const head = node('summary');
+    head.textContent = `Findings: ${named || summary || 'a subagent'}`;
+    const body = node('div', 'task-body md');
+    body.innerHTML = renderMarkdown(result);
+    box.append(head, body);
+    appendTurn(MAIN_LANE, box).classList.add('task-card-row');
+  }
+  updateNotFinalMarker();
+}
+
+/** A subagent call starts: list it as running. */
+function trackTask(toolId, input) {
+  if (!toolId) return;
+  state.tasks.set(toolId, {
+    toolId,
+    description: input?.description || 'Subagent',
+    status: 'running',
+    startedAt: Date.now(),
+    finishedAt: null,
+    // Live: timed since now. Replayed history has no start time worth showing.
+    live: !state.replaying,
+  });
+  addTaskCard(toolId, input);
+  renderBackgroundTasks();
+}
+
+/** A subagent's outcome: done with findings, or stopped without. */
+function finishTask(toolId, status, { description } = {}) {
+  let task = toolId ? state.tasks.get(toolId) : null;
+  if (!task && description) task = [...state.tasks.values()].find((t) => t.description === description);
+  if (!task) return;
+  task.status = status;
+  task.finishedAt = Date.now();
+  renderBackgroundTasks();
+}
+
+/** Scroll to a subagent's findings, or its card, and open them. */
+function revealTask(toolId) {
+  const findings = state.taskCards.get(toolId)?.box || null;
+  const target = findings || state.toolIndex.get(toolId)?.card?.root;
+  if (!target) return;
+  // Open any folded "Worked" box it sits in, then the card itself.
+  for (let el = target.parentElement; el; el = el.parentElement) {
+    if (el.classList?.contains('work-body') || el.classList?.contains('steps-body')) el.hidden = false;
+  }
+  if (findings) findings.open = true;
+  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  target.classList.add('flash');
+  setTimeout(() => target.classList.remove('flash'), 1500);
+}
+
+/** Text Claude Code added to the chat by itself, as a closed card among the steps. */
+function addMetaNote(text, laneKey) {
+  const skill = /Base directory for this skill:\s*(\S+)/.exec(text || '');
+  const name = skill ? `Instructions for skill ${skill[1].split('/').filter(Boolean).pop()}` : 'Added by Claude Code';
+  const card = makeCard('Loaded', name, { collapsed: true });
+  const pre = node('pre');
+  pre.textContent = text;
+  card.body.appendChild(pre);
+  addStep(laneKey, card.root, 'Meta', null);
+}
+
+/** A card the app answered for you, e.g. when a mode change covered it. */
+function settlePermissionCard(requestId, text) {
+  const card = [...document.querySelectorAll('.permission')].find((c) => c.dataset.requestId === requestId);
+  if (!card || card.classList.contains('resolved')) return;
+  card.querySelector('.permission-actions')?.remove();
+  card.classList.add('resolved');
+  const outcome = node('div', 'permission-outcome');
+  outcome.textContent = text;
+  card.appendChild(outcome);
+}
+
 function addPermissionRequest(event) {
   if (event.toolName === 'AskUserQuestion') return addQuestionCard(event);
   if (event.toolName === 'ExitPlanMode') return addPlanCard(event);
   const { requestId, toolName, input } = event;
   sealStream(MAIN_LANE);
   const card = node('div', 'permission');
+  card.dataset.requestId = requestId;
   const title = node('div', 'permission-title');
   title.innerHTML = `Claude wants to use <strong>${escapeHtml(toolName)}</strong>`;
 
@@ -1044,6 +1402,8 @@ function startTurnGroup(laneKey) {
   lane.turnAnchor = lane.container.lastElementChild;
   lane.turnItems = [];
   lane.turnOpen = true;
+  lane.outline = null;
+  lane.turnPlan = null;
 }
 
 function formatDuration(ms) {
@@ -1057,6 +1417,10 @@ function finishTurnGroup(laneKey, durationMs) {
   if (!lane?.turnOpen) return;
   lane.turnOpen = false;
   sealSteps(laneKey);
+  if (lane.outline) {
+    lane.outline.classList.remove('live');
+    renderOutline(lane);
+  }
 
   const work = [];
   for (let n = lane.turnAnchor ? lane.turnAnchor.nextElementSibling : lane.container.firstElementChild; n; n = n.nextElementSibling) {
@@ -1070,6 +1434,7 @@ function finishTurnGroup(laneKey, durationMs) {
   const end = answer === -1 ? work.length : answer;
   const fold = work
     .slice(0, end)
+    .filter((n) => !n.classList.contains('turn-outline-row') && !n.classList.contains('task-card-row'))
     .filter((n) => !n.querySelector(':scope > .turn-foot, :scope > .permission:not(.resolved), .bubble-user'));
   const hasWork = fold.some((n) => n.querySelector('.card, .steps'));
   if (fold.length < 2 || !hasWork) return;
@@ -1107,6 +1472,8 @@ function renderStoredTurns(turns, laneKey) {
       if (main) startTurnGroup(laneKey);
     } else if (turn.role === 'assistant') addAssistantText(turn.text, laneKey, 'text', { uuid: turn.uuid, leg: turn.leg });
     else if (turn.role === 'thinking') addAssistantText(turn.text, laneKey, 'thinking');
+    else if (turn.role === 'meta') addMetaNote(turn.text, laneKey);
+    else if (turn.role === 'task-result') addTaskResult(turn);
     else if (turn.role === 'tool-use') addToolUse(turn.toolId, turn.name, turn.input, laneKey);
     else if (turn.role === 'tool-result') addToolResult(turn.toolId, turn.text, turn.isError, laneKey);
   }

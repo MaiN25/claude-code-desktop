@@ -27,7 +27,7 @@ function replyBudget({ window = DEFAULT_WINDOW, used = 0 } = {}) {
   return Math.round(Math.min(window * MAX_SHARE, MAX_TOKENS, Math.max(MIN_TOKENS, room / 2)));
 }
 
-const { compressText, tidyText, NOTE_ROOM } = require('./compress');
+const { compressText, tidyText, searchableCopy, NOTE_ROOM } = require('./compress');
 
 /** Replies smaller than this are left exactly as they are. */
 const TIDY_FROM = 8_000;
@@ -36,14 +36,17 @@ const TIDY_MIN_SAVING = 0.15;
 
 const fmt = (n) => n.toLocaleString('en-US');
 
-function noteFor({ kind, lossy, shown, total, savedAt }) {
+function noteFor({ kind, lossy, shown, total, savedAt, records }) {
   if (!lossy) {
     return `\n\n[Reformatted to save context (${fmt(total)} → ${fmt(shown)} characters): whitespace removed, repeated `
       + 'lines counted, uniform lists of objects shown as {columns, rows}. Nothing was dropped.]';
   }
   const what = `[Compressed ${kind === 'text' ? '' : `${kind} `}reply: ${fmt(shown)} of ${fmt(total)} characters kept. `;
+  const layout = records ? ' with one record per line, so a Grep for an id or name returns the whole record' : '';
   return savedAt
-    ? `\n\n${what}The full reply is saved at ${savedAt}: Grep it, or Read it with offset and limit, for anything left out, rather than repeating the call.]`
+    ? `\n\n${what}The full reply is saved at ${savedAt}${layout}. For anything left out, use the Grep tool on that file `
+      + '(-C for surrounding lines) or the Read tool with offset and limit, not a shell command and not a repeat of the call: '
+      + 'both tools work there without asking.]'
     : `\n\n${what}Do not repeat this call as is: narrow it with a filter, a smaller limit or a page.]`;
 }
 
@@ -60,8 +63,10 @@ function shrink(text, limit, save) {
     return { text: t.text + noteFor({ kind: t.kind, lossy: false, shown: t.text.length, total: text.length }), lossy: false };
   }
   const r = compressText(text, Math.max(1_000, limit - NOTE_ROOM));
-  const savedAt = r.lossy && save ? save(text) : null;
-  return { text: r.text + noteFor({ ...r, shown: r.text.length, total: text.length, savedAt }), lossy: r.lossy, kind: r.kind };
+  const copy = r.lossy && save ? searchableCopy(text) : null;
+  const savedAt = copy ? save(copy.text) : null;
+  const note = noteFor({ ...r, shown: r.text.length, total: text.length, savedAt, records: Boolean(savedAt && copy.records) });
+  return { text: r.text + note, lossy: r.lossy, kind: r.kind };
 }
 
 /** The text blocks of a tool response, in whatever shape the SDK passed it. */

@@ -43,7 +43,7 @@
     if (name === 'Bash') return 'bash';
     if (/^(Write|Edit|NotebookEdit)$/.test(name)) return 'edit';
     if (/^(WebFetch|WebSearch)$/.test(name)) return 'web';
-    if (name === 'Thinking') return 'think';
+    if (name === 'Thinking' || name === 'Meta') return 'think';
     return 'tool';
   }
 
@@ -85,7 +85,9 @@
       (i) => `edited ${basename(target(i, 'file_path', 'notebook_path')) || 'a file'}`,
       (n) => `edited ${n} files`);
     say('web', (i) => `looked up ${target(i, 'query', 'url') || 'the web'}`, (n) => `${n} web lookups`);
-    say('tool', (i) => `called ${toolVerb(i.name).toLowerCase()}`, (n) => `called ${n} tools`);
+    say('tool', (i) => (i.name === 'Skill'
+      ? `used the ${target(i, 'skill', 'name', 'command') || 'a'} skill`
+      : `called ${toolVerb(i.name).toLowerCase()}`), (n) => `called ${n} tools`);
     if (!phrases.length && byKind.has('think')) phrases.push('thought it through');
     if (!phrases.length) return 'Worked on it';
 
@@ -93,5 +95,75 @@
     return line.charAt(0).toUpperCase() + line.slice(1);
   }
 
-  return { toolVerb, stepCategory, summarizeSteps };
+  /**
+   * What a turn did, as a few readable lines, merging neighbouring steps of
+   * the same kind: "Read auth.ts, config.ts", "Ran: Install deps; Run tests".
+   * Commands use the description Claude gives them, not the raw command.
+   */
+  function outlineSteps(items, { max = 8 } = {}) {
+    const lines = [];
+    let run = null;
+    const label = (item) => {
+      const kind = stepCategory(item.name);
+      const input = item.input || {};
+      if (kind === 'read' || kind === 'edit') return basename(input.file_path || input.notebook_path) || 'a file';
+      if (kind === 'search') return input.pattern || input.query || 'a pattern';
+      if (kind === 'bash') return input.description || String(input.command || 'a command').split('\n')[0].slice(0, 60);
+      if (kind === 'web') return input.query || input.url || 'the web';
+      if (item.name === 'Agent' || item.name === 'Task') return input.description || 'a task';
+      if (item.name === 'Skill') return `the ${input.skill || input.name || input.command || ''} skill`.replace('the  skill', 'a skill');
+      return toolVerb(item.name).toLowerCase();
+    };
+    const head = {
+      read: 'Read', edit: 'Edited', search: 'Searched for', bash: 'Ran', web: 'Looked up', tool: 'Used',
+    };
+    const flush = () => {
+      if (!run) return;
+      const unique = [...new Set(run.labels)];
+      const shown = unique.slice(0, 3).join(run.kind === 'bash' ? '; ' : ', ');
+      const more = unique.length > 3 ? ` (+${unique.length - 3} more)` : '';
+      const verb = run.agent ? 'Delegated' : head[run.kind] || 'Used';
+      lines.push(`${verb}${run.kind === 'bash' || run.agent ? ':' : ''} ${shown}${more}`);
+      run = null;
+    };
+    for (const item of items) {
+      const kind = stepCategory(item.name);
+      if (kind === 'think') continue;
+      const agent = item.name === 'Agent' || item.name === 'Task';
+      const key = agent ? 'agent' : kind;
+      if (!run || run.key !== key) {
+        flush();
+        run = { key, kind, agent, labels: [] };
+      }
+      run.labels.push(label(item));
+    }
+    flush();
+    if (lines.length <= max) return lines;
+    return [...lines.slice(0, max - 1), `…and ${lines.length - max + 1} more steps`];
+  }
+
+  /**
+   * The plan from Claude's to-do tools, as [{ text, status }]: TodoWrite
+   * sends the whole list each time; TaskCreate adds one and TaskUpdate
+   * changes one, so those update `plan` in place.
+   */
+  function applyPlanTool(plan, name, input) {
+    const list = Array.isArray(plan) ? plan.slice() : [];
+    if (name === 'TodoWrite' && Array.isArray(input?.todos)) {
+      return input.todos.map((t) => ({ id: t.id || t.content, text: t.content || t.activeForm || '', status: t.status || 'pending' }));
+    }
+    if (name === 'TaskCreate' && input) {
+      list.push({ id: input.taskId || input.id || input.subject || input.description, text: input.subject || input.description || '', status: input.status || 'pending' });
+      return list;
+    }
+    if (name === 'TaskUpdate' && input) {
+      const key = input.taskId || input.id;
+      const at = list.findIndex((t) => t.id === key);
+      if (at >= 0) list[at] = { ...list[at], ...(input.status ? { status: input.status } : {}), ...(input.subject ? { text: input.subject } : {}) };
+      return list;
+    }
+    return null;
+  }
+
+  return { toolVerb, stepCategory, summarizeSteps, outlineSteps, applyPlanTool };
 });

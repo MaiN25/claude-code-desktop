@@ -33,10 +33,18 @@ const NOTE_ROOM = 400;
 
 /* ------------------------------- helpers ------------------------------- */
 
+// Pattern tests look at the start of a line only: a 100k-character line must
+// not cost seconds of regex time on the app's main process.
+const HEAD = 300;
+const head = (line) => (line.length > HEAD ? line.slice(0, HEAD) : line);
+
 function clean(text) {
   return String(text)
+    .replace(/\r\n?/g, '\n')
     .replace(ANSI, '')
-    .replace(/[ \t]+$/gm, '')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .join('\n')
     .replace(/\n{3,}/g, '\n\n');
 }
 
@@ -61,15 +69,15 @@ function headTail(lines, limit) {
   const tailBudget = Math.floor(limit * 0.2);
   const midBudget = limit - headBudget - tailBudget;
 
-  const head = [];
+  const top = [];
   let used = 0;
   let i = 0;
   for (; i < lines.length && used + lines[i].length + 1 <= headBudget; i += 1) {
-    head.push(lines[i]);
+    top.push(lines[i]);
     used += lines[i].length + 1;
   }
-  if (!head.length && lines.length) {
-    head.push(`${lines[0].slice(0, headBudget)}…`);
+  if (!top.length && lines.length) {
+    top.push(`${lines[0].slice(0, headBudget)}…`);
     i = 1;
   }
   const tail = [];
@@ -82,14 +90,14 @@ function headTail(lines, limit) {
   const mid = [];
   used = 0;
   for (let m = i; m <= k; m += 1) {
-    if (!IMPORTANT.test(lines[m])) continue;
+    if (!IMPORTANT.test(head(lines[m]))) continue;
     const line = lines[m].length > 300 ? `${lines[m].slice(0, 300)}…` : lines[m];
     if (used + line.length + 1 > midBudget) break;
     mid.push(line);
     used += line.length + 1;
   }
   const dropped = k - i + 1 - mid.length;
-  const parts = [...head];
+  const parts = [...top];
   const plural = dropped === 1 ? '' : 's';
   if (mid.length) parts.push(`⋯ ${dropped} line${plural} omitted; the error lines among them follow ⋯`, ...mid, '⋯');
   else if (dropped > 0) parts.push(`⋯ ${dropped} line${plural} omitted ⋯`);
@@ -98,9 +106,14 @@ function headTail(lines, limit) {
 
 /* --------------------------------- JSON --------------------------------- */
 
+/**
+ * Parsed JSON, or undefined. Text with integers longer than 15 digits is left
+ * as text: parsing would round them, and a changed id is worse than none.
+ */
 function tryJson(text) {
   const t = text.trim();
   if (!/^[[{]/.test(t)) return undefined;
+  if (/[:[,]\s*-?\d{16,}/.test(t)) return undefined;
   try {
     return JSON.parse(t);
   } catch {
@@ -110,15 +123,19 @@ function tryJson(text) {
 
 const isPlainObject = (v) => v && typeof v === 'object' && !Array.isArray(v);
 
-/** An array of objects sharing most keys becomes { columns, rows }: keys stop repeating. */
-function asTable(arr) {
+/**
+ * An array of objects sharing most keys becomes { columns, rows }: keys stop
+ * repeating. `strict` asks for every row to have every key, so a missing key
+ * and an explicit null are never confused when nothing may be lost.
+ */
+function asTable(arr, strict = false) {
   if (arr.length < 3 || !arr.every(isPlainObject)) return null;
   const columns = [];
   const seen = new Set();
   for (const row of arr) for (const key of Object.keys(row)) if (!seen.has(key)) (seen.add(key), columns.push(key));
   if (columns.length > 40) return null;
   const filled = arr.reduce((n, row) => n + Object.keys(row).length, 0) / (arr.length * columns.length);
-  if (filled < 0.6) return null;
+  if (filled < (strict ? 1 : 0.6)) return null;
   return { columns, rows: arr.map((row) => columns.map((c) => (c in row ? row[c] : null))) };
 }
 
@@ -137,7 +154,7 @@ function shrinkValue(value, level, depth = 0) {
       items = [...items.slice(0, level.head), ...important, ...items.slice(items.length - level.tail)];
       note = `… ${omitted} more item${omitted === 1 ? '' : 's'} omitted (${value.length} in all)`;
     }
-    const table = level.table ? asTable(items) : null;
+    const table = level.table ? asTable(items, level.strict) : null;
     if (table) {
       const shrunk = {
         columns: table.columns,
@@ -159,7 +176,7 @@ function shrinkValue(value, level, depth = 0) {
 }
 
 const JSON_LEVELS = [
-  { head: Infinity, tail: 0, keep: 0, str: Infinity, table: true },
+  { head: Infinity, tail: 0, keep: 0, str: Infinity, table: true, strict: true },
   { head: 30, tail: 5, keep: 10, str: 1000, table: true },
   { head: 15, tail: 3, keep: 6, str: 400, table: true },
   { head: 8, tail: 2, keep: 4, str: 200, table: true },
@@ -180,15 +197,15 @@ function compressJson(value, limit) {
 function kindOf(lines) {
   const nonEmpty = lines.filter((l) => l.trim());
   if (!nonEmpty.length) return 'text';
-  const share = (re) => nonEmpty.filter((l) => re.test(l)).length / nonEmpty.length;
-  if (nonEmpty.some((l) => TABLE_HEAD.test(l))) return 'table';
+  const share = (re) => nonEmpty.filter((l) => re.test(head(l))).length / nonEmpty.length;
+  if (nonEmpty.some((l) => TABLE_HEAD.test(head(l)))) return 'table';
   if (share(SEARCH_LINE) >= 0.5) return 'search';
   if (share(LOG_LINE) >= 0.3) return 'log';
   return 'text';
 }
 
 /** Lines that differ only in numbers, hex or ids share one template. */
-const template = (line) => line
+const template = (line) => head(line)
   .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<id>')
   .replace(/\b0x[0-9a-f]+\b/gi, '<hex>')
   .replace(/\b[0-9a-f]{12,}\b/gi, '<hex>')
@@ -205,12 +222,12 @@ function compressLog(lines, perTemplate = 1) {
   const out = [];
   let keepStack = false;
   for (const line of lines) {
-    if (IMPORTANT.test(line) && !STACK.test(line)) {
+    if (IMPORTANT.test(head(line)) && !STACK.test(head(line))) {
       out.push(line);
       keepStack = true;
       continue;
     }
-    if (keepStack && STACK.test(line)) {
+    if (keepStack && STACK.test(head(line))) {
       out.push(line);
       continue;
     }
@@ -230,7 +247,7 @@ function compressSearch(lines, perFile) {
   const byFile = new Map();
   const other = [];
   for (const line of lines) {
-    const m = /^([^\s:]*[/.][^\s:]*):\d+[:-]/.exec(line);
+    const m = /^([^\s:]*[/.][^\s:]*):\d+[:-]/.exec(head(line));
     if (!m) {
       if (line.trim()) other.push(line);
       continue;
@@ -247,21 +264,21 @@ function compressSearch(lines, perFile) {
   return [...out, ...other];
 }
 
-function compressTable(lines, head, tail) {
+function compressTable(lines, headRows, tailRows) {
   const out = [];
   let rows = [];
   const flush = () => {
-    if (rows.length > head + tail) {
-      const middle = rows.slice(head, rows.length - tail);
-      const important = middle.filter((r) => IMPORTANT.test(r)).slice(0, head);
-      out.push(...rows.slice(0, head), ...important);
+    if (rows.length > headRows + tailRows) {
+      const middle = rows.slice(headRows, rows.length - tailRows);
+      const important = middle.filter((r) => IMPORTANT.test(head(r))).slice(0, headRows);
+      out.push(...rows.slice(0, headRows), ...important);
       out.push(`  ⋯ ${middle.length - important.length} more rows`);
-      out.push(...rows.slice(rows.length - tail));
+      out.push(...rows.slice(rows.length - tailRows));
     } else out.push(...rows);
     rows = [];
   };
   for (const line of lines) {
-    if (TABLE_HEAD.test(line) || !/^\s/.test(line)) {
+    if (TABLE_HEAD.test(head(line)) || !/^\s/.test(line)) {
       flush();
       out.push(line);
     } else rows.push(line);
@@ -306,13 +323,61 @@ function compressText(input, limit) {
       if (perFile === 1) lines = next;
     }
   } else if (kind === 'table') {
-    for (const [head, tail] of [[40, 10], [20, 5], [10, 3], [5, 2]]) {
-      const next = compressTable(lines, head, tail);
+    for (const [rowsHead, rowsTail] of [[40, 10], [20, 5], [10, 3], [5, 2]]) {
+      const next = compressTable(lines, rowsHead, rowsTail);
       if (next.join('\n').length <= limit) return { text: next.join('\n'), lossy: true, kind };
-      if (head === 5) lines = next;
+      if (rowsHead === 5) lines = next;
     }
   }
   return { text: headTail(lines, limit), lossy: true, kind };
+}
+
+/* ---------------------------- searchable copy ---------------------------- */
+
+const RECORD_MAX = 4_000;
+
+function flatten(value, at, out) {
+  const label = at || '$';
+  if (value === null || typeof value !== 'object') {
+    out.push(`${label}: ${JSON.stringify(value)}`);
+    return;
+  }
+  const whole = JSON.stringify(value);
+  if (Array.isArray(value)) {
+    if (whole.length <= RECORD_MAX && value.every((v) => v === null || typeof v !== 'object')) {
+      out.push(`${label}: ${whole}`);
+      return;
+    }
+    value.forEach((item, i) => {
+      const s = JSON.stringify(item);
+      if (item !== null && typeof item === 'object' && s.length <= RECORD_MAX) out.push(`${at}[${i}]: ${s}`);
+      else flatten(item, `${at}[${i}]`, out);
+    });
+    return;
+  }
+  for (const [k, v] of Object.entries(value)) {
+    const child = at ? `${at}.${k}` : k;
+    const s = JSON.stringify(v);
+    // Lists of objects always become records, however short.
+    const records = Array.isArray(v) && v.some((x) => x !== null && typeof x === 'object');
+    if (v === null || typeof v !== 'object' || (s.length <= 300 && !records)) out.push(`${child}: ${s}`);
+    else flatten(v, child, out);
+  }
+}
+
+/**
+ * The full reply as it is saved for Claude to search. JSON becomes one record
+ * per line, each led by its path (`issues[777]: {...}`), so one Grep for an id
+ * returns the whole record instead of a lone `"key": ...` line. Other text,
+ * and JSON with ids too long to parse safely, is saved as it came.
+ */
+function searchableCopy(input) {
+  const text = clean(input);
+  const json = tryJson(text);
+  if (json === undefined) return { text: String(input), records: false };
+  const out = [];
+  flatten(json, '', out);
+  return { text: out.join('\n'), records: true };
 }
 
 /**
@@ -327,4 +392,4 @@ function tidyText(input) {
   return { text: lines.join('\n'), kind: kindOf(lines) };
 }
 
-module.exports = { compressText, tidyText, NOTE_ROOM, _internal: { clean, collapseRepeats, headTail, asTable, kindOf, template, compressLog, compressSearch, compressTable, compressJson } };
+module.exports = { compressText, tidyText, searchableCopy, NOTE_ROOM, _internal: { clean, collapseRepeats, headTail, asTable, kindOf, template, compressLog, compressSearch, compressTable, compressJson } };

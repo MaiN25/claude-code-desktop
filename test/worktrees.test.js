@@ -7,10 +7,23 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { scan, remove, parsePorcelain } = require('../src/main/worktrees');
 
+// Every temp folder this file makes is removed when it finishes.
+const made = [];
+const tmp = (prefix) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+};
+// On exit, not after the last test: killed processes can still write their
+// registry into the data folder while the runner winds down.
+process.on('exit', () => {
+  for (const dir of made) fs.rmSync(dir, { recursive: true, force: true });
+});
+
 const sh = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
 
 function fixture() {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-wt-')));
+  const root = fs.realpathSync(tmp('ccd-wt-'));
   const origin = path.join(root, 'origin.git');
   const repo = path.join(root, 'repo');
   execFileSync('git', ['init', '-q', '--bare', origin]);
