@@ -276,7 +276,6 @@ dom.subagentSelect.addEventListener('change', (e) => {
   bridge.setPrefs({ subagentModel: state.subagentModel });
 });
 dom.modelSelect.addEventListener('focus', loadModels);
-dom.shortcutsBtn.addEventListener('click', () => openShortcuts());
 dom.keepAwake.addEventListener('click', async () => {
   const result = await bridge.keepAwake({ on: !state.keepAwake });
   state.keepAwake = Boolean(result.on);

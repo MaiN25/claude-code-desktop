@@ -241,7 +241,6 @@ const dom = {
   bgTasks: el('bg-tasks'),
   outputs: el('outputs'),
   keepAwake: el('keep-awake'),
-  shortcutsBtn: el('shortcuts-btn'),
   spend: el('spend'),
 
   slDot: el('sl-dot'),

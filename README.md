@@ -37,6 +37,8 @@ On Windows:
 1. Install [Git for Windows](https://git-scm.com/download/win). Claude Code runs
    its shell tool through Git Bash, and the app shows a banner if it is missing.
 2. Shortcuts use Ctrl where macOS uses ⌘ (Ctrl+N, Ctrl+., Ctrl+Shift+L).
+   Change them under **File → Keyboard Shortcuts…** (Ctrl+/). The menu bar
+   hides itself; press Alt to show it.
 3. Tokens are encrypted for your Windows account (DPAPI). Reading a named
    Keychain item is macOS only.
 4. Signing in to a subscription provider opens a Command Prompt running the
@@ -102,6 +104,7 @@ tools, MCP servers, plugins, skills and history are the CLI's own.
 | **Folder** | Per-chat working directory, so `CLAUDE.md`, project settings and relative paths resolve the way they do in the terminal. |
 | **Attachments** | Drag files onto the window or use `+`. Images go inline as content blocks; anything else is handed over as a path for Claude's own file tools, which keeps large files out of the prompt. |
 | **Tool calls** | Collapsed cards showing the call and its output, expanding on click. Errors expand themselves. |
+| **Keyboard shortcuts** | Every command can have keys of your choosing: **Keyboard Shortcuts…** (`⌘/`) in the app menu on a Mac, the File menu on Windows. See [Keys](#keys). |
 
 ### Groups and subgroups you make yourself
 
@@ -574,8 +577,8 @@ Defaults (Ctrl instead of ⌘ off a Mac):
 | `⌘/` | Keyboard shortcuts |
 | `Enter` / `Shift+Enter` | Send / newline |
 
-**Keyboard Shortcuts…** (`⌘/`, in the app menu, or **Customize…** at the
-bottom of the info panel) lists every command, including ones with no default
+**Keyboard Shortcuts…** (`⌘/`, in the app menu on a Mac and the File menu
+elsewhere) lists every command, including ones with no default
 such as Compact chat and Go to message box. Click a shortcut and press new
 keys; Esc cancels and ⌫ removes it. Keys another command holds move to the new
 one, with a note on both rows. Keys the standard menu keeps (copy, paste,
