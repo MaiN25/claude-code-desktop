@@ -51,6 +51,7 @@ that first. This table is the map.
 | `main.js` | Window, menu, all `ipcMain.handle` channels, prefs file, quit handling. Holds the `conversations` map. |
 | `preload.js` | The only bridge. Exposes `window.api`: one function per IPC channel, plus subscriptions for `conv:event`, `sessions:changed`, `spend` and menu commands. |
 | `runner.js` | `Conversation`: one long-lived streaming `query()` per chat. Turns SDK messages into UI events, asks permission, applies the hooks below. |
+| `sub-chats.js` | The in-process MCP tool `propose_sub_chat` and its prompt line. The call waits until the person picks Start or Keep here on the card, then tells Claude which. |
 | `cli-binary.js` | Finds the CLI binary in `app.asar.unpacked`. Left to itself, the SDK picks the copy inside the archive, which cannot run. |
 | `procs.js` | Starts each CLI as a tracked process (its own process group on macOS/Linux) and stops it with all its children. Records pids in `children.json`, so the next launch can clean up after a crash. |
 | `platform.js` | Everything that differs per OS: data folders, folder size, process lookup and stopping (`taskkill` on Windows), the sign-in terminal, Git Bash. Each function takes the platform as an option, so tests run every branch. |
@@ -153,7 +154,8 @@ That is the rule that keeps the renderer testable without a browser.
 `started`, `init`, `turn-start`, `delta`, `assistant-text`,
 `assistant-thinking`, `tool-use`, `tool-result`, `task-started`,
 `task-result`, `background-tasks`, `permission-request`,
-`permission-settled`, `command-state`, `human`, `notice`, `stderr`,
+`permission-settled`, `sub-chat-proposal`, `sub-chat-settled`,
+`command-state`, `human`, `notice`, `stderr`,
 `error`, `turn-end`, `closed`.
 
 They are produced in `runner.js` (`#translate`) and handled in `boot.js`
@@ -214,6 +216,7 @@ Each of these is a choice that looks odd until you know why.
 | Compress MCP replies by type, keep the full copy | Cutting at a character count drops the end, often the error or the paging cursor. One oversized reply can force a compaction and a loop of repeated calls. |
 | Helper sub-agents stripped down, one at a time | Titles, reviews and search should cost cents. They must never fan out into many processes or touch files the chat is editing. |
 | Compact at 200k tokens by default | Every turn re-sends the whole history. A 1M window that fills up costs far more per turn than an earlier compaction. |
+| Sub-chats are an in-process tool that waits for the card | The tool result is how Claude learns the choice, so it never does the work twice. No permission card: the sub-chat card is the question. The new chat is linked to its parent through the same `forks` pref as a fork. |
 | Read Claude Desktop's stores, never write them | Joining chat legs needs them, but another app owns that data. |
 | Platform differences in one module, platform passed as an option | One place to look for OS-specific code, and every branch is testable on a Mac. |
 

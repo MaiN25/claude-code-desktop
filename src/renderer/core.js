@@ -92,6 +92,8 @@ const state = {
   models: [],
   /** Branches made here: child session key -> the chat it came from. */
   forks: {},
+  /** For a chat started from a sub-chat card until it has an id: { parentKey, title, card }. */
+  subChatParent: null,
   /** Chats in the compressed archive: [{ key, title, cwd, before, after, ... }]. */
   compressed: [],
   /** Chats still running in the background: conversationId -> parked view. */
@@ -312,6 +314,8 @@ function summarizeTool(name, input) {
       return input.description || '';
     case 'Skill':
       return input.skill || '';
+    case 'mcp__sub-chats__propose_sub_chat':
+      return input.title || '';
     default:
       return pick('command', 'query', 'pattern', 'url', 'path', 'file_path', 'description', 'jql', 'statement') || '';
   }

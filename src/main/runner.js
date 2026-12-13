@@ -19,6 +19,7 @@ const toolStore = require('./tool-store');
 const sessions = require('./sessions');
 const { pickTier } = require('./subagent-tier');
 const { parseTaskNotification } = require('./task-notes');
+const subChats = require('./sub-chats');
 
 let sdkPromise = null;
 /** Load (once) the ESM Agent SDK from CommonJS. */
@@ -228,6 +229,7 @@ class Conversation {
     this.queue = new InputQueue();
     this.query = null;
     this.pendingPermissions = new Map();
+    this.proposals = new subChats.Proposals((event) => this.#emit(event));
     this.busy = false;
     this.disposed = false;
     /** Latest context reading, for sizing the MCP reply cap. */
@@ -296,7 +298,9 @@ class Conversation {
     const subModel = subagentModelFor(this.profileId, chatModel, this.subagentModel);
     if (subModel) env.CLAUDE_CODE_SUBAGENT_MODEL = subModel;
 
-    const { query } = await sdk();
+    const sdkModule = await sdk();
+    const { query } = sdkModule;
+    const { z } = await import('zod');
     // What the chat had already cost: Claude Code's totals continue from it.
     this.costBase = this.resume ? await sessions.savedCostTotal(this.profileId, this.resume) : 0;
     // Tell the SDK where the binary really is. Left to itself it resolves the
@@ -329,7 +333,8 @@ class Conversation {
         ...(this.model ? { model: this.model } : {}),
         ...(this.effort ? { effort: this.effort } : {}),
         includePartialMessages: true,
-        systemPrompt: { type: 'preset', preset: 'claude_code', append: CHAT_STYLE + SUBAGENT_POLICY[this.subagentUse] },
+        systemPrompt: { type: 'preset', preset: 'claude_code', append: CHAT_STYLE + SUBAGENT_POLICY[this.subagentUse] + subChats.GUIDANCE },
+        mcpServers: { [subChats.SERVER]: subChats.buildServer(sdkModule, z, this.proposals) },
         disallowedTools: [
           ...(this.advancedTools ? [] : UNUSED_TOOLS.filter((t) => !this.allowTools.includes(t))),
           ...(this.subagentUse === 'off' ? ['Agent', 'Task'] : []),
@@ -415,6 +420,8 @@ class Conversation {
 
   /** Ask the renderer for a decision; resolved later by respondToPermission(). */
   #askPermission(toolName, input, { signal, suggestions } = {}) {
+    // The sub-chat card is itself the question, so the call needs no permission card.
+    if (toolName === subChats.TOOL_ID) return Promise.resolve({ behavior: 'allow' });
     return new Promise((resolve) => {
       const requestId = randomUUID();
       const settle = (result) => {
@@ -500,7 +507,7 @@ class Conversation {
             cwd: message.cwd,
             toolCount: (message.tools || []).length,
             slashCommands: message.slash_commands || [],
-            mcpServers: (message.mcp_servers || []).map((s) => ({
+            mcpServers: (message.mcp_servers || []).filter((s) => s.name !== subChats.SERVER).map((s) => ({
               name: s.name,
               status: s.status,
               source: s.source ?? null,
@@ -652,7 +659,13 @@ class Conversation {
     }
   }
 
+  /** The person's answer on a sub-chat card. */
+  respondToSubChat(requestId, choice, title) {
+    return this.proposals.respond(requestId, choice, title);
+  }
+
   async interrupt() {
+    this.proposals.dismissAll();
     for (const [, pending] of this.pendingPermissions) {
       pending.settle({ behavior: 'deny', message: 'Interrupted by the user.' });
     }
@@ -684,7 +697,7 @@ class Conversation {
   async mcpServerStatus() {
     if (!this.query) return [];
     try {
-      return (await this.query.mcpServerStatus()) ?? [];
+      return ((await this.query.mcpServerStatus()) ?? []).filter((s) => s.name !== subChats.SERVER);
     } catch {
       return [];
     }
@@ -786,6 +799,7 @@ class Conversation {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.proposals.dismissAll();
     for (const [, pending] of this.pendingPermissions) {
       pending.settle({ behavior: 'deny', message: 'Conversation closed.' });
     }

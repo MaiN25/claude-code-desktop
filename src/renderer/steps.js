@@ -15,6 +15,8 @@
    * name, not something to read in a transcript, so the server drops away and
    * the rest becomes words.
    */
+  const SUB_CHAT_TOOL = 'mcp__sub-chats__propose_sub_chat';
+
   function toolVerb(name) {
     switch (name) {
       case 'Read': return 'Read';
@@ -28,6 +30,7 @@
       case 'WebSearch': return 'Searched the web';
       case 'Agent': case 'Task': return 'Delegated';
       case 'Skill': return 'Used skill';
+      case SUB_CHAT_TOOL: return 'Suggested a sub-chat';
       default: break;
     }
     const mcp = /^mcp__([^_]+(?:[^_]|_(?!_))*)__(.+)$/.exec(name);
@@ -85,9 +88,11 @@
       (i) => `edited ${basename(target(i, 'file_path', 'notebook_path')) || 'a file'}`,
       (n) => `edited ${n} files`);
     say('web', (i) => `looked up ${target(i, 'query', 'url') || 'the web'}`, (n) => `${n} web lookups`);
-    say('tool', (i) => (i.name === 'Skill'
-      ? `used the ${target(i, 'skill', 'name', 'command') || 'a'} skill`
-      : `called ${toolVerb(i.name).toLowerCase()}`), (n) => `called ${n} tools`);
+    say('tool', (i) => {
+      if (i.name === 'Skill') return `used the ${target(i, 'skill', 'name', 'command') || 'a'} skill`;
+      if (i.name === SUB_CHAT_TOOL) return 'suggested a sub-chat';
+      return `called ${toolVerb(i.name).toLowerCase()}`;
+    }, (n) => `called ${n} tools`);
     if (!phrases.length && byKind.has('think')) phrases.push('thought it through');
     if (!phrases.length) return 'Worked on it';
 

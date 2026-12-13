@@ -68,3 +68,9 @@ test('several tools of one kind are counted, not listed', () => {
   ]);
   assert.equal(line, 'Called 3 tools');
 });
+
+test('a sub-chat suggestion reads as one, not as a called tool', () => {
+  const line = summarizeSteps([{ name: 'mcp__sub-chats__propose_sub_chat', input: { title: 'x', brief: 'y' } }]);
+  assert.equal(line, 'Suggested a sub-chat');
+  assert.equal(toolVerb('mcp__sub-chats__propose_sub_chat'), 'Suggested a sub-chat');
+});

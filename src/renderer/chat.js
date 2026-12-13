@@ -50,6 +50,7 @@ async function newChat({ keepFolder = true, notice } = {}) {
   state.taskCards = new Map();
   state.lastCost = 0;
   state.nudged = false;
+  state.subChatParent = null;
   delete state.mcpOff.pending;
   delete state.chatModels.pending;
   useChatModel();
@@ -315,6 +316,117 @@ function offerNewChat(text, used, message) {
   return false;
 }
 
+/* ------------------------------ sub-chats ------------------------------ */
+
+/**
+ * Claude proposes moving separate work into a chat of its own. Its tool call
+ * waits for this card. Start tells Claude the work moved, then opens the new
+ * chat with the brief as its first message, nested under this one; this chat
+ * keeps going in the background.
+ */
+function addSubChatProposal(event) {
+  sealStream(MAIN_LANE);
+  const conversationId = state.conversationId;
+  const parentKey = offKey();
+  const card = node('div', 'permission sub-chat-card');
+  card.dataset.requestId = event.requestId;
+  const head = node('div', 'permission-title');
+  head.textContent = 'Claude suggests doing this in a sub-chat';
+  const title = node('input', 'sub-chat-title');
+  title.value = event.title || 'Sub-chat';
+  title.setAttribute('aria-label', 'Sub-chat title');
+  const brief = node('textarea', 'sub-chat-brief');
+  brief.value = event.brief || '';
+  brief.rows = Math.min(12, Math.max(4, brief.value.split('\n').length + 1));
+  brief.setAttribute('aria-label', 'First message of the sub-chat');
+  const hint = node('div', 'permission-outcome');
+  hint.textContent = 'It opens as a new chat under this one, with this brief as its first message, and does not see this chat\'s history. Edit either before starting.';
+  const actions = node('div', 'permission-actions');
+  const start = node('button', 'btn btn-accent btn-sm');
+  start.textContent = 'Start sub-chat';
+  const here = node('button', 'btn btn-sm');
+  here.textContent = 'Keep here';
+  actions.append(start, here);
+  card.append(head, title, brief, hint, actions);
+
+  const answer = async (choice) => {
+    const t = title.value.trim() || 'Sub-chat';
+    const b = brief.value.trim();
+    if (choice === 'start' && !b) return brief.focus();
+    start.disabled = here.disabled = true;
+    const r = await bridge.respondToSubChat({ conversationId, requestId: event.requestId, choice, title: t });
+    if (!r.ok) return settleSubChatCard(card, 'This suggestion expired: Claude is no longer waiting for it.');
+    if (choice === 'here') return settleSubChatCard(card, 'Kept in this chat.');
+    settleSubChatCard(card, `Started as a sub-chat: ${t}`, true);
+    await startSubChat({ title: t, brief: b, parentKey, card });
+  };
+  start.addEventListener('click', () => answer('start'));
+  here.addEventListener('click', () => answer('here'));
+
+  appendTurn(MAIN_LANE, card);
+  autoScroll(true);
+}
+
+/** Replace a sub-chat card's form with its outcome; a started one gets an Open button. */
+function settleSubChatCard(card, text, started = false) {
+  if (!card || card.classList.contains('resolved')) return;
+  card.classList.add('resolved');
+  for (const el of card.querySelectorAll('input, textarea, .permission-actions, .permission-outcome')) el.remove();
+  const outcome = node('div', 'permission-outcome');
+  outcome.textContent = text;
+  card.appendChild(outcome);
+  if (!started) return;
+  card.classList.add('started');
+  const open = node('button', 'btn btn-sm');
+  open.textContent = 'Open sub-chat';
+  open.addEventListener('click', () => openSubChat(card));
+  card.appendChild(open);
+}
+
+/** A proposal Claude Code withdrew (a stop, or the chat closed). */
+function dismissSubChatCard(requestId) {
+  const card = [...dom.messages.querySelectorAll('.sub-chat-card')].find((c) => c.dataset.requestId === requestId);
+  settleSubChatCard(card, 'No longer waiting: the reply stopped before a choice.');
+}
+
+async function startSubChat({ title, brief, parentKey, card }) {
+  await newChat({ keepFolder: true });
+  // Filed under its parent once the new chat has an id (the init event).
+  state.subChatParent = { parentKey, title, card };
+  dom.input.value = brief;
+  resizeInput();
+  await send();
+  if (state.conversationId) card.dataset.childConversation = state.conversationId;
+}
+
+/** Record a started sub-chat under its parent and give it the proposed title. */
+function linkSubChat(childKey, link) {
+  if (!link?.parentKey || link.parentKey === 'new' || childKey === link.parentKey) return;
+  state.forks[childKey] = link.parentKey;
+  bridge.setPrefs({ forks: state.forks });
+  if (link.card) link.card.dataset.childKey = childKey;
+  const cut = childKey.lastIndexOf(':');
+  const ids = { profileId: childKey.slice(0, cut), sessionId: childKey.slice(cut + 1), title: link.title };
+  // The new chat's transcript is written a moment after its id arrives, and a rename before that fails.
+  const rename = async (tries) => {
+    const r = await bridge.renameSession(ids);
+    if (r.ok) return refreshSessions();
+    if (tries > 1) setTimeout(() => rename(tries - 1), 2000);
+  };
+  setTimeout(() => rename(15), 1000);
+}
+
+/** Go to a started sub-chat: running ones are parked views, finished ones are saved chats. */
+function openSubChat(card) {
+  const conv = card.dataset.childConversation;
+  if (conv && conv === state.conversationId) return;
+  const view = conv ? state.views.get(conv) : null;
+  if (view) return resumeParked(view);
+  const session = card.dataset.childKey ? state.sessionsByKey.get(card.dataset.childKey) : null;
+  if (session) return openSession(session);
+  showBanner('That sub-chat is not in the list yet.', 'Wait a moment for its first reply, then try again.');
+}
+
 /**
  * One send at a time. The checks before a send can take a few seconds, and
  * a second Enter meanwhile used to send the same message again, queued.
@@ -380,7 +492,7 @@ const VIEW_FIELDS = [
   'lanes', 'toolIndex', 'subsessions', 'pendingTasks', 'orphanCards', 'agentIndex',
   'busy', 'queuedCount', 'totalCost', 'lastCost', 'model', 'toolCount', 'contextUsage',
   'connectors', 'outputs', 'bgTasks', 'tasks', 'taskCards', 'pushed', 'nudged', 'stopping', 'permissionMode', 'models', 'modelsFor', 'chatSpend', 'lastActivity', 'chatBase',
-  'chosenModel', 'effort',
+  'chosenModel', 'effort', 'subChatParent',
 ];
 
 const findView = (test) => [...state.views.values()].find(test) || null;
@@ -459,10 +571,16 @@ async function resumeParked(view) {
 function bufferEvent(view, event) {
   view.buffered.push(event);
   const s = view.saved;
-  if (event.kind === 'init') s.activeSessionId = event.sessionId;
-  if (event.kind === 'permission-request') {
+  if (event.kind === 'init') {
+    if (!s.activeSessionId && s.subChatParent) {
+      linkSubChat(`${s.activeProfileId || s.profileId}:${event.sessionId}`, s.subChatParent);
+      s.subChatParent = null;
+    }
+    s.activeSessionId = event.sessionId;
+  }
+  if (event.kind === 'permission-request' || event.kind === 'sub-chat-proposal') {
     view.status = 'needs-you';
-    notify('Claude needs your OK', `${view.title}: ${event.toolName}`, view);
+    notify('Claude needs your OK', `${view.title}: ${event.kind === 'sub-chat-proposal' ? 'start a sub-chat?' : event.toolName}`, view);
   } else if (event.kind === 'turn-end') {
     if (typeof event.costUsd === 'number') {
       const turnCost = Math.max(0, event.costUsd - (s.lastCost || 0));

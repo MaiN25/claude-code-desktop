@@ -2,7 +2,8 @@
 /**
  * Live check of the token-saving features, through the app's real runner:
  * compact window, connectors off before the first turn, subagent model and
- * brief, the Bash limit, and MCP reply compression with its saved full copy.
+ * brief, the Bash limit, MCP reply compression with its saved full copy, and
+ * the sub-chat proposal tool.
  *
  *   npm run check:tokens
  *
@@ -40,6 +41,7 @@ function open(opts) {
       if (e.kind === 'permission-request') {
         c.respondToPermission(e.requestId, 'allow');
       }
+      if (e.kind === 'sub-chat-proposal') c.respondToSubChat(e.requestId, 'start', e.title);
       if (e.kind === 'turn-end' && resolveTurn) resolveTurn(e);
     },
   });
@@ -135,6 +137,23 @@ const envVar = (envText, name) => (new RegExp(`(?:^|\\s)${name}=(\\S+)`).exec(en
     const oenv = envOf(o.pid);
     check('Opus chat: subagents run on Sonnet', envVar(oenv, 'CLAUDE_CODE_SUBAGENT_MODEL') === 'sonnet', `CLAUDE_CODE_SUBAGENT_MODEL=${envVar(oenv, 'CLAUDE_CODE_SUBAGENT_MODEL')}`);
     o.dispose();
+
+    // 7. Sub-chat: Claude proposes, the card's Start comes back, Claude leaves the work alone.
+    const sc = open({ model: 'haiku' });
+    await sc.start();
+    t = await sc.turn('Use the propose_sub_chat tool exactly once, with the title "Sea haiku" and a brief asking for a file '
+      + 'haiku.txt holding a haiku about the sea. Then follow what the tool tells you.');
+    total += t.costUsd || 0;
+    const proposal = sc.events.find((e) => e.kind === 'sub-chat-proposal');
+    check('Sub-chat: Claude proposes with a title and brief', proposal && proposal.title && /haiku/i.test(proposal.brief), proposal ? `"${proposal.title}": ${proposal.brief.slice(0, 80)}` : 'no proposal');
+    const scAsked = sc.events.filter((e) => e.kind === 'permission-request' && /propose_sub_chat/.test(e.toolName));
+    check('Sub-chat: no permission card for the proposal', proposal && scAsked.length === 0, `permission cards: ${scAsked.length}`);
+    const scResult = sc.events.find((e) => e.kind === 'tool-result' && /as its own chat/.test(e.text || ''));
+    check('Sub-chat: Claude is told the work moved, and does not do it here', scResult && !fs.existsSync(path.join(work, 'haiku.txt')), scResult ? 'told; haiku.txt not written here' : 'no tool result');
+    const scInit = sc.events.find((e) => e.kind === 'init');
+    const names = (scInit?.mcpServers || []).map((m) => m.name);
+    check('Sub-chat: the app\'s own server is hidden from the connector list, others still load', !names.includes('sub-chats') && names.includes('ccdtest'), names.join(', '));
+    sc.dispose();
   } catch (err) {
     check('Run finished without an exception', false, err.stack || String(err));
   } finally {

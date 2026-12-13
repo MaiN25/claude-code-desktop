@@ -17,6 +17,8 @@ function handleConversationEvent(event) {
         bridge.setPrefs({ mcpOff: state.mcpOff });
       }
       if (wasNew && state.chatModels.pending) state.chatModels[offKey()] = state.chatModels.pending;
+      if (wasNew && state.subChatParent) linkSubChat(offKey(), state.subChatParent);
+      state.subChatParent = null;
       delete state.mcpOff.pending;
       delete state.chatModels.pending;
       // A chat started on the defaults records them too, so a later change
@@ -67,6 +69,13 @@ function handleConversationEvent(event) {
       break;
     case 'task-result':
       addTaskResult(event);
+      break;
+    case 'sub-chat-proposal':
+      addSubChatProposal(event);
+      if (!document.hasFocus() && !state.replayingBuffer) notify('Claude needs your OK', `${currentTitle()}: start a sub-chat?`);
+      break;
+    case 'sub-chat-settled':
+      dismissSubChatCard(event.requestId);
       break;
     case 'permission-settled':
       settlePermissionCard(event.requestId, event.text);

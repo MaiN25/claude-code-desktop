@@ -183,6 +183,18 @@ result's quotes are escaped (`Started session \"…`), so the pre-filter matches
 which is silent — it yields zero parents rather than an error. `test/links.test.js`
 guards this.
 
+#### Sub-chats (Claude suggests a separate chat)
+
+When part of the work is a deliverable of its own (a branch or PR, a document, a
+long investigation), Claude can suggest moving it into a sub-chat instead of a
+subagent. A card shows the proposed title and brief, both editable, with
+**Start sub-chat** and **Keep here**. Start opens a new chat in the same folder
+with the brief as its first message, titled and nested under the chat that
+suggested it; that chat keeps going in the background and its card gets an
+**Open sub-chat** button. A sub-chat can be watched, answered and steered, and
+its work stays out of the parent's context. Subagents remain for quick lookups
+whose answer the current chat needs next.
+
 #### Subagents (inside a single chat)
 
 Separately, a chat's `Task`/`Agent` subagents are not stored in the main

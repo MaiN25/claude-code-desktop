@@ -193,6 +193,33 @@ try {
     return `${before} → ${after} replies`;
   });
 
+  await step('A sub-chat card starts a titled chat under this one, with its brief', async () => {
+    await ev(`await newChat({ keepFolder: true }); dom.input.value = 'Use the propose_sub_chat tool exactly once, with the title "Smoke sub-chat" and the brief "Reply with exactly the word SUB-OK and nothing else." Then follow what the tool tells you.'; await send(); return true;`);
+    await until('document.querySelector("#messages .sub-chat-card:not(.resolved) .btn-accent")');
+    await remember();
+    const parent = await ev('return (state.activeProfileId || state.profileId) + ":" + state.activeSessionId');
+    if (process.env.SMOKE_SHOTS) {
+      const shot = await send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(process.env.SMOKE_SHOTS, 'sub-chat-card.png'), Buffer.from(shot.data, 'base64'));
+    }
+    await ev('document.querySelector("#messages .sub-chat-card:not(.resolved) .btn-accent").click(); return true;');
+    await until(`state.activeSessionId && (state.activeProfileId || state.profileId) + ':' + state.activeSessionId !== ${JSON.stringify(parent)} && !state.busy && [...document.querySelectorAll("#messages .bubble-assistant")].some(b => b.textContent.includes("SUB-OK"))`);
+    await remember();
+    const child = await ev('return (state.activeProfileId || state.profileId) + ":" + state.activeSessionId');
+    await until(`state.forks[${JSON.stringify(child)}] === ${JSON.stringify(parent)}`, { timeout: 5_000 });
+    await until(`state.sessionsByKey.get(${JSON.stringify(child)})?.title === 'Smoke sub-chat'`, { timeout: 30_000 });
+    await until(`state.parentByChild.get(${JSON.stringify(child)}) === ${JSON.stringify(parent)}`, { timeout: 20_000 });
+    // The chat that proposed it kept going in the background; back to it, the card offers the way over.
+    await until('[...state.views.values()].some(v => v.status === "done") || ![...state.views.values()].length', { timeout: 60_000 });
+    const parked = await ev(`return Boolean([...state.views.values()].find(v => (v.saved.activeProfileId || v.saved.profileId) + ':' + v.saved.activeSessionId === ${JSON.stringify(parent)}))`);
+    await ev(`const v = [...state.views.values()].find(v => (v.saved.activeProfileId || v.saved.profileId) + ':' + v.saved.activeSessionId === ${JSON.stringify(parent)}); if (v) await resumeParked(v); else await openSession(state.sessionsByKey.get(${JSON.stringify(parent)})); return true;`);
+    const card = await ev('const c = document.querySelector("#messages .sub-chat-card.started"); return c ? c.textContent : ""');
+    if (!/Started as a sub-chat: Smoke sub-chat/.test(card)) throw new Error(`parent card: ${card || 'missing'}`);
+    const brief = await ev(`await openSubChat(document.querySelector("#messages .sub-chat-card.started")); return document.querySelector("#messages .bubble-user")?.textContent || ""`);
+    if (!/SUB-OK/.test(brief)) throw new Error(`Open sub-chat showed: ${brief.slice(0, 80)}`);
+    return `nested and titled; parent ${parked ? 'ran on in the background' : 'had finished'}; Open goes back to it`;
+  });
+
   await step('Each chat keeps its own model and effort', async () => {
     const first = [...created][0];
     await ev(`await newChat({ keepFolder: true }); await chooseModel({ model: 'sonnet', effort: 'medium' }); return true;`);

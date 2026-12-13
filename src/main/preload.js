@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('api', {
   startConversation: invoke('conv:start'),
   sendMessage: invoke('conv:send'),
   respondToPermission: invoke('conv:permission'),
+  respondToSubChat: invoke('conv:sub-chat'),
   interrupt: invoke('conv:interrupt'),
   setPermissionMode: invoke('conv:permission-mode'),
   setModel: invoke('conv:model'),

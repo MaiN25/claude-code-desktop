@@ -913,6 +913,12 @@ ipcMain.handle('conv:permission', (_e, { conversationId, requestId, decision, me
   return { ok: conversation.respondToPermission(requestId, decision, why, input) };
 });
 
+ipcMain.handle('conv:sub-chat', (_e, { conversationId, requestId, choice, title }) => {
+  const conversation = conversations.get(conversationId);
+  if (!conversation) return { ok: false, error: 'That chat is no longer running.' };
+  return { ok: conversation.respondToSubChat(String(requestId || ''), choice, typeof title === 'string' ? title : undefined) };
+});
+
 ipcMain.handle('conv:interrupt', async (_e, { conversationId }) => {
   await conversations.get(conversationId)?.interrupt();
   return { ok: true };
