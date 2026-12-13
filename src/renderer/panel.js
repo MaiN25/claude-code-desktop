@@ -620,7 +620,7 @@ function applyTheme(theme) {
   const now = appearance();
   dom.themeBtn.title =
     `${theme === 'system' ? `Following system (${now})` : `Theme: ${theme}`}` +
-    ` · click for ${now === 'dark' ? 'light' : 'dark'} (${keyLabel('⌘⇧L')})`;
+    ` · click for ${now === 'dark' ? 'light' : 'dark'}${shortcutLabel('toggle-theme') ? ` (${shortcutLabel('toggle-theme')})` : ''}`;
 }
 
 /*

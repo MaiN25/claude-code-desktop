@@ -557,17 +557,30 @@ them, so both modes stay consistent.
 
 ### Keys
 
+Defaults (Ctrl instead of ⌘ off a Mac):
+
 | | |
 |---|---|
 | `⌘N` | New chat |
 | `⌘O` | Change folder |
 | `⌘.` | Stop |
+| `⌘K` | Search chats |
 | `⌘B` | Toggle sidebar |
 | `⌘I` | Toggle info panel |
 | `⌘⇧L` | Cycle theme |
 | `⌘1` / `⌘2` / `⌘3` | Sidebar grouping: Recent / By Project / Groups |
 | `⌘⇧A` | Show archived chats (on/off) |
+| `⌘,` | Providers |
+| `⌘/` | Keyboard shortcuts |
 | `Enter` / `Shift+Enter` | Send / newline |
+
+**Keyboard Shortcuts…** (`⌘/`, in the app menu, or **Customize…** at the
+bottom of the info panel) lists every command, including ones with no default
+such as Compact chat and Go to message box. Click a shortcut and press new
+keys; Esc cancels and ⌫ removes it. Keys another command holds move to the new
+one, with a note on both rows. Keys the standard menu keeps (copy, paste,
+quit, close, zoom) are refused, and so is a key that would only type. Choices
+are saved in the app's prefs and apply to the menu and every hint at once.
 
 The three grouping items are one radio group in **View**, so the menu shows
 which one is current. The tick follows the sidebar's own control too: changing

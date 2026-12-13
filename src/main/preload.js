@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('api', {
   sendMessage: invoke('conv:send'),
   respondToPermission: invoke('conv:permission'),
   respondToSubChat: invoke('conv:sub-chat'),
+  setShortcutRecording: invoke('shortcuts:recording'),
   interrupt: invoke('conv:interrupt'),
   setPermissionMode: invoke('conv:permission-mode'),
   setModel: invoke('conv:model'),
@@ -83,7 +84,7 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener('sessions:changed', listener);
   },
 
-  /** Menu commands: 'new-chat' | 'pick-folder' | 'interrupt' | 'toggle-sidebar'. */
+  /** Menu commands, one per shortcut command (test/shortcuts.test.js checks the list). */
   onMenuCommand(handler) {
     const channels = [
       'menu:new-chat',
@@ -105,6 +106,10 @@ contextBridge.exposeInMainWorld('api', {
       'menu:expand-groups',
       'menu:collapse-steps',
       'menu:expand-steps',
+      'menu:compact',
+      'menu:focus-input',
+      'menu:search-chats',
+      'menu:shortcuts',
     ];
     const listeners = channels.map((channel) => {
       const listener = () => handler(channel.replace('menu:', ''));

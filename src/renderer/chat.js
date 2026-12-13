@@ -48,7 +48,7 @@ function setBusy(busy) {
   dom.sendBtn.hidden = busy;
   dom.stopBtn.hidden = !busy;
   dom.statusHint.textContent = busy
-    ? keyLabel('Working… Enter queues a message · ⌘. to stop')
+    ? `Working… Enter queues a message · ${shortcutLabel('interrupt') ? `${shortcutLabel('interrupt')} to stop` : 'Stop button to stop'}`
     : 'Enter to send · Shift+Enter for a new line';
   if (!busy) state.queuedCount = 0;
   renderStatusLine();

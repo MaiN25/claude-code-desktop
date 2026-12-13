@@ -406,7 +406,7 @@ function addQueuedCancel(bubble, uuid) {
       return;
     }
     x.disabled = false;
-    addNotice(keyLabel('That message has already started, so it cannot be taken back. Stop the reply with ⌘. if you need to.'));
+    addNotice(`That message has already started, so it cannot be taken back. Stop the reply${stopKeys()} if you need to.`);
   });
   bubble.appendChild(x);
 }
@@ -490,7 +490,7 @@ async function forkFrom(meta) {
 }
 
 function editMessage(turn, meta) {
-  if (state.busy) return showBanner('Wait for the reply to finish before editing.', keyLabel('Or stop it with ⌘.'));
+  if (state.busy) return showBanner('Wait for the reply to finish before editing.', `Or stop it${stopKeys() || ' with the Stop button'}.`);
   const bubble = turn.querySelector('.bubble-user');
   if (!bubble || turn.querySelector('.edit-box')) return;
   const box = node('div', 'edit-box');
@@ -543,7 +543,7 @@ function editMessage(turn, meta) {
  * were when you sent it (from the checkpoints taken before each edit).
  */
 async function rewindTo(meta) {
-  if (state.busy) return showBanner(keyLabel('Wait for the reply to finish, or stop it with ⌘., before rewinding.'));
+  if (state.busy) return showBanner(`Wait for the reply to finish, or stop it${stopKeys()}, before rewinding.`);
   const m = await resolveMeta(meta);
   if (!m) return showBanner('Could not find that message in the saved chat yet.');
   let preview = null;

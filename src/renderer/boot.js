@@ -168,6 +168,12 @@ bridge.onMenuCommand((command) => {
   else if (command === 'expand-groups') expandGroups();
   else if (command === 'collapse-steps') setTranscriptOpen(false);
   else if (command === 'expand-steps') setTranscriptOpen(true);
+  else if (command === 'compact') compactChat();
+  else if (command === 'focus-input') dom.input.focus();
+  else if (command === 'search-chats') {
+    dom.sessionSearch.focus();
+    dom.sessionSearch.select();
+  } else if (command === 'shortcuts') openShortcuts();
 });
 
 async function pickFolder() {
@@ -270,6 +276,7 @@ dom.subagentSelect.addEventListener('change', (e) => {
   bridge.setPrefs({ subagentModel: state.subagentModel });
 });
 dom.modelSelect.addEventListener('focus', loadModels);
+dom.shortcutsBtn.addEventListener('click', () => openShortcuts());
 dom.keepAwake.addEventListener('click', async () => {
   const result = await bridge.keepAwake({ on: !state.keepAwake });
   state.keepAwake = Boolean(result.on);
@@ -407,6 +414,8 @@ function applyPlatform() {
   state.archived = new Set(boot.archived || []);
   state.pinned = new Set(boot.pinned || []);
   state.forks = boot.forks || {};
+  state.shortcuts = boot.shortcuts || {};
+  renderShortcutHints();
   state.mcpOff = boot.mcpOff || {};
   state.spend = boot.spend || {};
   loadSpendHistory();

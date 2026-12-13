@@ -94,7 +94,7 @@ framework. Each file adds functions to the shared page scope, and only
 
 | File | Role |
 |---|---|
-| `markdown.js`, `groups.js`, `steps.js`, `paths.js`, `diff.js`, `spend.js` | Pure logic, no DOM. Loaded as `window.X` in the page and `require`d directly by the tests. |
+| `markdown.js`, `groups.js`, `steps.js`, `paths.js`, `diff.js`, `spend.js`, `shortcuts.js` | Pure logic, no DOM. `shortcuts.js` is also `require`d by `main.js`, which builds the menu's accelerators from it. Loaded as `window.X` in the page and `require`d directly by the tests. |
 | `core.js` | The single `state` object, DOM handles, shared utilities, transcript lanes. |
 | `transcript.js` | Messages, tool cards, diffs, fork/rewind/edit, sub-agent lanes, turn folding. |
 | `dialogs.js` | Prompt and confirm dialogs (Electron has no `window.prompt`), floating menus. |
@@ -102,6 +102,7 @@ framework. Each file adds functions to the shared page scope, and only
 | `providers.js` | Provider switch, provider editor, working folder. |
 | `panel.js` | Info panel: model and effort, context use, connectors, spend, status line, theme. |
 | `chat.js` | Starting, opening, sending, background chats, drafts, attachments, archive and worktree dialogs. |
+| `keymap.js` | The Keyboard shortcuts sheet, and the hints (`data-shortcut`, `data-shortcut-title`) that show the keys in effect. While it records, main takes the menu down so a press is recorded, not run. |
 | `boot.js` | Event wiring: conversation events, menu commands, keyboard, start-up. |
 
 Logic that can be tested without a DOM goes into one of the pure files.

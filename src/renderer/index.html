@@ -15,7 +15,7 @@
             <button id="new-chat" class="nav-row">
               <span class="nav-glyph" aria-hidden="true">+</span>
               <span class="nav-label">New chat</span>
-              <span class="kbd">⌘N</span>
+              <span class="kbd" data-shortcut="new-chat"></span>
             </button>
           </div>
           <div class="sidebar-filter">
@@ -30,7 +30,7 @@
               <button data-mode="project">Project</button>
               <button data-mode="group">Groups</button>
             </div>
-            <button id="collapse-all" class="btn btn-ghost btn-sm icon-only" title="Collapse all (⌥⌘←)" aria-label="Collapse all">⊟</button>
+            <button id="collapse-all" class="btn btn-ghost btn-sm icon-only" title="Collapse all" data-shortcut-title="collapse-sidebar" aria-label="Collapse all">⊟</button>
             <button id="new-group" class="btn btn-ghost btn-sm icon-only" title="New group" aria-label="New group">+</button>
           </div>
           <nav id="session-list" class="session-list" aria-label="Chat history"></nav>
@@ -53,9 +53,9 @@
                 <span id="cwd-text" class="chip-value">~</span>
               </button>
               <div class="spacer"></div>
-              <button id="fold-btn" class="icon-btn" title="Collapse all steps (⌥⌘[) · ⌥-click to expand all">⊟</button>
+              <button id="fold-btn" class="icon-btn" title="Collapse all steps" data-shortcut-title="collapse-steps" data-title-after=" · ⌥-click to expand all">⊟</button>
               <button id="theme-btn" class="icon-btn" title="Theme: follow system (⌘⇧L)">◐</button>
-              <button id="panel-btn" class="icon-btn" title="Toggle info panel (⌘I)">☰</button>
+              <button id="panel-btn" class="icon-btn" title="Toggle info panel" data-shortcut-title="toggle-panel">☰</button>
             </div>
           </header>
 
@@ -73,7 +73,7 @@
               <button id="attach-btn" class="icon-btn" title="Attach files">+</button>
               <textarea id="input" class="textarea" rows="1" placeholder="Reply to Claude…"></textarea>
               <button id="send-btn" class="send-btn" title="Send (Enter)" aria-label="Send">↑</button>
-              <button id="stop-btn" class="send-btn stop" title="Stop (⌘.)" aria-label="Stop" hidden>■</button>
+              <button id="stop-btn" class="send-btn stop" title="Stop" data-shortcut-title="interrupt" aria-label="Stop" hidden>■</button>
             </div>
             <div class="composer-meta">
               <span id="status-line" class="composer-hint">Enter to send · Shift+Enter for a new line</span>
@@ -261,6 +261,10 @@
               <span>Keep computer awake</span>
               <button id="keep-awake" class="switch" role="switch" aria-checked="false" aria-label="Keep computer awake"></button>
             </div>
+            <div class="toggle-row">
+              <span>Keyboard shortcuts</span>
+              <button id="shortcuts-btn" class="btn btn-sm" title="Keyboard shortcuts" data-shortcut-title="shortcuts">Customize…</button>
+            </div>
           </div>
         </aside>
       </div>
@@ -281,6 +285,7 @@
     <script src="paths.js"></script>
     <script src="diff.js"></script>
     <script src="spend.js"></script>
+    <script src="shortcuts.js"></script>
     <script src="core.js"></script>
     <script src="transcript.js"></script>
     <script src="dialogs.js"></script>
@@ -288,6 +293,7 @@
     <script src="providers.js"></script>
     <script src="panel.js"></script>
     <script src="chat.js"></script>
+    <script src="keymap.js"></script>
     <script src="boot.js"></script>
   </body>
 </html>

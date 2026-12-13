@@ -59,6 +59,8 @@ const archive = require('./archive');
 const worktrees = require('./worktrees');
 const platform = require('./platform');
 const { claudeBinary } = require('./cli-binary');
+// Shared with the renderer, which shows the same keys in its hints.
+const Shortcuts = require('../renderer/shortcuts');
 
 /** True when a chat with this session id is running in this window. */
 const sessionRunning = (sessionId) => [...conversations.values()].some((c) => c.sessionId === sessionId && !c.disposed);
@@ -240,10 +242,25 @@ let stopWatching = null;
 let sidebarMode = 'recent';
 /** Whether the View menu shows Archived as currently shown. */
 let archivedShown = false;
+/** While the shortcuts sheet records a key press, no menu key may fire. */
+let recordingKeys = false;
 
 function buildMenu() {
   const mac = process.platform === 'darwin';
-  const providers = { label: 'Providers…', accelerator: 'CmdOrCtrl+,', click: () => send('menu:providers') };
+  if (recordingKeys) {
+    Menu.setApplicationMenu(null);
+    return;
+  }
+  const keys = Shortcuts.effective(loadPrefs().shortcuts, mac);
+  // A menu item for a command: its label, its current keys and its message to the window.
+  const item = (id, label, extra = {}) => ({
+    label,
+    ...(keys[id] ? { accelerator: keys[id] } : {}),
+    click: () => send(`menu:${id}`),
+    ...extra,
+  });
+  const providers = item('providers', 'Providers…');
+  const shortcuts = item('shortcuts', 'Keyboard Shortcuts…');
   const template = [
     // macOS keeps app items under the app's name; Windows and Linux put them
     // in File and Help, and have no Services, Hide or Zoom.
@@ -254,6 +271,7 @@ function buildMenu() {
             { role: 'about' },
             { type: 'separator' },
             providers,
+            shortcuts,
             { type: 'separator' },
             { role: 'services' },
             { type: 'separator' },
@@ -268,23 +286,19 @@ function buildMenu() {
     {
       label: 'File',
       submenu: [
-        {
-          label: 'New Chat',
-          accelerator: 'CmdOrCtrl+N',
-          click: () => send('menu:new-chat'),
-        },
-        {
-          label: 'Open Folder…',
-          accelerator: 'CmdOrCtrl+O',
-          click: () => send('menu:pick-folder'),
-        },
+        item('new-chat', 'New Chat'),
+        item('pick-folder', 'Open Folder…'),
+        ...(mac ? [] : [{ type: 'separator' }, providers, shortcuts, { type: 'separator' }, { role: 'quit' }]),
+      ],
+    },
+    {
+      label: 'Chat',
+      submenu: [
+        item('interrupt', 'Stop'),
+        item('compact', 'Compact Chat'),
         { type: 'separator' },
-        {
-          label: 'Stop',
-          accelerator: 'CmdOrCtrl+.',
-          click: () => send('menu:interrupt'),
-        },
-        ...(mac ? [] : [{ type: 'separator' }, providers, { type: 'separator' }, { role: 'quit' }]),
+        item('focus-input', 'Go to Message Box'),
+        item('search-chats', 'Search Chats'),
       ],
     },
     {
@@ -302,50 +316,26 @@ function buildMenu() {
     {
       label: 'View',
       submenu: [
-        { label: 'Toggle Sidebar', accelerator: 'CmdOrCtrl+B', click: () => send('menu:toggle-sidebar') },
-        { label: 'Toggle Info Panel', accelerator: 'CmdOrCtrl+I', click: () => send('menu:toggle-panel') },
-        { label: 'Toggle Dark Mode', accelerator: 'CmdOrCtrl+Shift+L', click: () => send('menu:toggle-theme') },
-        { label: 'Follow System Appearance', click: () => send('menu:follow-system-theme') },
+        item('toggle-sidebar', 'Toggle Sidebar'),
+        item('toggle-panel', 'Toggle Info Panel'),
+        item('toggle-theme', 'Toggle Dark Mode'),
+        item('follow-system-theme', 'Follow System Appearance'),
         { type: 'separator' },
         // One radio group: Electron groups radios between separators, so these
         // three read as a single choice and show which one is current.
-        {
-          label: 'Recent',
-          type: 'radio',
-          checked: sidebarMode === 'recent',
-          accelerator: 'CmdOrCtrl+1',
-          click: () => send('menu:mode-recent'),
-        },
-        {
-          label: 'By Project',
-          type: 'radio',
-          checked: sidebarMode === 'project',
-          accelerator: 'CmdOrCtrl+2',
-          click: () => send('menu:mode-project'),
-        },
-        {
-          label: 'Groups',
-          type: 'radio',
-          checked: sidebarMode === 'group',
-          accelerator: 'CmdOrCtrl+3',
-          click: () => send('menu:mode-group'),
-        },
+        item('mode-recent', 'Recent', { type: 'radio', checked: sidebarMode === 'recent' }),
+        item('mode-project', 'By Project', { type: 'radio', checked: sidebarMode === 'project' }),
+        item('mode-group', 'Groups', { type: 'radio', checked: sidebarMode === 'group' }),
         { type: 'separator' },
-        { label: 'Collapse All in Sidebar', accelerator: 'Alt+CmdOrCtrl+Left', click: () => send('menu:collapse-sidebar') },
-        { label: 'Expand All Groups', accelerator: 'Alt+CmdOrCtrl+Right', click: () => send('menu:expand-groups') },
-        { label: 'Collapse All Steps', accelerator: 'Alt+CmdOrCtrl+[', click: () => send('menu:collapse-steps') },
-        { label: 'Expand All Steps', accelerator: 'Alt+CmdOrCtrl+]', click: () => send('menu:expand-steps') },
+        item('collapse-sidebar', 'Collapse All in Sidebar'),
+        item('expand-groups', 'Expand All Groups'),
+        item('collapse-steps', 'Collapse All Steps'),
+        item('expand-steps', 'Expand All Steps'),
         { type: 'separator' },
-        { label: 'Review Inactive Chats…', click: () => send('menu:review-stale') },
-        { label: 'Compress Archived Chats…', click: () => send('menu:compress-archived') },
-        { label: 'Clean Up Worktrees…', click: () => send('menu:worktrees') },
-        {
-          label: 'Show Archived Chats',
-          type: 'checkbox',
-          checked: archivedShown,
-          accelerator: 'CmdOrCtrl+Shift+A',
-          click: () => send('menu:show-archived'),
-        },
+        item('review-stale', 'Review Inactive Chats…'),
+        item('compress-archived', 'Compress Archived Chats…'),
+        item('worktrees', 'Clean Up Worktrees…'),
+        item('show-archived', 'Show Archived Chats', { type: 'checkbox', checked: archivedShown }),
         { type: 'separator' },
         { role: 'reload' },
         { role: 'toggleDevTools' },
@@ -445,6 +435,11 @@ function fail(err) {
 }
 
 ipcMain.handle('app:bootstrap', async () => {
+  // A reload while the shortcuts sheet was recording must not leave the menu off.
+  if (recordingKeys) {
+    recordingKeys = false;
+    buildMenu();
+  }
   const prefs = loadPrefs();
   return {
     ok: true,
@@ -472,6 +467,7 @@ ipcMain.handle('app:bootstrap', async () => {
     archived: prefs.archived || [],
     pinned: prefs.pinned || [],
     forks: prefs.forks && typeof prefs.forks === 'object' ? prefs.forks : {},
+    shortcuts: Shortcuts.sanitizeOverrides(prefs.shortcuts),
     mcpOff: prefs.mcpOff && typeof prefs.mcpOff === 'object' ? prefs.mcpOff : {},
     spend: prefs.spend && typeof prefs.spend === 'object' ? prefs.spend : {},
     desktopArchiveSeen: prefs.desktopArchiveSeen || [],
@@ -609,7 +605,10 @@ ipcMain.handle('app:focus', () => {
 });
 
 ipcMain.handle('prefs:set', (_e, patch) => {
+  const shortcutsChanged = Boolean(patch && 'shortcuts' in patch);
+  if (shortcutsChanged) patch = { ...patch, shortcuts: Shortcuts.sanitizeOverrides(patch.shortcuts) };
   const prefs = savePrefs(patch || {});
+  if (shortcutsChanged) buildMenu();
   // The tick must follow the sidebar's own control, not only the menu's clicks,
   // or the two disagree about which grouping is showing.
   const nextMode = patch && patch.sidebarMode;
@@ -620,6 +619,13 @@ ipcMain.handle('prefs:set', (_e, patch) => {
     buildMenu();
   }
   return { ok: true, prefs };
+});
+
+// The shortcuts sheet is listening for keys: the menu stands down so ⌘N records instead of opening a chat.
+ipcMain.handle('shortcuts:recording', (_e, { on } = {}) => {
+  recordingKeys = Boolean(on);
+  buildMenu();
+  return { ok: true };
 });
 
 ipcMain.handle('desktop:groups', () => {

@@ -375,7 +375,7 @@ function renderProfileSwitch() {
   }
   const manage = node('button', 'manage-providers');
   manage.textContent = '⚙︎';
-  manage.title = keyLabel('Set up providers (⌘,)');
+  manage.title = `Set up providers${shortcutLabel('providers') ? ` (${shortcutLabel('providers')})` : ''}`;
   manage.setAttribute('aria-label', 'Set up providers');
   manage.addEventListener('click', () => openProviders(state.profileId));
   dom.profileSwitch.appendChild(manage);

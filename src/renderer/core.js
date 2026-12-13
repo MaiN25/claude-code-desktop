@@ -92,6 +92,8 @@ const state = {
   models: [],
   /** Branches made here: child session key -> the chat it came from. */
   forks: {},
+  /** Shortcut choices that differ from the defaults: { commandId: accelerator | '' }. */
+  shortcuts: {},
   /** For a chat started from a sub-chat card until it has an id: { parentKey, title, card }. */
   subChatParent: null,
   /** Chats in the compressed archive: [{ key, title, cwd, before, after, ... }]. */
@@ -239,6 +241,7 @@ const dom = {
   bgTasks: el('bg-tasks'),
   outputs: el('outputs'),
   keepAwake: el('keep-awake'),
+  shortcutsBtn: el('shortcuts-btn'),
   spend: el('spend'),
 
   slDot: el('sl-dot'),
@@ -262,6 +265,11 @@ const shortPath = (p) => (p ? Paths.shortPathOf(tilde(p)) : '—');
 
 const IS_MAC = Paths.isMac(navigator.platform || navigator.userAgent);
 const keyLabel = (text) => Paths.keyLabel(text, IS_MAC);
+
+/** The keys a command has now, as they read on this platform; '' when it has none. */
+const shortcutLabel = (id) => Shortcuts.display(Shortcuts.effective(state.shortcuts, IS_MAC)[id], IS_MAC);
+/** " with ⌘." for a sentence about stopping, or nothing when Stop has no keys. */
+const stopKeys = () => (shortcutLabel('interrupt') ? ` with ${shortcutLabel('interrupt')}` : '');
 
 function formatTokens(n) {
   if (typeof n !== 'number' || !isFinite(n)) return '—';

@@ -155,6 +155,37 @@ try {
     return 'closed by ✕; result hid itself; a problem stays';
   });
 
+  await step('Shortcuts: record keys, move them between commands, refuse reserved ones, reset', async () => {
+    const press = async (code, key, modifiers) => {
+      for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, code, key, modifiers });
+      await sleep(150);
+    };
+    const mac = await ev('return IS_MAC');
+    const main = mac ? 4 : 2; // Meta on a Mac, Ctrl elsewhere
+    const recordOn = (id) => ev(`openShortcuts(); document.querySelector('.shortcut-row[data-id="${id}"] .shortcut-keys').click(); return true;`);
+    await recordOn('compact');
+    await press('KeyJ', 'j', main | 1);
+    const first = await ev('return state.shortcuts.compact');
+    if (first !== 'CmdOrCtrl+Alt+J') throw new Error(`recorded ${first}`);
+    if (process.env.SMOKE_SHOTS) {
+      const shot = await send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(process.env.SMOKE_SHOTS, 'shortcuts-sheet.png'), Buffer.from(shot.data, 'base64'));
+    }
+    await ev(`document.querySelector('.shortcut-row[data-id="compact"] .shortcut-keys').click(); return true;`);
+    await press('KeyC', 'c', main);
+    const refused = await ev(`return document.querySelector('.shortcut-row[data-id="compact"] .shortcut-note').textContent`);
+    if (!/Copy/.test(refused)) throw new Error(`reserved key not refused: ${refused}`);
+    await press('KeyN', 'n', main);
+    const moved = await ev(`return { compact: state.shortcuts.compact, newChat: state.shortcuts['new-chat'], kbd: document.querySelector('#new-chat .kbd').hidden, note: document.querySelector('.shortcut-row[data-id="new-chat"] .shortcut-note').textContent }`);
+    if (moved.compact !== 'CmdOrCtrl+N' || moved.newChat !== '' || !moved.kbd || !/went to/.test(moved.note)) throw new Error(JSON.stringify(moved));
+    const saved = await ev('return (await bridge.bootstrap()).shortcuts');
+    if (saved.compact !== 'CmdOrCtrl+N') throw new Error(`not saved: ${JSON.stringify(saved)}`);
+    await ev(`document.querySelector('.shortcut-foot .btn').click(); await new Promise(r => setTimeout(r, 300)); return true;`);
+    const after = await ev(`const r = { n: Object.keys(state.shortcuts).length, kbd: document.querySelector('#new-chat .kbd').textContent }; document.querySelector('.shortcuts-sheet .providers-head .icon-btn').click(); return r;`);
+    if (after.n !== 0 || !after.kbd) throw new Error(`reset left ${JSON.stringify(after)}`);
+    return `recorded, ⌘C refused, ⌘N moved and saved, reset to ${after.kbd}`;
+  });
+
   // Haiku at low effort, in a scratch folder, asking each time.
   await ev(`dom.dialog.hidden = true; state.chosenModel = state.defaultModel = 'haiku'; state.effort = state.defaultEffort = 'low'; state.permissionMode = 'default'; state.topicCheck = 'off'; state.autoReview = ${process.argv.includes('--review') ? "'turn'" : "'off'"}; await setCwd(${JSON.stringify(workDir)}); await newChat({ keepFolder: true }); return true;`);
 

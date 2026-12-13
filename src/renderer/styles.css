@@ -2622,3 +2622,47 @@ button.task-row:hover { background: var(--panel-2); }
 .task-note:hover { color: var(--text); text-decoration: underline; }
 .task-note.stopped, .task-note.failed { color: var(--warn); }
 .task-done-toggle { margin: 4px 0 0 4px; font-size: 12px; }
+
+/* keyboard shortcuts sheet */
+.shortcuts-sheet { width: min(620px, calc(100vw - 48px)); }
+.shortcut-list { margin-top: 6px; }
+.shortcut-group {
+  margin: 14px 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.shortcut-row {
+  display: grid;
+  grid-template-columns: 1fr auto auto 28px;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.shortcut-label { font-size: 13px; }
+.shortcut-note { text-align: right; max-width: 240px; }
+.shortcut-keys {
+  min-width: 96px;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: center;
+  cursor: pointer;
+}
+.shortcut-keys:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+.shortcut-keys.none { color: var(--muted); font-family: inherit; }
+.shortcut-keys.recording {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-family: inherit;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+.shortcut-reset[hidden] { visibility: hidden; display: inline-block; }
+.shortcut-foot { display: flex; justify-content: flex-end; margin-top: 14px; }
