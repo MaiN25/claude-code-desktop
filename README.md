@@ -85,19 +85,13 @@ Electron main                          Claude Code
 └───────────────────────────┘
 ```
 
-* **`src/main/profiles.js`** — providers. Each is data in `providers.json`
-  beside the app's prefs: a type (subscription, API key, Bedrock, Vertex,
-  gateway), its fields, an optional history folder (`CLAUDE_CONFIG_DIR`) and
-  whether to share the default config's MCP servers and plugins. Secrets are
-  stored encrypted with Electron `safeStorage` (Keychain-backed) or read from a
-  Keychain item you name. Every `ANTHROPIC_*` override in the shell is stripped
-  before a provider sets its own, and a subscription provider refuses to start
-  if its `settings.json` would route requests elsewhere.
-* **`src/main/runner.js`** — one long-lived streaming query per chat. Keeping
-  the input stream open is what allows many turns on one session and makes
-  `canUseTool` available, which is how permission prompts reach the UI.
-* **`src/main/sessions.js`** — session listing and transcript replay for both
-  profiles, serialized because the SDK reads `CLAUDE_CONFIG_DIR` at call time.
+Each chat is a real Claude Code process started through the Agent SDK, so
+tools, MCP servers, plugins, skills and history are the CLI's own.
+
+* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): every module, a chat turn
+  end to end, where data is kept, and the design decisions behind them.
+* [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): the change workflow, tests,
+  builds, coding practices, and recipes for common changes.
 
 ## What the interface gives you
 

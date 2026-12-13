@@ -1,0 +1,231 @@
+# Architecture
+
+How the app is built, how a chat flows through it, where it keeps data,
+and why it is built this way. For how to work on it, see
+[DEVELOPMENT.md](DEVELOPMENT.md). For what the interface does, see the
+[README](../README.md).
+
+## The shape in one picture
+
+```
+┌─────────────────────────── Electron main (Node) ───────────────────────────┐
+│ main.js        window, menu, IPC handlers, app lifecycle                   │
+│ runner.js      one Conversation per open chat ──spawns──▶ Claude Code CLI  │
+│ profiles.js    providers → env + secrets                   (Agent SDK)     │
+│ sessions.js    history listing and replay  ◀──reads── <config>/projects/   │
+│ procs.js       every CLI process and its children                          │
+│ subagents.js   small one-shot helper queries (titles, review, search)      │
+└──────────────┬──────────────────────────────────────────────────────────────┘
+               │ IPC through preload.js (contextBridge: window.api)
+┌──────────────▼──────────────── Renderer (sandboxed) ───────────────────────┐
+│ plain scripts, no bundler: core → transcript → dialogs → sidebar →         │
+│ providers → panel → chat → boot                                            │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+The app does not talk to a model itself. Each chat is a real Claude Code
+process, started through `@anthropic-ai/claude-agent-sdk`. So the tools,
+MCP servers, plugins, skills, `CLAUDE.md` and session history are the
+same ones the terminal CLI uses, and a chat started here can be resumed
+in the terminal, and the other way round.
+
+## Processes
+
+| Process | Runs | Count |
+|---|---|---|
+| Electron main | `src/main/*.js`, CommonJS | 1 |
+| Renderer | `src/renderer/*`, sandboxed, no Node | 1 window |
+| Claude Code CLI | the SDK's native binary, one per open chat | 0…n |
+| CLI children | MCP servers, Bash commands, hooks the CLI starts | any |
+| Helper sub-agents | one-shot SDK queries from `subagents.js` | at most 1 at a time |
+
+## Main process modules
+
+Every module opens with a comment that says what it is for and why. Read
+that first. This table is the map.
+
+### Chats and the CLI
+
+| Module | Role |
+|---|---|
+| `main.js` | Window, menu, all `ipcMain.handle` channels, prefs file, quit handling. Holds the `conversations` map. |
+| `preload.js` | The only bridge. Exposes `window.api`: one function per IPC channel, plus subscriptions for `conv:event`, `sessions:changed`, `spend` and menu commands. |
+| `runner.js` | `Conversation`: one long-lived streaming `query()` per chat. Turns SDK messages into UI events, asks permission, applies the hooks below. |
+| `cli-binary.js` | Finds the CLI binary in `app.asar.unpacked`. Left to itself, the SDK picks the copy inside the archive, which cannot run. |
+| `procs.js` | Starts each CLI as a tracked process (its own process group on macOS/Linux) and stops it with all its children. Records pids in `children.json`, so the next launch can clean up after a crash. |
+| `platform.js` | Everything that differs per OS: data folders, folder size, process lookup and stopping (`taskkill` on Windows), the sign-in terminal, Git Bash. Each function takes the platform as an option, so tests run every branch. |
+
+### Providers
+
+| Module | Role |
+|---|---|
+| `profiles.js` | Providers (subscription, API key, Bedrock, Vertex, gateway) as data in `providers.json`. Builds the CLI's environment: strips inherited `ANTHROPIC_*` variables, sets the provider's own, decrypts secrets. A subscription provider refuses to start if its `settings.json` would send requests elsewhere. Secrets never reach the renderer. |
+
+### History
+
+| Module | Role |
+|---|---|
+| `sessions.js` | Lists and reads transcripts through the SDK. Calls are serialized because the SDK reads `CLAUDE_CONFIG_DIR` from the environment (`withProfile`). Also: fork, rename, delete, search, spend records. |
+| `chats.js` | Joins the transcripts that belong to one chat (each compaction or resume starts a new one) using Claude Desktop's session stores. Read-only. |
+| `links.js` | Which sessions a session started (linked sessions), from tool results and the CLI's live-session registry. |
+| `desktop-groups.js` | Groups made in Claude Desktop, read from its config. Read-only. |
+| `watch.js` | Watches transcript and store folders, debounced, and tells the renderer when history changed elsewhere. Ignores writes from chats this window is running. |
+| `archive.js` | Compresses a finished chat's transcripts to `.gz` and restores them. Deletes an original only after the copy reads back with the same hash. |
+| `worktrees.js` | Finds leftover git worktrees and removes only the ones that cannot lose work. |
+
+### Token and cost control
+
+| Module | Role |
+|---|---|
+| `reply-cap.js` | The token budget for one MCP reply, from how much room the chat has left. |
+| `compress.js` | Shrinks a large reply by its type (JSON, log, search results, line table) instead of cutting it at a character count. |
+| `tool-store.js` | Keeps the full copy of any reply that lost content, in the cache folder. Claude can read it back without a permission card. |
+| `subagent-tier.js` | Picks Haiku or Sonnet for a sub-agent from its task, never above the chat's own model. |
+| `subagents.js` | Helper queries with no MCP, no `CLAUDE.md`, few or no tools, a cheap model and no saved session: chat titles, diff review, search ranking, new-topic check. |
+| `review.js` | File excerpts for a diff review, and a cache so the same diff is never reviewed twice. |
+| `task-notes.js` | Parses a background sub-agent's completion note into a card. |
+
+## Renderer
+
+Plain scripts loaded in order by `index.html`. There is no bundler and no
+framework. Each file adds functions to the shared page scope, and only
+`boot.js`, loaded last, runs code at load.
+
+| File | Role |
+|---|---|
+| `markdown.js`, `groups.js`, `steps.js`, `paths.js`, `diff.js`, `spend.js` | Pure logic, no DOM. Loaded as `window.X` in the page and `require`d directly by the tests. |
+| `core.js` | The single `state` object, DOM handles, shared utilities, transcript lanes. |
+| `transcript.js` | Messages, tool cards, diffs, fork/rewind/edit, sub-agent lanes, turn folding. |
+| `dialogs.js` | Prompt and confirm dialogs (Electron has no `window.prompt`), floating menus. |
+| `sidebar.js` | Chat list, groups, folders, archive, Tidy up, search. |
+| `providers.js` | Provider switch, provider editor, working folder. |
+| `panel.js` | Info panel: model and effort, context use, connectors, spend, status line, theme. |
+| `chat.js` | Starting, opening, sending, background chats, drafts, attachments, archive and worktree dialogs. |
+| `boot.js` | Event wiring: conversation events, menu commands, keyboard, start-up. |
+
+Logic that can be tested without a DOM goes into one of the pure files.
+That is the rule that keeps the renderer testable without a browser.
+
+## A chat turn, end to end
+
+1. **Send.** Before sending, `chat.js` may stop with a card: in a large
+   chat whose prompt cache has expired it offers to compact first, and when
+   the message looks like a new task it offers a new chat (a cheap
+   `subagents.js` check). Then `send()` calls `api.startConversation` when
+   the chat has no running process yet (`conv:start`), passing the
+   provider, folder, session to resume, model, effort and connectors to
+   switch off.
+2. **Start.** `main.js` builds a `Conversation` with the cost settings from
+   prefs. `start()` resolves the provider into an environment, sets the
+   compaction window and output caps, and opens `query()` with an
+   `InputQueue` as its prompt. The CLI is spawned through
+   `procs.spawnTracked`. Connectors the chat had off are switched off
+   before the first message is handed over.
+3. **Message.** `conv:send` pushes the user message into the queue. The
+   queue stays open between turns, so one CLI process serves the whole chat.
+4. **Stream.** `runner.js` reads the SDK stream and emits normalized events
+   (`delta`, `assistant-text`, `tool-use`, `tool-result`, `turn-end`, …),
+   each tagged with `conversationId` and a `lane` (the main thread, or the
+   tool call of a sub-agent). `main.js` forwards them on `conv:event`.
+5. **Route.** `chat.js` `routeConversationEvent` sends an event to the
+   chat on screen, or buffers it in that chat's background view, which
+   replays it when you switch back.
+6. **Permission.** When a tool needs approval, the SDK calls `canUseTool`.
+   The runner emits `permission-request` and waits. Your choice comes back
+   on `conv:permission`. *Allow always* applies the CLI's own suggested
+   rule, or a session rule for that tool when there is none.
+7. **Hooks** run inside the CLI's loop:
+   - `PostToolUse` on `mcp__*`: compress a large reply (`reply-cap.js`,
+     `compress.js`, `tool-store.js`).
+   - `PreToolUse` on `Agent`/`Task`: make sub-agents wait, and pick their
+     model under the *auto* setting (`subagent-tier.js`).
+   - `SubagentStart`: add a short brief asking for a compact report.
+8. **Turn end.** The renderer adds the turn's cost footer and updates
+   the sidebar row, spend and context use. A message you queued during the
+   turn starts the next one. With automatic review on, changed files are
+   reviewed through `subagents.js`.
+9. **Close.** `conv:dispose`, closing the window, or quitting ends the
+   queue and stops the process tree through `procs.js`. Quitting with
+   chats still working asks first.
+
+### Event kinds
+
+`started`, `init`, `turn-start`, `delta`, `assistant-text`,
+`assistant-thinking`, `tool-use`, `tool-result`, `task-started`,
+`task-result`, `background-tasks`, `permission-request`,
+`permission-settled`, `command-state`, `human`, `notice`, `stderr`,
+`error`, `turn-end`, `closed`.
+
+They are produced in `runner.js` (`#translate`) and handled in `boot.js`
+(`handleConversationEvent`). Add a new kind in both places.
+
+## Where data lives
+
+### Written by this app
+
+App data folder: `~/Library/Application Support/Claude Code` on macOS,
+`%APPDATA%\Claude Code` on Windows.
+
+| File | Holds |
+|---|---|
+| `prefs.json` | Window size, sidebar mode, groups, pins, archive set, theme, per-chat model and connectors, cost settings |
+| `providers.json` | Providers. Secrets are encrypted with `safeStorage` (Keychain on macOS, DPAPI on Windows) or named Keychain items |
+| `ai-notes.json` | Titles and summaries written by the title sub-agent |
+| `spend-index.json` | Parsed cost records, so spend is not re-read from every transcript |
+| `reviews.json` | Diff review cache |
+| `children.json` | Pids of running CLI processes, for crash cleanup |
+| `compressed.json` | Index of archived (gzipped) chats |
+| renderer `localStorage` | Unsent drafts |
+
+Cache folder: `~/Library/Caches/ClaudeCodeDesktop` (macOS),
+`%LOCALAPPDATA%\ClaudeCodeDesktop` (Windows). It holds full copies of
+compressed tool replies, mode 0600, swept after 7 days or past a size cap.
+The path has no spaces on purpose, so Claude can read it back with shell
+commands the CLI accepts as read-only.
+
+### Owned by Claude Code
+
+Each provider's config folder (`~/.claude` or its own `CLAUDE_CONFIG_DIR`)
+holds the transcripts under `projects/` and the live-session registry under
+`sessions/`. The app reads these directly for speed. It writes to them only
+through the SDK (rename, delete, fork), and in one place itself: archiving
+replaces a transcript with its `.gz` copy, and restoring puts it back.
+
+### Owned by Claude Desktop
+
+The `claude-code-sessions` stores and `claude_desktop_config.json` are read
+only, to join chat legs and bring over Desktop groups. The app never writes
+to them.
+
+## Design decisions
+
+Each of these is a choice that looks odd until you know why.
+
+| Decision | Why |
+|---|---|
+| A real Claude Code process per chat, not direct API calls | You get the full tool suite, MCP, plugins, skills and shared history for free, and they behave exactly as in the terminal. |
+| One long-lived `query()` with an open input queue | Many turns on one process, and `canUseTool` works only in streaming mode. That is how permission cards reach the UI. |
+| History calls serialized behind `withProfile` | The SDK reads `CLAUDE_CONFIG_DIR` from the process environment. Two calls at once would read the wrong provider's history. |
+| Providers are data, not code | Any number of them, of any kind, with no code change per provider. Inherited `ANTHROPIC_*` variables are stripped so the shell cannot reroute a chat. |
+| Secrets decrypted only in main, passed straight to the child env | The renderer shows model output and opens links. It never holds a token. |
+| Renderer sandboxed, strict CSP, http(s)-only links, no in-window navigation | Model output is untrusted. `markdown.js` escapes everything before it adds tags. |
+| Plain scripts, no bundler | Nothing to build to run from source. Pure logic lives in DOM-free files that Node tests load directly. |
+| Each CLI in its own process group, recorded on disk | Closing stdin ends the CLI, but not an MCP server that ignores the hang-up, nor anything after a crash. Stopping the group, and sweeping at the next launch, leaves nothing running. |
+| Compress MCP replies by type, keep the full copy | Cutting at a character count drops the end, often the error or the paging cursor. One oversized reply can force a compaction and a loop of repeated calls. |
+| Helper sub-agents stripped down, one at a time | Titles, reviews and search should cost cents. They must never fan out into many processes or touch files the chat is editing. |
+| Compact at 200k tokens by default | Every turn re-sends the whole history. A 1M window that fills up costs far more per turn than an earlier compaction. |
+| Read Claude Desktop's stores, never write them | Joining chat legs needs them, but another app owns that data. |
+| Platform differences in one module, platform passed as an option | One place to look for OS-specific code, and every branch is testable on a Mac. |
+
+## Packaging
+
+`electron-builder` makes a macOS `.app` (`npm run dist`) and a Windows
+NSIS installer and zip (`npm run dist:win`).
+
+- The CLI binary (~400 MB) is `asarUnpack`ed, since a file inside an archive
+  cannot be executed. `cli-binary.js` points the SDK at that copy.
+- Each platform ships only its own binary, using per-platform `files`
+  exclusions in `package.json`.
+- npm installs only the host's binary, so `tools/fetch-cli.js` fetches
+  another platform's binary with `npm pack` before a cross-build.
+- The app is unsigned. Signing needs an organization certificate.
