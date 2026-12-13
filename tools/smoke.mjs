@@ -134,6 +134,27 @@ try {
     if (!(await ev('return dom.dialog.hidden'))) throw new Error('a dialog is open');
   });
 
+  await step('Banners close with ✕, and results hide on their own', async () => {
+    const r = await ev(`
+      showBanner('Something went wrong.', 'Try again.');
+      const closable = Boolean(dom.banner.querySelector('.banner-close'));
+      dom.banner.querySelector('.banner-close').click();
+      const closed = dom.banner.hidden;
+      showBanner('Compressed 2 chats.', 'Find them under Archived.', { info: true, hideAfter: 300 });
+      const info = dom.banner.classList.contains('info') && !dom.banner.hidden;
+      await new Promise(r => setTimeout(r, 600));
+      const gone = dom.banner.hidden;
+      showBanner('A problem.');
+      const errorStyle = !dom.banner.classList.contains('info');
+      await new Promise(r => setTimeout(r, 600));
+      const stays = !dom.banner.hidden;
+      clearBanner();
+      return { closable, closed, info, gone, errorStyle, stays };`);
+    const bad = Object.entries(r).filter(([, v]) => !v).map(([k]) => k);
+    if (bad.length) throw new Error(`failed: ${bad.join(', ')}`);
+    return 'closed by ✕; result hid itself; a problem stays';
+  });
+
   // Haiku at low effort, in a scratch folder, asking each time.
   await ev(`dom.dialog.hidden = true; state.chosenModel = state.defaultModel = 'haiku'; state.effort = state.defaultEffort = 'low'; state.permissionMode = 'default'; state.topicCheck = 'off'; state.autoReview = ${process.argv.includes('--review') ? "'turn'" : "'off'"}; await setCwd(${JSON.stringify(workDir)}); await newChat({ keepFolder: true }); return true;`);
 

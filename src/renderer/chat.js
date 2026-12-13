@@ -3,20 +3,42 @@
 
 /* ------------------------- conversation control ------------------------- */
 
-function showBanner(text, remedy) {
+let bannerTimer = null;
+
+/**
+ * The strip above the message box. Problems stay until closed or replaced;
+ * `info` is for progress and results, which `hideAfter` (ms) clears on its own.
+ * Every banner has a close button, so none can get stuck on screen.
+ */
+function showBanner(text, remedy, { info = false, hideAfter = 0 } = {}) {
+  clearTimeout(bannerTimer);
   dom.banner.innerHTML = '';
+  dom.banner.classList.toggle('info', info);
+  const body = node('div', 'banner-body');
   const line = node('div');
   line.textContent = text;
-  dom.banner.appendChild(line);
+  body.appendChild(line);
   if (remedy) {
     const hint = node('div', 'remedy');
     hint.textContent = remedy;
-    dom.banner.appendChild(hint);
+    body.appendChild(hint);
   }
+  const close = node('button', 'banner-close');
+  close.textContent = '✕';
+  close.title = 'Dismiss';
+  close.setAttribute('aria-label', 'Dismiss');
+  close.addEventListener('click', clearBanner);
+  dom.banner.append(body, close);
   dom.banner.hidden = false;
+  if (hideAfter) bannerTimer = setTimeout(clearBanner, hideAfter);
 }
 
+/** For results that need no action: shown briefly, then gone. */
+const BANNER_RESULT_MS = 8000;
+const showResult = (text, remedy) => showBanner(text, remedy, { info: true, hideAfter: BANNER_RESULT_MS });
+
 function clearBanner() {
+  clearTimeout(bannerTimer);
   dom.banner.hidden = true;
   dom.banner.innerHTML = '';
 }
@@ -706,7 +728,7 @@ async function compressSessions(list, { confirm = true } = {}) {
     'Compress',
   );
   if (!ok) return;
-  showBanner(`Compressing ${items.length} chat${items.length === 1 ? '' : 's'}…`);
+  showBanner(`Compressing ${items.length} chat${items.length === 1 ? '' : 's'}…`, null, { info: true });
   const r = await bridge.compressChats({
     items: items.map((s) => ({ profileId: s.profileId, sessionId: s.sessionId, title: s.title, cwd: s.cwd, lastModified: s.lastModified })),
   });
@@ -714,16 +736,15 @@ async function compressSessions(list, { confirm = true } = {}) {
   const done = r.results.filter((x) => x.ok);
   const failed = r.results.filter((x) => !x.ok);
   const saved = done.reduce((n, x) => n + (x.before - x.after), 0);
-  showBanner(
-    `Compressed ${done.length} chat${done.length === 1 ? '' : 's'}, freeing ${bytes(saved)}.`,
-    failed.length ? `${failed.length} not compressed: ${failed[0].error}` : 'Find them under Archived → Compressed.',
-  );
+  const summary = `Compressed ${done.length} chat${done.length === 1 ? '' : 's'}, freeing ${bytes(saved)}.`;
+  if (failed.length) showBanner(summary, `${failed.length} not compressed: ${failed[0].error}`);
+  else showResult(summary, 'Find them under Archived → Compressed.');
   state.sidebarSig = '';
   refreshSessions();
 }
 
 async function restoreCompressed(item) {
-  showBanner(`Restoring "${item.title}"…`);
+  showBanner(`Restoring "${item.title}"…`, null, { info: true });
   const r = await bridge.restoreChat({ key: item.key });
   if (!r.ok) return showBanner(r.error, r.remedy);
   clearBanner();
@@ -848,10 +869,9 @@ async function openWorktrees() {
     const done = r.results.filter((x) => x.ok).length;
     const failed = r.results.filter((x) => !x.ok);
     close();
-    showBanner(
-      `Removed ${done} worktree${done === 1 ? '' : 's'}.`,
-      failed.length ? `${failed.length} kept: ${failed[0].error}` : 'Their chats keep their history; opening one runs from the nearest folder that still exists.',
-    );
+    const summary = `Removed ${done} worktree${done === 1 ? '' : 's'}.`;
+    if (failed.length) showBanner(summary, `${failed.length} kept: ${failed[0].error}`);
+    else showResult(summary, 'Their chats keep their history; opening one runs from the nearest folder that still exists.');
   });
   actions.append(branches, spacer, go);
   sheet.appendChild(actions);

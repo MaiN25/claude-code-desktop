@@ -434,7 +434,25 @@ body.platform-mac .topbar { -webkit-app-region: drag; padding-top: 34px; }
   background: color-mix(in srgb, var(--danger) 9%, var(--panel));
   font-size: 13px;
 }
+.banner:not([hidden]) { display: flex; align-items: flex-start; gap: 10px; }
+.banner.info {
+  border-color: var(--border);
+  background: var(--panel);
+}
+.banner-body { flex: 1; min-width: 0; }
 .banner .remedy { color: var(--muted); font-size: 12px; margin-top: 3px; font-family: var(--mono); }
+.banner-close {
+  flex: none;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  padding: 3px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.banner-close:hover { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent); }
 
 .attachments { max-width: 780px; margin: 0 auto 7px; display: flex; gap: 6px; flex-wrap: wrap; }
 .attachment {

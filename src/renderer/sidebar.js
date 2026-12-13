@@ -235,7 +235,7 @@ async function importDesktopGroups() {
   await saveGroups();
   renderSessions();
   if (added) {
-    showBanner(
+    showResult(
       `Brought ${added} group${added === 1 ? '' : 's'} over from Claude Desktop.`,
       'They are in the Groups view.',
     );
@@ -1077,7 +1077,7 @@ async function markDone(sessions, { confirm = true } = {}) {
   const safe = scan.items.filter((i) => i.action !== 'keep' && i.chats.some((c) => keys.has(c.key)));
   const kept = scan.items.filter((i) => i.action === 'keep' && i.chats.some((c) => keys.has(c.key)));
   if (!safe.length) {
-    if (kept.length) showBanner(`Kept ${kept.length} worktree${kept.length === 1 ? '' : 's'}: ${kept[0].reasons.join(', ')}.`);
+    if (kept.length) showBanner(`Kept ${kept.length} worktree${kept.length === 1 ? '' : 's'}: ${kept[0].reasons.join(', ')}.`, null, { info: true });
     return;
   }
   const size = safe.reduce((n, i) => n + (i.size || 0), 0);
@@ -1089,7 +1089,8 @@ async function markDone(sessions, { confirm = true } = {}) {
   if (!ok) return;
   const r = await bridge.removeWorktrees({ items: safe.map(({ repo, path, branch }) => ({ repo, path, branch })) });
   const removed = r.ok ? r.results.filter((x) => x.ok).length : 0;
-  showBanner(`Removed ${removed} worktree${removed === 1 ? '' : 's'}.`);
+  if (r.ok && removed === safe.length) showResult(`Removed ${removed} worktree${removed === 1 ? '' : 's'}.`);
+  else showBanner(`Removed ${removed} of ${safe.length} worktree${safe.length === 1 ? '' : 's'}.`, r.ok ? r.results.find((x) => !x.ok)?.error : r.error);
 }
 
 /* --------------------------- groups (disclosure tree) --------------------------- */
