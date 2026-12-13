@@ -105,3 +105,23 @@ test('shortcut labels read Ctrl and Alt off a Mac', () => {
   assert.equal(Paths.isMac('MacIntel'), true);
   assert.equal(Paths.isMac('Win32'), false);
 });
+
+test('Windows finds what an exited process left running by its parent pid', async () => {
+  const started = 1_700_000_000_000;
+  const out = `1200,${started + 500}\r\n1300,${started - 60_000}\r\nnoise\r\n1400,${started + 9000}\r\n`;
+  // 1300 predates the process: a reused pid's child, left alone.
+  assert.deepEqual(platform.parseChildren(out, started), [1200, 1400]);
+
+  const calls = [];
+  const run = (cmd, args, opts, cb) => {
+    calls.push([cmd, args]);
+    cb(null, out);
+  };
+  assert.deepEqual(await platform.childrenOf(42, started, { run }), [1200, 1400]);
+  assert.equal(calls[0][0], 'powershell.exe');
+  assert.match(calls[0][1].at(-1), /ParentProcessId=42'/);
+  // Only a plain integer ever reaches the script.
+  assert.deepEqual(await platform.childrenOf('42; rm', started, { run }), []);
+  assert.deepEqual(platform.childrenOfSync(7, started, { run: () => out }), [1200, 1400]);
+  assert.deepEqual(platform.childrenOfSync(7, started, { run: () => { throw new Error('no powershell'); } }), []);
+});

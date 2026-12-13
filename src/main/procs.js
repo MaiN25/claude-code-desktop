@@ -77,6 +77,22 @@ function signalGroup(pid, signal) {
   }
 }
 
+const forget = (pid) => {
+  live.delete(pid);
+  persist();
+};
+
+/**
+ * Windows: stop what a process that has already exited left running. Its
+ * children are found by their recorded parent (see platform.childrenOf).
+ * Resolves with how many were stopped.
+ */
+async function stopLeftovers(pid, startedAt) {
+  const children = await platform.childrenOf(pid, startedAt);
+  for (const child of children) platform.taskkillTree(child, { force: true });
+  return children.length;
+}
+
 /**
  * Stop a process and everything it started: SIGTERM to the group now, SIGKILL
  * to whatever is left after `graceMs`. Resolves once it is gone (or killed).
@@ -91,8 +107,10 @@ function killTree(pid, graceMs = 2500) {
     const tick = setInterval(() => {
       if (!alive(pid)) {
         clearInterval(tick);
-        live.delete(pid);
-        persist();
+        // On Windows it ended on its own, so its children may still run: the
+        // exit handler stops them and then forgets it. Until then it stays
+        // recorded, so a quit or the next launch can still find them.
+        if (!WINDOWS) forget(pid);
         resolve();
       } else if (Date.now() - started > graceMs) {
         clearInterval(tick);
@@ -120,8 +138,9 @@ function spawnTracked(options, { onStderr = null, onSpawn = null } = {}) {
     detached: !WINDOWS,
     windowsHide: true,
   });
+  const startedAt = Date.now();
   if (child.pid) {
-    live.set(child.pid, { command: options.command, startedAt: Date.now() });
+    live.set(child.pid, { command: options.command, startedAt });
     persist();
     onSpawn?.(child.pid);
   }
@@ -134,6 +153,14 @@ function spawnTracked(options, { onStderr = null, onSpawn = null } = {}) {
     // The leader is gone; give its children a moment, then make sure.
     if (child.pid) {
       const pid = child.pid;
+      if (WINDOWS) {
+        setTimeout(() => {
+          stopLeftovers(pid, startedAt)
+            .then((n) => n && console.log(`[procs] stopped ${n} process(es) left by ${pid}`))
+            .finally(() => forget(pid));
+        }, 1000);
+        return;
+      }
       setTimeout(() => {
         signalGroup(pid, 'SIGTERM');
         live.delete(pid);
@@ -151,7 +178,11 @@ function killAll(graceMs = 1500) {
 
 /** Synchronous last resort for quit: SIGKILL every group still alive. */
 function killAllNow() {
-  for (const pid of live.keys()) if (alive(pid)) signalGroup(pid, 'SIGKILL');
+  for (const [pid, { startedAt }] of live) {
+    if (alive(pid)) signalGroup(pid, 'SIGKILL');
+    // A Windows leader that already ended: its children, found by their parent.
+    else if (WINDOWS) for (const c of platform.childrenOfSync(pid, startedAt)) platform.taskkillTree(c, { force: true });
+  }
   live.clear();
   persist();
 }
@@ -169,8 +200,16 @@ function sweepOrphans() {
     return 0;
   }
   let stopped = 0;
-  for (const { pid, command } of Array.isArray(records) ? records : []) {
-    if (!pid || !alive(pid)) continue;
+  for (const { pid, command, startedAt } of Array.isArray(records) ? records : []) {
+    if (!pid) continue;
+    if (!alive(pid)) {
+      // Elsewhere a dead leader's group went with it or was reparented and is
+      // out of reach; on Windows its children can still be found by parent.
+      if (WINDOWS && startedAt) {
+        stopLeftovers(pid, startedAt).then((n) => n && console.log(`[procs] stopped ${n} process(es) left by ${pid} last run`));
+      }
+      continue;
+    }
     if (!platform.sameProcess(command, platform.processCommand(pid))) continue;
     signalGroup(pid, 'SIGTERM');
     setTimeout(() => alive(pid) && signalGroup(pid, 'SIGKILL'), 2000);

@@ -106,6 +106,50 @@ function taskkillTree(pid, { force = false, run = execFileSync } = {}) {
   }
 }
 
+/*
+ * Children left behind on Windows. When a process exits there, its children
+ * keep running and taskkill /T can no longer find them from it. They still
+ * carry its pid as ParentProcessId, though, so they can be found by that.
+ * Only those created after it started are taken: a pid can be reused.
+ */
+const CLOCK_SLACK_MS = 2000;
+
+function childrenScript(pid) {
+  return `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${pid}' | ForEach-Object { '{0},{1}' -f $_.ProcessId, ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }`;
+}
+
+/** Pids from the script's "pid,createdMs" lines, created since `sinceMs`. */
+function parseChildren(out, sinceMs) {
+  const pids = [];
+  for (const line of String(out || '').split(/\r?\n/)) {
+    const m = /^(\d+),(\d+)$/.exec(line.trim());
+    if (m && Number(m[2]) >= sinceMs - CLOCK_SLACK_MS) pids.push(Number(m[1]));
+  }
+  return pids;
+}
+
+const POWERSHELL_ARGS = (pid) => ['-NoProfile', '-NonInteractive', '-Command', childrenScript(pid)];
+
+/** Children of `pid` started since `sinceMs`, waited for. Used on quit. */
+function childrenOfSync(pid, sinceMs, { run = execFileSync } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return [];
+  try {
+    return parseChildren(run('powershell.exe', POWERSHELL_ARGS(pid), { encoding: 'utf8', windowsHide: true, timeout: 15_000 }), sinceMs);
+  } catch {
+    return [];
+  }
+}
+
+/** Children of `pid` started since `sinceMs`, without blocking. */
+function childrenOf(pid, sinceMs, { run = execFile } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return Promise.resolve([]);
+  return new Promise((resolve) => {
+    run('powershell.exe', POWERSHELL_ARGS(pid), { encoding: 'utf8', windowsHide: true, timeout: 15_000 }, (err, stdout) =>
+      resolve(err ? [] : parseChildren(stdout, sinceMs)),
+    );
+  });
+}
+
 /** Single-quoted for a POSIX shell, so nothing in it is expanded or run. */
 const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
@@ -176,6 +220,9 @@ module.exports = {
   processCommand,
   sameProcess,
   taskkillTree,
+  parseChildren,
+  childrenOf,
+  childrenOfSync,
   shQuote,
   openSignInTerminal,
   gitBashPath,
