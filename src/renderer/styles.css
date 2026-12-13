@@ -2184,6 +2184,7 @@ pre.quoted {
 }
 .show-more:hover { background: var(--panel-2); color: var(--text); }
 .icon-only { min-width: 26px; padding-left: 6px; padding-right: 6px; }
+.icon-only svg { display: block; margin: 0 auto; }
 .sidebar-modes-row { gap: 2px; }
 
 /* --------------------------------- diffs --------------------------------- */
