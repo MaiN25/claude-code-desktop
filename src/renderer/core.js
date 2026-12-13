@@ -6,6 +6,7 @@ const { renderMarkdown, escapeHtml } = window.Markdown;
 const Groups = window.Groups;
 const { toolVerb, summarizeSteps, outlineSteps, applyPlanTool } = window.Steps;
 const Diff = window.Diff;
+const Paths = window.Paths;
 
 /** Sidebar groupings. A stored mode outside this set falls back to 'recent'. */
 const SIDEBAR_MODES = new Set(['recent', 'project', 'group']);
@@ -251,28 +252,14 @@ const dom = {
 
 /* ----------------------------- utilities ----------------------------- */
 
-const tilde = (p) => (p && state.home && p.startsWith(state.home) ? '~' + p.slice(state.home.length) : p || '');
-
-/** Worktrees live under <project>/.claude/worktrees/<name>; group them with their project. */
-function projectRootOf(cwd) {
-  if (!cwd) return null;
-  const i = cwd.indexOf('/.claude/worktrees/');
-  return i > -1 ? cwd.slice(0, i) : cwd;
-}
-
-function worktreeNameOf(cwd) {
-  if (!cwd) return null;
-  const i = cwd.indexOf('/.claude/worktrees/');
-  return i > -1 ? cwd.slice(i + '/.claude/worktrees/'.length) : null;
-}
+const tilde = (p) => Paths.tildeOf(p, state.home);
+const { pathParts, baseName, projectRootOf, worktreeNameOf } = window.Paths;
 
 /** Last two path segments — enough to recognise a folder without the full path. */
-function shortPath(p) {
-  if (!p) return '—';
-  const parts = tilde(p).split('/').filter(Boolean);
-  if (parts.length <= 2) return tilde(p);
-  return '…/' + parts.slice(-2).join('/');
-}
+const shortPath = (p) => (p ? Paths.shortPathOf(tilde(p)) : '—');
+
+const IS_MAC = Paths.isMac(navigator.platform || navigator.userAgent);
+const keyLabel = (text) => Paths.keyLabel(text, IS_MAC);
 
 function formatTokens(n) {
   if (typeof n !== 'number' || !isFinite(n)) return '—';

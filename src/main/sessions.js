@@ -184,7 +184,7 @@ const COMPACT_SUMMARY = /^This session is being continued/;
 const IMAGE_MARKER = /\[Image:\s*source:\s*([^\]]+)\]/g;
 
 const shortenImagePaths = (text) =>
-  text.replace(IMAGE_MARKER, (_, path) => `[Image: ${path.trim().split('/').filter(Boolean).pop() || 'attached'}]`);
+  text.replace(IMAGE_MARKER, (_, path) => `[Image: ${path.trim().split(/[\\/]/).filter(Boolean).pop() || 'attached'}]`);
 
 function userParts(blocks) {
   const raw = shortenImagePaths(blocks

@@ -95,8 +95,10 @@ html, body {
   flex-direction: column;
   background: var(--panel);
   border-right: 1px solid var(--border);
-  padding-top: 34px; /* clears the inset traffic lights */
+  padding-top: 8px;
 }
+/* Clears the inset traffic lights; other platforms have a normal frame. */
+body.platform-mac .sidebar { padding-top: 34px; }
 .app.sidebar-hidden .sidebar { display: none; }
 
 .sidebar-head { padding: 8px 10px; }
@@ -176,9 +178,9 @@ html, body {
   padding: 8px 14px;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
-  -webkit-app-region: drag;
-  padding-top: 34px;
 }
+/* On macOS the top bar sits under the hidden title bar and moves the window. */
+body.platform-mac .topbar { -webkit-app-region: drag; padding-top: 34px; }
 .topbar { overflow: hidden; }
 .topbar-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .topbar-row > .chip { min-width: 0; }

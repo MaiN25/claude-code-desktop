@@ -57,6 +57,8 @@ const toolStore = require('./tool-store');
 const procs = require('./procs');
 const archive = require('./archive');
 const worktrees = require('./worktrees');
+const platform = require('./platform');
+const { claudeBinary } = require('./cli-binary');
 
 /** True when a chat with this session id is running in this window. */
 const sessionRunning = (sessionId) => [...conversations.values()].some((c) => c.sessionId === sessionId && !c.disposed);
@@ -169,7 +171,9 @@ function createWindow() {
     minWidth: 760,
     minHeight: 520,
     title: 'Claude Code',
-    titleBarStyle: 'hiddenInset',
+    // macOS: content under the title bar, traffic lights inset. Elsewhere the
+    // standard frame, since a hidden one has no window controls.
+    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' } : { autoHideMenuBar: true }),
     backgroundColor: '#1a1917',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -238,23 +242,29 @@ let sidebarMode = 'recent';
 let archivedShown = false;
 
 function buildMenu() {
+  const mac = process.platform === 'darwin';
+  const providers = { label: 'Providers…', accelerator: 'CmdOrCtrl+,', click: () => send('menu:providers') };
   const template = [
-    {
-      label: app.name,
-      submenu: [
-        { role: 'about' },
-        { type: 'separator' },
-        { label: 'Providers…', accelerator: 'CmdOrCtrl+,', click: () => send('menu:providers') },
-        { type: 'separator' },
-        { role: 'services' },
-        { type: 'separator' },
-        { role: 'hide' },
-        { role: 'hideOthers' },
-        { role: 'unhide' },
-        { type: 'separator' },
-        { role: 'quit' },
-      ],
-    },
+    // macOS keeps app items under the app's name; Windows and Linux put them
+    // in File and Help, and have no Services, Hide or Zoom.
+    ...(mac
+      ? [{
+          label: app.name,
+          submenu: [
+            { role: 'about' },
+            { type: 'separator' },
+            providers,
+            { type: 'separator' },
+            { role: 'services' },
+            { type: 'separator' },
+            { role: 'hide' },
+            { role: 'hideOthers' },
+            { role: 'unhide' },
+            { type: 'separator' },
+            { role: 'quit' },
+          ],
+        }]
+      : []),
     {
       label: 'File',
       submenu: [
@@ -274,6 +284,7 @@ function buildMenu() {
           accelerator: 'CmdOrCtrl+.',
           click: () => send('menu:interrupt'),
         },
+        ...(mac ? [] : [{ type: 'separator' }, providers, { type: 'separator' }, { role: 'quit' }]),
       ],
     },
     {
@@ -346,7 +357,8 @@ function buildMenu() {
         { role: 'togglefullscreen' },
       ],
     },
-    { label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'close' }] },
+    { label: 'Window', submenu: [{ role: 'minimize' }, ...(mac ? [{ role: 'zoom' }] : []), { role: 'close' }] },
+    ...(mac ? [] : [{ label: 'Help', submenu: [{ role: 'about' }] }]),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -407,6 +419,25 @@ function textMenu(params, contents) {
   return items;
 }
 
+/**
+ * Something the app cannot run without on this computer, as { reason, remedy },
+ * or null. On Windows Claude Code needs Git Bash for its shell tool.
+ */
+let gitBashChecked;
+function setupProblem() {
+  if (process.platform !== 'win32') return null;
+  if (gitBashChecked === undefined) gitBashChecked = platform.gitBashPath();
+  if (gitBashChecked) {
+    // Claude Code finds a standard install itself; this covers the rest.
+    process.env.CLAUDE_CODE_GIT_BASH_PATH ||= gitBashChecked;
+    return null;
+  }
+  return {
+    reason: 'Claude Code needs Git for Windows, and it was not found.',
+    remedy: 'Install Git for Windows from git-scm.com, or set CLAUDE_CODE_GIT_BASH_PATH to its bash.exe, then restart the app.',
+  };
+}
+
 function fail(err) {
   const payload = { ok: false, error: err?.message || String(err) };
   if (err instanceof ProfileError && err.remedy) payload.remedy = err.remedy;
@@ -425,6 +456,8 @@ ipcMain.handle('app:bootstrap', async () => {
     chatModels: prefs.chatModels && typeof prefs.chatModels === 'object' ? prefs.chatModels : {},
     chatTools: prefs.chatTools && typeof prefs.chatTools === 'object' ? prefs.chatTools : {},
     home: os.homedir(),
+    platform: process.platform,
+    setupProblem: setupProblem(),
     lastProfile: prefs.lastProfile || null,
     lastCwd: prefs.lastCwd && fs.existsSync(prefs.lastCwd) ? prefs.lastCwd : os.homedir(),
     sidebarHidden: Boolean(prefs.sidebarHidden),
@@ -503,12 +536,11 @@ ipcMain.handle('providers:sign-in', (_e, { id }) => {
   const provider = profilesApi.getProvider(id);
   if (!provider) return { ok: false };
   const dir = profilesApi.configDirOf(provider);
-  // Single-quoted for the shell, so nothing in the path is expanded or run.
-  const quoted = `'${dir.replace(/'/g, `'\\''`)}'`;
-  const cmd = dir === profilesApi.DEFAULT_CONFIG_DIR ? 'claude auth login' : `CLAUDE_CONFIG_DIR=${quoted} claude auth login`;
-  const script = `tell application "Terminal" to do script ${JSON.stringify(cmd)}`;
-  execFile('osascript', ['-e', script, '-e', 'tell application "Terminal" to activate'], () => {});
-  return { ok: true, command: cmd };
+  // Windows has no `claude` on PATH unless the CLI was installed separately;
+  // the copy bundled with the app does the same sign-in.
+  const exe = process.platform === 'win32' ? claudeBinary() || 'claude' : 'claude';
+  const command = platform.openSignInTerminal({ configDir: dir, isDefault: dir === profilesApi.DEFAULT_CONFIG_DIR, exe });
+  return { ok: true, command };
 });
 
 /* ---------------------------- compressed archive ---------------------------- */
@@ -937,10 +969,10 @@ ipcMain.handle('conv:compact', (_e, { conversationId }) => {
 /** Project name and git branch for the Environment section. */
 ipcMain.handle('env:info', async (_e, { cwd }) => {
   const dir = cwd || os.homedir();
-  const worktree = dir.indexOf('/.claude/worktrees/');
+  const worktree = dir.search(/[\\/]\.claude[\\/]worktrees[\\/]/);
   const projectRoot = worktree > -1 ? dir.slice(0, worktree) : dir;
   const branch = await new Promise((resolve) => {
-    execFile('git', ['-C', dir, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 4000 }, (err, stdout) =>
+    execFile('git', ['-C', dir, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 4000, windowsHide: true }, (err, stdout) =>
       resolve(err ? null : stdout.trim()),
     );
   });

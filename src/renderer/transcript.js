@@ -406,7 +406,7 @@ function addQueuedCancel(bubble, uuid) {
       return;
     }
     x.disabled = false;
-    addNotice('That message has already started, so it cannot be taken back. Stop the reply with ⌘. if you need to.');
+    addNotice(keyLabel('That message has already started, so it cannot be taken back. Stop the reply with ⌘. if you need to.'));
   });
   bubble.appendChild(x);
 }
@@ -490,7 +490,7 @@ async function forkFrom(meta) {
 }
 
 function editMessage(turn, meta) {
-  if (state.busy) return showBanner('Wait for the reply to finish before editing.', 'Or stop it with ⌘.');
+  if (state.busy) return showBanner('Wait for the reply to finish before editing.', keyLabel('Or stop it with ⌘.'));
   const bubble = turn.querySelector('.bubble-user');
   if (!bubble || turn.querySelector('.edit-box')) return;
   const box = node('div', 'edit-box');
@@ -543,7 +543,7 @@ function editMessage(turn, meta) {
  * were when you sent it (from the checkpoints taken before each edit).
  */
 async function rewindTo(meta) {
-  if (state.busy) return showBanner('Wait for the reply to finish, or stop it with ⌘., before rewinding.');
+  if (state.busy) return showBanner(keyLabel('Wait for the reply to finish, or stop it with ⌘., before rewinding.'));
   const m = await resolveMeta(meta);
   if (!m) return showBanner('Could not find that message in the saved chat yet.');
   let preview = null;
@@ -764,7 +764,7 @@ function autoReviewTurn() {
   bridge.reviewDiff({
     profileId: state.activeProfileId || state.profileId,
     cwd: state.cwd,
-    filePath: one ? files[0] : `${files.length} files: ${files.map((f) => f.split('/').pop()).join(', ')}`,
+    filePath: one ? files[0] : `${files.length} files: ${files.map((f) => baseName(f)).join(', ')}`,
     diff: files.map((f) => `### ${f}\n${diffText(byFile.get(f))}`).join('\n\n'),
     snippets: one ? one.filter((ed) => !ed.whole).map((ed) => String(ed.after || '')) : [],
     whole: Boolean(one?.some((ed) => ed.whole)),
@@ -1282,7 +1282,7 @@ function revealTask(toolId) {
 /** Text Claude Code added to the chat by itself, as a closed card among the steps. */
 function addMetaNote(text, laneKey) {
   const skill = /Base directory for this skill:\s*(\S+)/.exec(text || '');
-  const name = skill ? `Instructions for skill ${skill[1].split('/').filter(Boolean).pop()}` : 'Added by Claude Code';
+  const name = skill ? `Instructions for skill ${baseName(skill[1])}` : 'Added by Claude Code';
   const card = makeCard('Loaded', name, { collapsed: true });
   const pre = node('pre');
   pre.textContent = text;
@@ -1354,7 +1354,7 @@ function addPermissionRequest(event) {
 /** Errors with a known fix get a banner saying what to do, not just the message. */
 function bannerForKnownError(text) {
   if (/Failed to authenticate|auth login|login reached its time limit|OAuth token has expired/i.test(text || '')) {
-    showBanner('Claude Code needs you to sign in again.', 'Open Terminal and run: claude auth login (then send your message again).');
+    showBanner('Claude Code needs you to sign in again.', `Open ${IS_MAC ? 'Terminal' : 'a terminal'} and run: claude auth login (then send your message again).`);
   }
 }
 

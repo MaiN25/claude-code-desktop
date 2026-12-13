@@ -34,8 +34,9 @@ const PROVIDER_FIELDS = {
   ],
   gateway: [
     { key: 'baseUrl', label: 'Base URL', placeholder: 'https://gateway.example.com/anthropic' },
-    { secret: true, label: 'Token', placeholder: 'stored encrypted in the Keychain' },
-    { key: 'keychainItem', top: true, label: 'Or read the token from a Keychain item', placeholder: 'Keychain item name' },
+    { secret: true, label: 'Token', placeholder: IS_MAC ? 'stored encrypted in the Keychain' : 'stored encrypted for your user account' },
+    // Reading a named Keychain item is macOS only.
+    ...(IS_MAC ? [{ key: 'keychainItem', top: true, label: 'Or read the token from a Keychain item', placeholder: 'Keychain item name' }] : []),
     { key: 'headers', label: 'Extra headers (optional)', placeholder: 'x-header-name: value', area: true },
     { key: 'disableBetas', label: 'Turn off experimental betas (some gateways reject them)', check: true },
   ],
@@ -74,7 +75,7 @@ async function openProviders(editId = null) {
   const h = node('h2');
   h.textContent = 'Providers';
   const sub = node('p', 'muted small');
-  sub.textContent = 'Where your chats run. Each provider can keep its own history folder. Secrets are encrypted with your Keychain and never shown again.';
+  sub.textContent = `Where your chats run. Each provider can keep its own history folder. Secrets are encrypted ${IS_MAC ? 'with your Keychain' : 'for your user account'} and never shown again.`;
   const x = node('button', 'icon-btn');
   x.textContent = '✕';
   x.title = 'Close';
@@ -211,14 +212,14 @@ function renderProviderForm(form, provider, data, { onSaved, onClose }) {
     };
     if (draft.type === 'claude-ai') {
       const p = node('p', 'pf-hint');
-      p.textContent = 'Uses the Claude Code login stored in the history folder. Sign in once in Terminal.';
+      p.textContent = `Uses the Claude Code login stored in the history folder. Sign in once in ${IS_MAC ? 'Terminal' : 'a terminal window'}.`;
       typeBox.appendChild(p);
       if (!isNew) {
         const signIn = node('button', 'btn btn-sm');
         signIn.textContent = 'Sign in…';
         signIn.addEventListener('click', async () => {
           const r = await bridge.providerSignIn({ id: draft.id });
-          if (r.ok) p.textContent = `Opened Terminal: ${r.command}. Come back once it says you are signed in.`;
+          if (r.ok) p.textContent = `Opened ${IS_MAC ? 'Terminal' : 'a terminal window'}: ${r.command}. Come back once it says you are signed in.`;
         });
         typeBox.appendChild(signIn);
       }
@@ -374,7 +375,7 @@ function renderProfileSwitch() {
   }
   const manage = node('button', 'manage-providers');
   manage.textContent = '⚙︎';
-  manage.title = 'Set up providers (⌘,)';
+  manage.title = keyLabel('Set up providers (⌘,)');
   manage.setAttribute('aria-label', 'Set up providers');
   manage.addEventListener('click', () => openProviders(state.profileId));
   dom.profileSwitch.appendChild(manage);

@@ -607,7 +607,7 @@ function renderSessionsByProject(list, { flat = false } = {}) {
     const caret = node('span', 'project-caret');
     caret.textContent = collapsed ? '▸' : '▾';
     const name = node('span', 'project-name');
-    name.textContent = root === '(no folder)' ? root : root.split('/').filter(Boolean).pop() || root;
+    name.textContent = root === '(no folder)' ? root : baseName(root) || root;
     const count = node('span', 'project-count');
     count.textContent = String(sessions.length);
     head.append(caret, name, count);
@@ -1083,7 +1083,7 @@ async function markDone(sessions, { confirm = true } = {}) {
   const size = safe.reduce((n, i) => n + (i.size || 0), 0);
   const ok = await askConfirm(
     `Also remove ${safe.length} worktree${safe.length === 1 ? '' : 's'}?`,
-    `${safe.map((i) => i.branch || i.path.split('/').pop()).join(', ')} (${bytes(size)}). Nothing uncommitted, every commit is on a remote, and no chat runs there. Removal is never forced.`,
+    `${safe.map((i) => i.branch || baseName(i.path)).join(', ')} (${bytes(size)}). Nothing uncommitted, every commit is on a remote, and no chat runs there. Removal is never forced.`,
     'Remove worktrees',
   );
   if (!ok) return;
@@ -1102,7 +1102,7 @@ function projectRows(sessions) {
     if (!byRoot.has(root)) byRoot.set(root, []);
     byRoot.get(root).push(session);
   }
-  const base = (root) => (root === '(no folder)' ? root : root.split('/').filter(Boolean).pop() || root);
+  const base = (root) => (root === '(no folder)' ? root : baseName(root) || root);
   const counts = new Map();
   for (const root of byRoot.keys()) counts.set(base(root), (counts.get(base(root)) || 0) + 1);
 
@@ -1110,7 +1110,7 @@ function projectRows(sessions) {
     .map(([root, items]) => {
       const name = base(root);
       // "server · GF4" when the folder name alone would be ambiguous.
-      const parent = root.split('/').filter(Boolean).slice(-2, -1)[0];
+      const parent = pathParts(root).slice(-2, -1)[0];
       return {
         kind: 'project',
         id: root,

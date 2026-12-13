@@ -1,0 +1,182 @@
+'use strict';
+/**
+ * What differs between macOS, Windows and Linux: where app data lives, how a
+ * process and everything it started is stopped, and how a terminal is opened.
+ * Every function takes the platform as an option so tests can run each path.
+ */
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFile, execFileSync, spawn } = require('node:child_process');
+
+const PLATFORM = process.platform;
+
+/** The per-user folder apps keep their data in (Claude Desktop's stores live here too). */
+function appDataRoot({ platform = PLATFORM, env = process.env, home = os.homedir() } = {}) {
+  if (platform === 'darwin') return path.join(home, 'Library', 'Application Support');
+  if (platform === 'win32') return env.APPDATA || path.join(home, 'AppData', 'Roaming');
+  return env.XDG_CONFIG_HOME || path.join(home, '.config');
+}
+
+/** This app's data folder when Electron's userData is not available (tests, scripts). */
+function fallbackDataDir(options = {}) {
+  return path.join(appDataRoot(options), 'Claude Code');
+}
+
+/** Cache folder for files Claude reads back; kept free of spaces where the OS allows. */
+function cacheRoot({ platform = PLATFORM, env = process.env, home = os.homedir() } = {}) {
+  if (platform === 'darwin') return path.join(home, 'Library', 'Caches', 'ClaudeCodeDesktop');
+  if (platform === 'win32') return path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'ClaudeCodeDesktop');
+  return path.join(env.XDG_CACHE_HOME || path.join(home, '.cache'), 'claude-code-desktop');
+}
+
+/** Bytes used by a folder, counted in JS (no `du` on Windows). Symlinks are not followed. */
+function dirSizeSync(dir) {
+  let total = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const current = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile()) {
+        try {
+          total += fs.statSync(full).size;
+        } catch {
+          /* gone meanwhile */
+        }
+      }
+    }
+  }
+  return total;
+}
+
+/** Folder size in bytes, or null. Uses `du` where it exists, it is much faster. */
+function dirSize(dir, { platform = PLATFORM } = {}) {
+  if (platform === 'win32') return Promise.resolve(fs.existsSync(dir) ? dirSizeSync(dir) : null);
+  return new Promise((resolve) => {
+    execFile('du', ['-sk', dir], { encoding: 'utf8', timeout: 30_000 }, (err, stdout) =>
+      resolve(err ? null : Number(String(stdout).split('\t')[0]) * 1024),
+    );
+  });
+}
+
+/**
+ * The command line (macOS, Linux) or image name (Windows) of a running pid,
+ * or '' if it cannot be read. Used to tell a recorded process from a reused pid.
+ */
+function processCommand(pid, { platform = PLATFORM, run = execFileSync } = {}) {
+  try {
+    if (platform === 'win32') {
+      // "claude.exe","1234","Console","1","123,456 K"
+      const out = run('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true });
+      const m = /^"([^"]+)","(\d+)"/m.exec(String(out));
+      return m && Number(m[2]) === Number(pid) ? m[1] : '';
+    }
+    return String(run('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' })).trim();
+  } catch {
+    return '';
+  }
+}
+
+/** Whether a recorded command is the process now running under its pid. */
+function sameProcess(recorded, current, { platform = PLATFORM } = {}) {
+  if (!recorded || !current) return false;
+  if (platform === 'win32') return path.win32.basename(recorded).toLowerCase() === current.toLowerCase();
+  return current.startsWith(recorded);
+}
+
+/**
+ * Stop a process and its children on Windows, where there are no process
+ * groups or signals: taskkill /T walks the tree. Returns true if it ran.
+ */
+function taskkillTree(pid, { force = false, run = execFileSync } = {}) {
+  try {
+    run('taskkill', ['/PID', String(pid), '/T', ...(force ? ['/F'] : [])], { stdio: 'ignore', windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Single-quoted for a POSIX shell, so nothing in it is expanded or run. */
+const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+/**
+ * Open a terminal window running `claude auth login` for a config folder.
+ * Returns the command as the user would type it, for display.
+ */
+function openSignInTerminal({ configDir, isDefault, exe = 'claude', platform = PLATFORM, run = null }) {
+  if (platform === 'win32') {
+    const env = { ...process.env };
+    if (!isDefault) env.CLAUDE_CONFIG_DIR = configDir;
+    // `start "" cmd /k <exe> auth login`: a new console that stays open. Node
+    // writes the empty title as "". The folder goes in the environment, so
+    // nothing in it is parsed by cmd.
+    const child = (run || spawn)('cmd.exe', ['/d', '/c', 'start', '', 'cmd.exe', '/k', exe, 'auth', 'login'], {
+      env,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child?.unref?.();
+    const shown = /\s/.test(exe) ? `"${exe}"` : exe;
+    return isDefault ? `${shown} auth login` : `set CLAUDE_CONFIG_DIR=${configDir} && ${shown} auth login`;
+  }
+  const cmd = isDefault ? 'claude auth login' : `CLAUDE_CONFIG_DIR=${shQuote(configDir)} claude auth login`;
+  if (platform === 'darwin') {
+    const script = `tell application "Terminal" to do script ${JSON.stringify(cmd)}`;
+    (run || execFile)('osascript', ['-e', script, '-e', 'tell application "Terminal" to activate'], () => {});
+  } else {
+    const child = (run || spawn)('x-terminal-emulator', ['-e', 'sh', '-c', `${cmd}; exec sh`], { detached: true, stdio: 'ignore' });
+    child?.on?.('error', () => {});
+    child?.unref?.();
+  }
+  return cmd;
+}
+
+/**
+ * Where Git Bash is, on Windows: Claude Code runs its Bash tool through it and
+ * will not start without it. Returns the path, or null when it is missing.
+ */
+function gitBashPath({ env = process.env, exists = fs.existsSync, run = execFileSync } = {}) {
+  if (env.CLAUDE_CODE_GIT_BASH_PATH && exists(env.CLAUDE_CODE_GIT_BASH_PATH)) return env.CLAUDE_CODE_GIT_BASH_PATH;
+  const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA && path.win32.join(env.LOCALAPPDATA, 'Programs')]
+    .filter(Boolean)
+    .map((r) => path.win32.join(r, 'Git', 'bin', 'bash.exe'));
+  for (const candidate of roots) if (exists(candidate)) return candidate;
+  try {
+    // git.exe lives in <Git>\cmd or <Git>\mingw64\bin; bash.exe in <Git>\bin.
+    const git = String(run('where', ['git'], { encoding: 'utf8', windowsHide: true })).split(/\r?\n/)[0].trim();
+    let dir = path.win32.dirname(git);
+    for (let i = 0; i < 3 && dir; i++, dir = path.win32.dirname(dir)) {
+      const candidate = path.win32.join(dir, 'bin', 'bash.exe');
+      if (exists(candidate)) return candidate;
+    }
+  } catch {
+    /* git not on PATH */
+  }
+  return null;
+}
+
+module.exports = {
+  PLATFORM,
+  appDataRoot,
+  fallbackDataDir,
+  cacheRoot,
+  dirSize,
+  dirSizeSync,
+  processCommand,
+  sameProcess,
+  taskkillTree,
+  shQuote,
+  openSignInTerminal,
+  gitBashPath,
+};

@@ -28,7 +28,7 @@ function dataDir() {
   } catch {
     /* not under Electron */
   }
-  return path.join(require('node:os').homedir(), 'Library', 'Application Support', 'Claude Code');
+  return require('./platform').fallbackDataDir();
 }
 
 const INDEX = () => path.join(dataDir(), 'compressed.json');

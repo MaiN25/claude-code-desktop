@@ -2,12 +2,11 @@
 /**
  * Full copies of tool replies that were compressed, so nothing is lost: the
  * shortened reply names the file, and Claude can Grep or Read it with an
- * offset instead of repeating the call. Files stay on this Mac, readable by
+ * offset instead of repeating the call. Files stay on this computer, readable by
  * this user only, and are swept after a week or past a size cap.
  */
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 
@@ -23,7 +22,7 @@ const dirOf = (root) => path.join(root, 'tool-output');
  * asks permission. CCD_DATA_DIR (tests) wins.
  */
 function root() {
-  return process.env.CCD_DATA_DIR || path.join(os.homedir(), 'Library', 'Caches', 'ClaudeCodeDesktop');
+  return process.env.CCD_DATA_DIR || require('./platform').cacheRoot();
 }
 
 /** The folder, created if needed (Claude Code expects an added directory to exist). */

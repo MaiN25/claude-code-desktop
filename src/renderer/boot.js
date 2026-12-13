@@ -375,7 +375,16 @@ document.addEventListener('click', (e) => {
 
 /* ------------------------------ bootstrap ------------------------------ */
 
+/** Platform touches: frame padding for macOS, shortcut labels in the page for the rest. */
+function applyPlatform() {
+  document.body.classList.add(IS_MAC ? 'platform-mac' : 'platform-other');
+  if (IS_MAC) return;
+  for (const el of document.querySelectorAll('[title]')) el.title = keyLabel(el.title);
+  for (const el of document.querySelectorAll('.kbd')) el.textContent = keyLabel(el.textContent);
+}
+
 (async function init() {
+  applyPlatform();
   const boot = await bridge.bootstrap();
   state.profiles = boot.profiles;
   state.home = boot.home;
@@ -445,7 +454,8 @@ document.addEventListener('click', (e) => {
   await setCwd(boot.lastCwd || boot.home);
 
   const blocked = state.profiles.filter((p) => !p.ok);
-  if (blocked.length && blocked.some((p) => p.id === state.profileId)) {
+  if (boot.setupProblem) showBanner(boot.setupProblem.reason, boot.setupProblem.remedy);
+  else if (blocked.length && blocked.some((p) => p.id === state.profileId)) {
     showBanner(blocked[0].reason, blocked[0].remedy);
   }
 

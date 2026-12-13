@@ -16,7 +16,8 @@
 const fs = require('fs');
 const path = require('path');
 
-const SUPPORT = path.join(require('os').homedir(), 'Library', 'Application Support');
+// ~/Library/Application Support on macOS, %APPDATA% on Windows.
+const SUPPORT = require('./platform').appDataRoot();
 
 /** Every `claude-code-sessions` directory under a `Claude…` support folder. */
 function storeDirs() {

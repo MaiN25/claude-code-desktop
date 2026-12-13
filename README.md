@@ -22,6 +22,28 @@ To build a double-clickable `.app`:
 npm run dist     # output in dist/
 ```
 
+### Windows
+
+```sh
+npm run dist:win   # dist/Claude Code-Setup-<version>.exe and a portable .zip
+```
+
+This works from a Mac too: `tools/fetch-cli.js` first downloads the Windows
+Claude Code binary, which npm only installs on Windows itself. The installer is
+unsigned, so SmartScreen warns on first run until it is signed.
+
+On Windows:
+
+1. Install [Git for Windows](https://git-scm.com/download/win). Claude Code runs
+   its shell tool through Git Bash, and the app shows a banner if it is missing.
+2. Shortcuts use Ctrl where macOS uses ⌘ (Ctrl+N, Ctrl+., Ctrl+Shift+L).
+3. Tokens are encrypted for your Windows account (DPAPI). Reading a named
+   Keychain item is macOS only.
+4. Signing in to a subscription provider opens a Command Prompt running the
+   bundled `claude.exe auth login`.
+5. Data is kept in `%APPDATA%\Claude Code`, compressed tool output in
+   `%LOCALAPPDATA%\ClaudeCodeDesktop`.
+
 ## Testing
 
 ```sh

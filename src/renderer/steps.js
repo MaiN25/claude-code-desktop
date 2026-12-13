@@ -47,7 +47,7 @@
     return 'tool';
   }
 
-  const basename = (p) => String(p || '').split('/').filter(Boolean).pop() || '';
+  const basename = (p) => String(p || '').split(/[\\/]/).filter(Boolean).pop() || '';
 
   /**
    * One line for a run of steps: "Read phase-03.md, ran 2 commands, called 3

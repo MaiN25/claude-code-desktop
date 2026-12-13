@@ -12,8 +12,8 @@
  *
  * Providers are data in `providers.json` beside the app's prefs, never code.
  * A secret (API key, gateway token) is either stored encrypted with Electron's
- * safeStorage, whose key lives in the macOS Keychain, or read at start time
- * from a Keychain item you name. Secrets never reach the renderer.
+ * safeStorage, whose key lives in the macOS Keychain (DPAPI on Windows), or
+ * on macOS read at start time from a Keychain item you name. Secrets never reach the renderer.
  *
  * Each provider can keep its own CLAUDE_CONFIG_DIR, so its history and login
  * stay apart, and can borrow the MCP servers and plugin settings of the
@@ -89,7 +89,7 @@ function dataDir() {
   } catch {
     /* not ready: fall through */
   }
-  return path.join(HOME, 'Library', 'Application Support', 'Claude Code');
+  return require('./platform').fallbackDataDir();
 }
 
 const PROVIDERS_FILE = () => path.join(dataDir(), 'providers.json');
@@ -119,7 +119,7 @@ function writeProviders(list) {
 
 function encryptSecret(text) {
   const safe = electron()?.safeStorage;
-  if (!safe?.isEncryptionAvailable()) throw new ProfileError('Secure storage is not available on this Mac.');
+  if (!safe?.isEncryptionAvailable()) throw new ProfileError('Secure storage is not available on this computer.');
   return safe.encryptString(text).toString('base64');
 }
 
@@ -133,9 +133,9 @@ function decryptSecret(blob) {
   }
 }
 
-/** Read a generic password from the login Keychain by its item (service) name. */
+/** Read a generic password from the login Keychain by its item (service) name. macOS only. */
 function keychainItem(service) {
-  if (!service) return '';
+  if (!service || process.platform !== 'darwin') return '';
   try {
     return execFileSync('security', ['find-generic-password', '-s', service, '-w'], {
       encoding: 'utf8',
@@ -360,7 +360,7 @@ function saveProvider(input) {
   }
   existing.label = label;
   existing.type = input.type;
-  existing.configDir = input.configDir ? path.resolve(String(input.configDir).replace(/^~(?=$|\/)/, HOME)) : DEFAULT_CONFIG_DIR;
+  existing.configDir = input.configDir ? path.resolve(String(input.configDir).replace(/^~(?=$|[\\/])/, HOME)) : DEFAULT_CONFIG_DIR;
   existing.shareConnectors = Boolean(input.shareConnectors);
   existing.keychainItem = String(input.keychainItem || '').trim();
   const fields = {};

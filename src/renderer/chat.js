@@ -26,7 +26,7 @@ function setBusy(busy) {
   dom.sendBtn.hidden = busy;
   dom.stopBtn.hidden = !busy;
   dom.statusHint.textContent = busy
-    ? 'Working… Enter queues a message · ⌘. to stop'
+    ? keyLabel('Working… Enter queues a message · ⌘. to stop')
     : 'Enter to send · Shift+Enter for a new line';
   if (!busy) state.queuedCount = 0;
   renderStatusLine();
@@ -688,7 +688,7 @@ async function openWorktrees() {
         update();
       });
       const name = node('span', 'wt-name');
-      name.textContent = item.path.includes('/.claude/worktrees/') ? item.path.split('/.claude/worktrees/')[1] : tilde(item.path);
+      name.textContent = worktreeNameOf(item.path) || tilde(item.path);
       const meta = node('span', 'wt-meta');
       const bits = [item.branch || (item.detached ? 'detached' : ''), item.size ? bytes(item.size) : '', item.action === 'prune' ? 'folder already gone' : ''];
       if (item.chats.length) bits.push(`${item.chats.length} chat${item.chats.length === 1 ? '' : 's'}: ${item.chats[0].title}`);
@@ -774,7 +774,7 @@ function renderAttachments() {
   state.attachments.forEach((file, index) => {
     const chip = node('span', 'attachment');
     const label = node('span');
-    label.textContent = file.split('/').pop();
+    label.textContent = baseName(file);
     label.title = file;
     const remove = node('button');
     remove.textContent = '×';

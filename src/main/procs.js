@@ -11,10 +11,12 @@
  * left behind.
  */
 
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const platform = require('./platform');
+
+const WINDOWS = process.platform === 'win32';
 
 /** pid -> { command, startedAt } */
 const live = new Map();
@@ -27,7 +29,7 @@ function dataDir() {
   } catch {
     /* not under Electron */
   }
-  return path.join(os.homedir(), 'Library', 'Application Support', 'Claude Code');
+  return platform.fallbackDataDir();
 }
 
 const REGISTRY = () => path.join(dataDir(), 'children.json');
@@ -54,8 +56,14 @@ const alive = (pid) => {
   }
 };
 
-/** Signal a whole process group, falling back to the single process. */
+/**
+ * Signal a whole process group, falling back to the single process. Windows
+ * has neither groups nor signals: taskkill /T /F stops the tree. Forced even
+ * for SIGTERM, as Node's own kill() is there; a console program ignores the
+ * polite form.
+ */
 function signalGroup(pid, signal) {
+  if (WINDOWS) return signal === 0 ? alive(pid) : platform.taskkillTree(pid, { force: true });
   try {
     process.kill(-pid, signal);
     return true;
@@ -75,7 +83,9 @@ function signalGroup(pid, signal) {
  */
 function killTree(pid, graceMs = 2500) {
   if (!pid) return Promise.resolve();
-  signalGroup(pid, 'SIGTERM');
+  // Windows has only the forced stop, so give the process the grace period to
+  // end on its own (its stdin is closed) before using it.
+  if (!WINDOWS) signalGroup(pid, 'SIGTERM');
   return new Promise((resolve) => {
     const started = Date.now();
     const tick = setInterval(() => {
@@ -105,7 +115,10 @@ function spawnTracked(options, { onStderr = null, onSpawn = null } = {}) {
     cwd: options.cwd,
     env: options.env,
     stdio: ['pipe', 'pipe', 'pipe'],
-    detached: true,
+    // Its own process group, so the group can be signalled. On Windows that
+    // would open a console window instead; taskkill /T finds the tree there.
+    detached: !WINDOWS,
+    windowsHide: true,
   });
   if (child.pid) {
     live.set(child.pid, { command: options.command, startedAt: Date.now() });
@@ -158,13 +171,7 @@ function sweepOrphans() {
   let stopped = 0;
   for (const { pid, command } of Array.isArray(records) ? records : []) {
     if (!pid || !alive(pid)) continue;
-    let cmdline = '';
-    try {
-      cmdline = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).trim();
-    } catch {
-      continue;
-    }
-    if (!command || !cmdline.startsWith(command)) continue;
+    if (!platform.sameProcess(command, platform.processCommand(pid))) continue;
     signalGroup(pid, 'SIGTERM');
     setTimeout(() => alive(pid) && signalGroup(pid, 'SIGKILL'), 2000);
     stopped += 1;

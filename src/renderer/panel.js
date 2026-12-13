@@ -386,7 +386,7 @@ function renderOutputs() {
     const glyph = node('span', 'glyph');
     glyph.textContent = /\.(md|txt)$/i.test(file) ? '▤' : '◇';
     const value = node('span', 'value');
-    value.textContent = file.split('/').pop();
+    value.textContent = baseName(file);
     const trail = node('span', 'trail action');
     trail.textContent = 'reveal';
     trail.addEventListener('click', () => bridge.reveal({ target: file }));
@@ -620,7 +620,7 @@ function applyTheme(theme) {
   const now = appearance();
   dom.themeBtn.title =
     `${theme === 'system' ? `Following system (${now})` : `Theme: ${theme}`}` +
-    ` · click for ${now === 'dark' ? 'light' : 'dark'} (⌘⇧L)`;
+    ` · click for ${now === 'dark' ? 'light' : 'dark'} (${keyLabel('⌘⇧L')})`;
 }
 
 /*

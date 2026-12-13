@@ -19,19 +19,13 @@ const path = require('node:path');
 
 function git(args, cwd, { timeout = 20_000 } = {}) {
   return new Promise((resolve) => {
-    execFile('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) =>
+    execFile('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) =>
       resolve({ ok: !err, out: (stdout || '').trim(), err: (stderr || err?.message || '').trim() }),
     );
   });
 }
 
-function du(dir) {
-  return new Promise((resolve) => {
-    execFile('du', ['-sk', dir], { encoding: 'utf8', timeout: 30_000 }, (err, stdout) =>
-      resolve(err ? null : Number(String(stdout).split('\t')[0]) * 1024),
-    );
-  });
-}
+const du = (dir) => require('./platform').dirSize(dir);
 
 /** The main checkout of the repo a folder belongs to, or null. */
 async function repoOf(dir) {
