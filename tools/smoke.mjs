@@ -6,23 +6,25 @@
  *
  *   npm run smoke
  *
- * Isolation: the app runs with its own throwaway data folder (CCD_USER_DATA),
- * so your prefs, providers, drafts and process list are untouched. Chats run
- * in a temporary folder and every session the test creates is deleted at the
- * end. It uses your claude.ai login (the default provider).
+ * Isolation: the app runs with its own throwaway data folder (CCD_USER_DATA,
+ * CCD_DATA_DIR), so your prefs, providers, drafts, process list and tool
+ * cache are untouched. Chats run in a temporary ccd-smoke-run-* folder; at
+ * the end, also after a failure or Ctrl-C, every chat is closed and the CLI's
+ * history folder for it is deleted (see smoke-cleanup.mjs). It uses your
+ * claude.ai login (the default provider).
  */
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { makeScratch, finishRun, finishOnSignal } from './smoke-cleanup.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const electron = path.join(root, 'node_modules', '.bin', 'electron');
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-smoke-data-'));
-const workDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-smoke-work-')));
+const { dataDir, workDir, swept } = makeScratch();
+if (swept) console.log(`Removed ${swept} chat(s) left by earlier smoke runs.`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const results = [];
@@ -41,7 +43,7 @@ function freePort() {
 
 const port = await freePort();
 const app = spawn(electron, [root, `--remote-debugging-port=${port}`], {
-  env: { ...process.env, CCD_USER_DATA: dataDir },
+  env: { ...process.env, CCD_USER_DATA: dataDir, CCD_DATA_DIR: dataDir },
   stdio: ['ignore', 'ignore', 'pipe'],
 });
 let appLog = '';
@@ -117,7 +119,17 @@ async function step(name, fn) {
 }
 
 const created = new Set();
+// Chats left idle stay reachable (the "Keep idle chats reachable" setting), each
+// with its CLI. Steps that count processes or parked chats close them first.
+const DROP_KEPT = 'for (const v of [...state.views.values()]) if (v.status === "idle") dropIdleView(v);';
+const tracked = () => {
+  const file = path.join(dataDir, 'children.json');
+  return JSON.parse(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '[]').length;
+};
 const remember = () => ev(`return state.activeSessionId ? (state.activeProfileId || state.profileId) + ':' + state.activeSessionId : null;`).then((k) => k && created.add(k));
+let finishing = null;
+const finish = () => (finishing ||= finishRun({ app, ev, connected: () => ws?.readyState === WebSocket.OPEN, created, dataDir, workDir }));
+finishOnSignal(finish);
 
 try {
   await connect();
@@ -322,10 +334,11 @@ try {
   await step('Opening a chat starts exactly one Claude Code process', async () => {
     const first = [...created][0];
     // Several parts of the window ask for the chat at once when it opens.
-    await ev(`await newChat({ keepFolder: true }); const s = state.sessionsByKey.get(${JSON.stringify(first)}); await Promise.all([openSession(s), ensureConversation(), refreshContextUsage(), refreshConnectors()]); return true;`);
+    await ev(`await newChat({ keepFolder: true }); ${DROP_KEPT} return true;`);
+    for (const end = Date.now() + 8000; tracked() && Date.now() < end; ) await sleep(250);
+    await ev(`const s = state.sessionsByKey.get(${JSON.stringify(first)}); await Promise.all([openSession(s), ensureConversation(), refreshContextUsage(), refreshConnectors()]); return true;`);
     await sleep(3000);
-    const file = path.join(dataDir, 'children.json');
-    const n = JSON.parse(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '[]').length;
+    const n = tracked();
     if (n !== 1) throw new Error(`${n} processes for one open chat`);
     return '1 process';
   });
@@ -385,7 +398,7 @@ try {
   });
 
   await step('A chat keeps running in the background and comes back', async () => {
-    await ev(`await newChat({ keepFolder: true }); dom.input.value = 'Write the numbers 1 to 40, one per line, then the word END.'; await send(); return true;`);
+    await ev(`await newChat({ keepFolder: true }); ${DROP_KEPT} dom.input.value = 'Write the numbers 1 to 40, one per line, then the word END.'; await send(); return true;`);
     await until('state.busy === true', { timeout: 20_000 });
     await ev('await newChat({ keepFolder: true }); return true;');
     if ((await ev('return state.views.size')) !== 1) throw new Error('the running chat was not parked');
@@ -396,13 +409,86 @@ try {
     return 'parked, finished, restored';
   });
 
+  await step('A running background chat stays listed while it is on screen', async () => {
+    await ev(`await newChat({ keepFolder: true }); ${DROP_KEPT} dom.input.value = 'Write the numbers 1 to 200, one per line, then the word END.'; await send(); return true;`);
+    await until('state.busy === true', { timeout: 20_000 });
+    await ev('await newChat({ keepFolder: true }); return true;');
+    const r = await ev(`const v = [...state.views.values()][0];
+      if (!v || v.status !== 'working') return { skipped: true, key: v?.saved.activeSessionId ? (v.saved.activeProfileId || v.saved.profileId) + ':' + v.saved.activeSessionId : null };
+      await resumeParked(v);
+      const row = () => dom.sessionList.querySelector('.bg-chat.on-screen');
+      const listed = Boolean(row()), busy = state.busy, conv = state.conversationId;
+      row()?.click();
+      await new Promise(r => setTimeout(r, 200));
+      return { listed, busy, same: state.conversationId === conv, parked: state.views.size };`);
+    if (r.skipped) {
+      if (r.key) created.add(r.key);
+      return 'finished before it could be opened; nothing to check';
+    }
+    if (r.busy && !r.listed) throw new Error('the running chat left "In the background" when opened');
+    if (!r.same || r.parked) throw new Error('clicking its row again switched chats');
+    await remember();
+    await until('!state.busy', { timeout: 60_000 });
+    await until('!dom.sessionList.querySelector(".bg-chat.on-screen")', { timeout: 5_000 });
+    return r.busy ? 'listed while working, gone once finished' : 'finished as it opened';
+  });
+
+  await step('A message sent while the pushing turn runs is queued, with no new-chat card', async () => {
+    // Pretend a push is still running in this chat; nothing is sent.
+    const r = await ev(`
+      await openSession(state.sessionsByKey.get(${JSON.stringify([...created][0])}));
+      const saved = { usage: state.contextUsage, mode: state.topicCheck, pushed: state.pushed, busy: state.busy };
+      state.contextUsage = { ...(state.contextUsage || {}), totalTokens: 45000, maxTokens: 200000 };
+      state.topicCheck = 'push'; state.pushed = true; state.busy = true;
+      const card = () => document.querySelector('#messages .topic-nudge');
+      const whileBusy = { went: Boolean(await sendHereOrNew('Now fix the login page')), card: Boolean(card()), pushed: state.pushed };
+      state.busy = false;
+      const after = { went: Boolean(await sendHereOrNew('Now fix the login page')), card: Boolean(card()) };
+      card()?.closest('.turn')?.remove();
+      state.contextUsage = saved.usage; state.topicCheck = saved.mode; state.pushed = saved.pushed; state.busy = saved.busy;
+      return { whileBusy, after };`);
+    if (!r.whileBusy.went) throw new Error('held back while the push ran');
+    if (r.whileBusy.card) throw new Error('offered a new chat while the push ran');
+    if (!r.whileBusy.pushed) throw new Error('the push was forgotten by the queued message');
+    if (r.after.went || !r.after.card) throw new Error('no new-chat card once the push turn ended');
+    return 'queued while running, card after';
+  });
+
+  await step('New chat while a chat is starting: its message is not sent into the next chat', async () => {
+    await ev(`await newChat({ keepFolder: true }); ${DROP_KEPT} return true;`);
+    for (const end = Date.now() + 8000; tracked() && Date.now() < end; ) await sleep(250);
+    if (tracked()) throw new Error(`${tracked()} process(es) still tracked before the step`);
+    await ev(`dom.input.value = 'Reply with exactly the word ONE.';
+      const sending = send();
+      await newChat({ keepFolder: true });
+      await sending;
+      return true;`);
+    await sleep(5000);
+    const r = await ev(`return {
+      conv: state.conversationId || null,
+      bubbles: document.querySelectorAll('#messages .bubble-user').length,
+      box: dom.input.value,
+      notice: [...document.querySelectorAll('#messages .notice')].some((n) => /Not sent/.test(n.textContent)),
+    };`);
+    const left = tracked();
+    await ev(`dom.input.value = ''; resizeInput(); saveDraft(''); return true;`);
+    if (r.conv) throw new Error('a chat started on screen');
+    if (r.bubbles) throw new Error('the message was sent into the new chat');
+    if (!/ONE/.test(r.box)) throw new Error(`the composer holds "${r.box}"`);
+    if (!r.notice) throw new Error('no "Not sent" notice');
+    if (left !== 0) throw new Error(`${left} process(es) left running`);
+    return 'kept in the composer with a notice, nothing started';
+  });
+
   await step('Closing every chat stops every Claude Code process', async () => {
-    await ev('await newChat({ keepFolder: true }); for (const v of [...state.views.values()]) await closeParked(v); return true;');
-    const file = path.join(dataDir, 'children.json');
+    // A chat still working asks "Stop this chat?": the test answers it, never the person.
+    await ev(`await newChat({ keepFolder: true });
+      for (const v of [...state.views.values()]) { const closing = closeParked(v); if (!dom.dialog.hidden) dom.dialogOk.click(); await closing; }
+      return true;`);
     const end = Date.now() + 8000;
     let left = -1;
     while (Date.now() < end) {
-      left = JSON.parse(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '[]').length;
+      left = tracked();
       if (left === 0) break;
       await sleep(250);
     }
@@ -416,25 +502,13 @@ try {
 } catch (err) {
   failed('Smoke test could not run', String(err.message || err).split('\n')[0]);
 } finally {
-  // Delete what the test created, then the scratch folders.
-  try {
-    if (ws) {
-      for (const key of created) {
-        const [profileId, sessionId] = key.split(':');
-        await ev(`return (await bridge.deleteSession({ profileId: ${JSON.stringify(profileId)}, sessionId: ${JSON.stringify(sessionId)} })).ok`, { timeout: 15_000 }).catch(() => {});
-      }
-    }
-  } catch {
-    /* best effort */
+  // Close every chat, delete what the test created, then the scratch folders.
+  const c = await finish().catch((err) => ({ error: String(err.message || err) }));
+  if (c.error || c.left) failed('Every chat the test made is deleted', c.error || 'its history folder is still there');
+  else {
+    const stray = c.removed ? `; ${c.removed} more found in its history folder and removed (${c.untracked} never tracked, ${c.removed - c.untracked} back after deleting)` : '';
+    pass('Every chat the test made is deleted', `${c.deleted} through the app${stray}${c.late ? `; ${c.late} written after quitting, removed` : ''}`);
   }
-  app.kill('SIGTERM');
-  await sleep(1500);
-  if (app.exitCode === null) app.kill('SIGKILL');
-  fs.rmSync(workDir, { recursive: true, force: true });
-  fs.rmSync(dataDir, { recursive: true, force: true });
-  // The CLI keeps one history folder per working directory; drop the scratch one.
-  const projDir = path.join(os.homedir(), '.claude', 'projects', workDir.replace(/[^a-zA-Z0-9]/g, '-'));
-  if (fs.existsSync(projDir) && fs.readdirSync(projDir).every((n) => !n.endsWith('.jsonl'))) fs.rmSync(projDir, { recursive: true, force: true });
 
   const bad = results.filter((r) => !r.ok);
   for (const r of results) console.log(`${r.ok ? '✔' : '✖'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);

@@ -17,6 +17,11 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-live-data-'));
+// Chats run on your own "ai" provider, so its settings come along; everything
+// else the run writes (process registry, tool output) stays in the temp folder.
+const realProviders = path.join(require('../src/main/platform').dataDir(), 'providers.json');
+if (fs.existsSync(realProviders)) fs.copyFileSync(realProviders, path.join(data, 'providers.json'));
+fs.chmodSync(data, 0o700);
 process.env.CCD_DATA_DIR = data;
 const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-live-work-')));
 const server = path.join(__dirname, 'test-mcp.js');
