@@ -1,8 +1,6 @@
 'use strict';
 /* Providers, the provider switch and the working folder. */
 
-/* ---------------------------- profile + cwd ---------------------------- */
-
 /* ------------------------------ providers ------------------------------ */
 
 const providerOf = (id) => state.profiles.find((p) => p.id === id) || null;
@@ -56,32 +54,11 @@ let providersView = null;
 async function openProviders(editId = null) {
   const data = await bridge.listProviders();
   if (!data.ok) return showBanner(data.error || 'Could not read providers.');
+  // A reopen replaces the sheet in place, without running its close.
   providersView?.remove();
-  const backdrop = node('div', 'providers-backdrop');
-  const sheet = node('div', 'providers-sheet');
-  sheet.setAttribute('role', 'dialog');
-  sheet.setAttribute('aria-modal', 'true');
-  backdrop.appendChild(sheet);
-  document.body.appendChild(backdrop);
+  const { backdrop, sheet, sub, close } = openSheet({ title: 'Providers', onClose: () => (providersView = null) });
   providersView = backdrop;
-  const close = () => {
-    backdrop.remove();
-    providersView = null;
-  };
-  backdrop.addEventListener('mousedown', (e) => e.target === backdrop && close());
-  backdrop.addEventListener('keydown', (e) => e.key === 'Escape' && close());
-
-  const head = node('div', 'providers-head');
-  const h = node('h2');
-  h.textContent = 'Providers';
-  const sub = node('p', 'muted small');
   sub.textContent = `Where your chats run. Each provider can keep its own history folder. Secrets are encrypted ${IS_MAC ? 'with your Keychain' : 'for your user account'} and never shown again.`;
-  const x = node('button', 'icon-btn');
-  x.textContent = '✕';
-  x.title = 'Close';
-  x.addEventListener('click', close);
-  head.append(h, x);
-  sheet.append(head, sub);
 
   const layout = node('div', 'providers-layout');
   const list = node('div', 'providers-list');
@@ -120,7 +97,11 @@ function renderProviderForm(form, provider, data, { onSaved, onClose }) {
   const isNew = !provider;
   const draft = provider
     ? JSON.parse(JSON.stringify(provider))
-    : { id: '', label: '', type: 'gateway', configDir: '', fields: {}, shareConnectors: true, keychainItem: '', hasStoredSecret: false };
+    : {
+        id: '', label: '', type: 'gateway', configDir: '', fields: {}, keychainItem: '', hasStoredSecret: false,
+        sync: { mode: 'manual', parts: Object.fromEntries(data.syncParts.map((p) => [p.id, true])), lastSyncedAt: null },
+      };
+  if (!draft.sync) draft.sync = { mode: 'manual', parts: {}, lastSyncedAt: null };
   let secret;
   let clearSecret = false;
 
@@ -185,13 +166,116 @@ function renderProviderForm(form, provider, data, { onSaved, onClose }) {
   field('History folder', folder, data.unlinkedDirs.length
     ? `Found history not linked to a provider: ${data.unlinkedDirs.map(tilde).join(', ')}`
     : 'A separate folder keeps this provider’s chats and login apart.');
-  folder.addEventListener('input', () => (draft.configDir = folder.value));
+  folder.addEventListener('input', () => {
+    draft.configDir = folder.value;
+    renderSync();
+  });
 
-  const share = node('input');
-  share.type = 'checkbox';
-  share.checked = draft.shareConnectors;
-  share.addEventListener('change', () => (draft.shareConnectors = share.checked));
-  field('Use the same connectors and plugins as ~/.claude', share);
+  const syncBox = node('fieldset', 'pf-sync');
+  form.appendChild(syncBox);
+  // The choices as last saved: Sync now copies with these, not unsaved edits.
+  const savedSync = JSON.stringify({ mode: draft.sync.mode, parts: draft.sync.parts });
+  let syncNote = null;
+
+  /** Your setup from ~/.claude: what to copy into this provider's own folder, and when. */
+  function renderSync() {
+    syncBox.innerHTML = '';
+    const legend = node('legend', 'pf-label');
+    legend.textContent = 'Your setup from ~/.claude';
+    syncBox.appendChild(legend);
+    const isDefault = isDefaultConfigDir(draft.configDir);
+    syncBox.disabled = isDefault;
+    syncBox.classList.toggle('disabled', isDefault);
+    if (isDefault) {
+      const p = node('p', 'pf-hint');
+      p.textContent = 'Uses your default folder: nothing to sync.';
+      syncBox.appendChild(p);
+      return;
+    }
+
+    const mode = node('select', 'input');
+    for (const [value, label] of [['manual', 'Only when I choose Sync'], ['auto', 'Automatically at every chat start']]) {
+      const o = node('option');
+      o.value = value;
+      o.textContent = label;
+      mode.appendChild(o);
+    }
+    mode.value = draft.sync.mode === 'auto' ? 'auto' : 'manual';
+    mode.addEventListener('change', () => (draft.sync.mode = mode.value));
+    const modeWrap = node('label', 'pf-field');
+    const ml = node('span', 'pf-label');
+    ml.textContent = 'Copy it';
+    modeWrap.append(ml, mode);
+    syncBox.appendChild(modeWrap);
+
+    const parts = node('div', 'pf-sync-parts');
+    for (const part of data.syncParts) {
+      const wrap = node('label', 'pf-sync-part');
+      const c = node('input');
+      c.type = 'checkbox';
+      c.checked = Boolean(draft.sync.parts[part.id]);
+      c.addEventListener('change', () => (draft.sync.parts[part.id] = c.checked));
+      const l = node('span');
+      l.textContent = part.label;
+      const h = node('span', 'pf-hint');
+      h.textContent = part.hint;
+      wrap.append(c, l, h);
+      parts.appendChild(wrap);
+    }
+    syncBox.appendChild(parts);
+
+    const row = node('div', 'pf-sync-row');
+    const last = node('span', 'pf-hint');
+    last.textContent = draft.sync.lastSyncedAt ? `Last synced: ${relativeTime(draft.sync.lastSyncedAt)}` : 'Never synced';
+    if (draft.sync.lastSyncedAt) last.title = new Date(draft.sync.lastSyncedAt).toLocaleString();
+    row.appendChild(last);
+    if (!isNew) {
+      const now = node('button', 'btn btn-sm');
+      now.textContent = 'Sync now';
+      now.title = 'Copy the chosen parts as last saved into this provider’s folder now.';
+      // Sync works on the saved folder: while that is still the default, there is nothing to sync yet.
+      if (provider && isDefaultConfigDir(provider.configDir)) {
+        now.disabled = true;
+        now.title = 'Save the new history folder first.';
+      }
+      now.addEventListener('click', async (e) => {
+        e.preventDefault();
+        now.disabled = true;
+        now.textContent = 'Syncing…';
+        const r = await bridge.syncProviderSetup({ id: draft.id });
+        const one = r.ok ? r.results?.find((x) => x.id === draft.id) || r.results?.[0] : null;
+        const saved = r.ok ? r.providers?.find((p) => p.id === draft.id) : null;
+        if (saved?.sync?.lastSyncedAt) draft.sync.lastSyncedAt = saved.sync.lastSyncedAt;
+        const unsaved = JSON.stringify({ mode: draft.sync.mode, parts: draft.sync.parts }) !== savedSync || (provider && draft.configDir !== provider.configDir);
+        syncNote = {
+          ok: Boolean(one?.ok),
+          message: r.ok ? one?.message || 'Synced.' : r.error || 'Could not sync.',
+          details: [...(one?.warnings || []), ...(one?.skipped || []), ...(unsaved ? ['Synced with the saved choices: save to use your changes.'] : [])],
+        };
+        renderSync();
+      });
+      row.appendChild(now);
+    }
+    syncBox.appendChild(row);
+
+    if (syncNote) {
+      const note = node('div', `pf-sync-note${syncNote.ok ? '' : ' bad'}`);
+      const m = node('div');
+      m.textContent = syncNote.message;
+      note.appendChild(m);
+      if (syncNote.details.length) {
+        const ul = node('ul');
+        for (const d of syncNote.details) {
+          const li = node('li');
+          li.textContent = d;
+          ul.appendChild(li);
+        }
+        note.appendChild(ul);
+      }
+      syncBox.appendChild(note);
+    }
+  }
+  renderSync();
 
   const typeBox = node('div', 'pf-type');
   form.appendChild(typeBox);
@@ -338,15 +422,45 @@ function renderProviderForm(form, provider, data, { onSaved, onClose }) {
   const save = node('button', 'btn btn-accent btn-sm');
   save.textContent = isNew ? 'Add provider' : 'Save';
   save.addEventListener('click', async () => {
-    const payload = { ...draft, ...(clearSecret ? { secret: '' } : secret ? { secret } : {}) };
+    const payload = {
+      ...draft,
+      sync: { mode: draft.sync.mode, parts: { ...draft.sync.parts } },
+      ...(clearSecret ? { secret: '' } : secret ? { secret } : {}),
+    };
     delete payload.hasStoredSecret;
+    delete payload.shareConnectors;
     const r = await bridge.saveProvider(payload);
     if (!r.ok) return (error.textContent = `${r.error}${r.remedy ? ' ' + r.remedy : ''}`);
-    onSaved(r.id);
+    await onSaved(r.id);
+    if (r.synced?.message) {
+      const extra = [...(r.synced.warnings || []), ...(r.synced.skipped || [])].join('\n');
+      showResult(r.synced.message, extra || undefined);
+    }
   });
   actions.append(importBtn, spacer, del, save);
   form.append(error, actions);
 }
+
+/** True for an empty folder (the default) or one that is ~/.claude itself. */
+function isDefaultConfigDir(dir) {
+  const t = tilde(String(dir || '').trim()).replace(/\\/g, '/').replace(/\/+$/, '');
+  return !t || t === '~/.claude';
+}
+
+/** Copy your setup from ~/.claude into every provider with a folder of its own. */
+async function syncSetupToAll() {
+  const r = await bridge.syncProviderSetup({});
+  if (!r.ok) return showBanner(r.error || 'Could not sync your setup.');
+  const results = r.results || [];
+  const lines = results.map((x) => x.message);
+  const details = results.flatMap((x) => [...(x.warnings || []), ...(x.skipped || [])]);
+  const [first, ...rest] = lines;
+  const remedy = [...rest, ...details].join('\n') || undefined;
+  if (results.some((x) => !x.ok)) showBanner(first, remedy);
+  else showResult(first, remedy);
+}
+
+/* ---------------------------- profile + cwd ---------------------------- */
 
 /** Re-read providers and their health after the setup screen changed them. */
 async function reloadProfiles() {
@@ -407,7 +521,6 @@ async function setCwd(dir) {
 async function refreshEnv() {
   const info = await bridge.envInfo({ cwd: state.cwd });
   if (!info.ok) return;
-  state.env = info;
   const atHome = info.projectRoot === state.home;
   dom.envProject.textContent = atHome
     ? 'Home folder'
@@ -415,6 +528,7 @@ async function refreshEnv() {
       ? `${info.projectName} ⟩ ${info.worktreeName}`
       : info.projectName;
   dom.envParent.textContent = atHome ? '~' : tilde(info.parentDir);
+  dom.envParent.title = atHome ? '' : info.parentDir || '';
   dom.envBranch.textContent = info.branch || 'not a git repo';
   dom.slBranch.textContent = info.branch ? `⑂ ${info.branch}` : '';
 }

@@ -40,6 +40,7 @@
     { id: 'compress-archived', label: 'Compress archived chats', group: 'Tidy up', default: '' },
     { id: 'worktrees', label: 'Clean up worktrees', group: 'Tidy up', default: '' },
     { id: 'providers', label: 'Providers', group: 'App', default: 'CmdOrCtrl+,' },
+    { id: 'sync-setup', label: 'Sync setup to all providers', group: 'App', default: '' },
     { id: 'shortcuts', label: 'Keyboard shortcuts', group: 'App', default: 'CmdOrCtrl+/' },
   ];
   const BY_ID = new Map(COMMANDS.map((c) => [c.id, c]));

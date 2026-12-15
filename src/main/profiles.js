@@ -16,14 +16,17 @@
  * on macOS read at start time from a Keychain item you name. Secrets never reach the renderer.
  *
  * Each provider can keep its own CLAUDE_CONFIG_DIR, so its history and login
- * stay apart, and can borrow the MCP servers and plugin settings of the
- * default config so both offer the same connectors.
+ * stay apart, and can take a copy of your setup from ~/.claude (instructions,
+ * skills, plugins, MCP servers, settings): see setup-sync.js.
  */
 
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { readJson, writeJson } = require('./json-file');
+const setupSync = require('./setup-sync');
+const { dataDir } = require('./platform');
 
 const HOME = os.homedir();
 const DEFAULT_CONFIG_DIR = path.join(HOME, '.claude');
@@ -82,16 +85,6 @@ function electron() {
   }
 }
 
-function dataDir() {
-  const app = electron()?.app;
-  try {
-    if (app) return app.getPath('userData');
-  } catch {
-    /* not ready: fall through */
-  }
-  return require('./platform').fallbackDataDir();
-}
-
 const PROVIDERS_FILE = () => path.join(dataDir(), 'providers.json');
 
 const DEFAULTS = [{ id: 'ai', label: 'claude.ai', type: 'claude-ai', configDir: DEFAULT_CONFIG_DIR, fields: {} }];
@@ -100,18 +93,14 @@ let cache = null;
 
 function readProviders() {
   if (cache) return cache;
-  try {
-    const list = JSON.parse(fs.readFileSync(PROVIDERS_FILE(), 'utf8'));
-    cache = Array.isArray(list) && list.length ? list : DEFAULTS.map((p) => ({ ...p }));
-  } catch {
-    cache = DEFAULTS.map((p) => ({ ...p }));
-  }
+  const list = readJson(PROVIDERS_FILE(), null);
+  cache = Array.isArray(list) && list.length ? list : DEFAULTS.map((p) => ({ ...p }));
   return cache;
 }
 
+/** Written at mode 600: the file holds encrypted secrets and Keychain item names. */
 function writeProviders(list) {
-  fs.mkdirSync(dataDir(), { recursive: true });
-  fs.writeFileSync(PROVIDERS_FILE(), JSON.stringify(list, null, 2), { mode: 0o600 });
+  writeJson(PROVIDERS_FILE(), list, { mode: 0o600, indent: 2 });
   cache = list;
 }
 
@@ -153,60 +142,12 @@ function secretOf(provider) {
 
 /* ------------------------------- sharing ------------------------------- */
 
-function readJsonOr(file, fallback) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return fallback;
-  }
-}
-
-/** Write JSON at mode 600: these files can carry MCP server tokens. */
-function writePrivateJson(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(data, null, 2), { mode: 0o600 });
-  try {
-    fs.chmodSync(file, 0o600);
-  } catch {
-    /* best effort */
-  }
-}
-
-/**
- * Copy the default config's MCP servers and plugin settings into a provider's
- * own config folder, and return the CLI flags that load them.
- */
-function shareDefaultConfig(configDir) {
-  const warnings = [];
-  const extraArgs = {};
-  const main = readJsonOr(path.join(HOME, '.claude.json'), null);
-  if (main) {
-    const file = path.join(configDir, 'shared-mcp.json');
-    writePrivateJson(file, { mcpServers: main.mcpServers ?? {} });
-    extraArgs['mcp-config'] = file;
-  } else {
-    warnings.push('Could not copy MCP servers from ~/.claude.json; starting without them.');
-  }
-  // Returned as an object, not a --settings file: the SDK's own `settings`
-  // option replaces that flag, so the runner merges the two into one.
-  const settings = readJsonOr(path.join(DEFAULT_CONFIG_DIR, 'settings.json'), null);
-  const shared = {};
-  if (settings) {
-    for (const key of ['enabledPlugins', 'extraKnownMarketplaces', 'pluginConfigs']) {
-      if (key in settings) shared[key] = settings[key];
-    }
-  } else {
-    warnings.push('Could not copy plugin settings from ~/.claude/settings.json; starting without them.');
-  }
-  return { extraArgs, settings: shared, warnings };
-}
-
 /**
  * A subscription login must not be sent to another endpoint. If the config's
  * settings.json routes requests elsewhere, refuse rather than leak it.
  */
 function redirectIn(configDir) {
-  const env = readJsonOr(path.join(configDir, 'settings.json'), {})?.env || {};
+  const env = readJson(path.join(configDir, 'settings.json'), {})?.env || {};
   return env.ANTHROPIC_BASE_URL || (env.ANTHROPIC_AUTH_TOKEN ? 'a token set in settings.json' : '');
 }
 
@@ -228,10 +169,44 @@ function getProvider(id) {
 }
 
 /**
+ * The given provider ids, keeping the first of each config folder. Providers
+ * that share a folder share one history, so it is listed or counted once.
+ * Unknown ids are dropped.
+ */
+function uniqueByConfigDir(ids) {
+  const seen = new Set();
+  return ids.filter((id) => {
+    const provider = getProvider(id);
+    if (!provider) return false;
+    const dir = configDirOf(provider);
+    if (seen.has(dir)) return false;
+    seen.add(dir);
+    return true;
+  });
+}
+
+/** Auto-sync times are written to providers.json at most this often per provider. */
+const RECORD_EVERY_MS = 60_000;
+const lastRecorded = new Map();
+
+/** Remember when a provider was last synced. A failed write only loses the time. */
+function recordSynced(id, at) {
+  lastRecorded.set(id, at);
+  try {
+    const list = readProviders().map((p) => (p.id === id ? { ...p, sync: { ...setupSync.optionsOf(p), lastSyncedAt: at } } : p));
+    writeProviders(list);
+  } catch (err) {
+    console.error(`[providers] could not record the sync time for ${id}: ${err.message}`);
+  }
+}
+
+/**
  * Build the child env and CLI flags for a provider. Throws ProfileError with a
  * remedy when it cannot run. `check` only validates: no files are written.
+ * `sync: false` builds everything but copies nothing, even for a provider
+ * that syncs automatically: for helper runs that load no setup.
  */
-function resolveProfile(id, { check = false } = {}) {
+function resolveProfile(id, { check = false, sync = true } = {}) {
   const provider = getProvider(id);
   if (!provider) throw new ProfileError(`Unknown provider "${id}".`, { remedy: 'Open Providers… to set it up.' });
   const f = provider.fields || {};
@@ -246,6 +221,9 @@ function resolveProfile(id, { check = false } = {}) {
     if (!value) throw new ProfileError(`${provider.label}: ${what} is not set.`, { remedy: 'Open Providers… to finish setting it up.' });
     return value;
   };
+  // The health check runs on every providers list: it only asks whether a
+  // secret is set, without decrypting it or calling `security` for each one.
+  const secret = () => (check ? (provider.secret || provider.keychainItem ? 'set' : '') : secretOf(provider));
 
   switch (provider.type) {
     case 'claude-ai': {
@@ -258,7 +236,7 @@ function resolveProfile(id, { check = false } = {}) {
       break;
     }
     case 'api-key':
-      env.ANTHROPIC_API_KEY = need(secretOf(provider), 'the API key');
+      env.ANTHROPIC_API_KEY = need(secret(), 'the API key');
       break;
     case 'bedrock':
       env.CLAUDE_CODE_USE_BEDROCK = '1';
@@ -272,7 +250,7 @@ function resolveProfile(id, { check = false } = {}) {
       break;
     case 'gateway':
       env.ANTHROPIC_BASE_URL = need(f.baseUrl, 'the base URL');
-      env.ANTHROPIC_AUTH_TOKEN = need(secretOf(provider), 'the token');
+      env.ANTHROPIC_AUTH_TOKEN = need(secret(), 'the token');
       if (f.headers) env.ANTHROPIC_CUSTOM_HEADERS = f.headers;
       if (f.disableBetas) env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS = '1';
       break;
@@ -288,10 +266,18 @@ function resolveProfile(id, { check = false } = {}) {
 
   let extraArgs = {};
   let settings = {};
-  let warnings = [];
-  if (provider.shareConnectors && configDir !== DEFAULT_CONFIG_DIR) {
-    fs.mkdirSync(configDir, { recursive: true });
-    ({ extraArgs, settings, warnings } = shareDefaultConfig(configDir));
+  const warnings = [];
+  if (configDir !== DEFAULT_CONFIG_DIR) {
+    // Your setup from ~/.claude: copied again now when the provider syncs
+    // automatically, else loaded as it was last synced.
+    const { mode, parts, lastSyncedAt } = setupSync.optionsOf(provider);
+    if (mode === 'auto' && sync) {
+      const result = setupSync.syncSetup(configDir, parts, { defaultDir: DEFAULT_CONFIG_DIR, home: HOME });
+      warnings.push(...result.warnings);
+      const last = Math.max(lastSyncedAt || 0, lastRecorded.get(provider.id) || 0);
+      if (result.ok && result.at - last >= RECORD_EVERY_MS) recordSynced(provider.id, result.at);
+    }
+    ({ extraArgs, settings } = setupSync.syncedFlags(configDir, parts));
   }
   return { profile, env, extraArgs, settings, warnings };
 }
@@ -336,7 +322,7 @@ function describeProviders() {
     type: p.type,
     configDir: configDirOf(p),
     fields: { ...(p.fields || {}) },
-    shareConnectors: Boolean(p.shareConnectors),
+    sync: setupSync.optionsOf(p),
     keychainItem: p.keychainItem || '',
     hasStoredSecret: Boolean(p.secret),
   }));
@@ -361,7 +347,9 @@ function saveProvider(input) {
   existing.label = label;
   existing.type = input.type;
   existing.configDir = input.configDir ? path.resolve(String(input.configDir).replace(/^~(?=$|[\\/])/, HOME)) : DEFAULT_CONFIG_DIR;
-  existing.shareConnectors = Boolean(input.shareConnectors);
+  // A save that says nothing about syncing keeps the choices it had.
+  existing.sync = input.sync ? setupSync.cleanOptions(input.sync, setupSync.optionsOf(existing)) : setupSync.optionsOf(existing);
+  delete existing.shareConnectors;
   existing.keychainItem = String(input.keychainItem || '').trim();
   const fields = {};
   for (const [key, value] of Object.entries(input.fields || {})) {
@@ -376,6 +364,23 @@ function saveProvider(input) {
   writeProviders(list);
   return existing.id;
 }
+
+/**
+ * Copy the chosen parts of ~/.claude into a provider's own folder now, and
+ * remember when. Providers on the default folder have nothing to sync.
+ * @returns {{ ok: boolean, copied: string[], skipped: string[], warnings: string[], at: number, label: string }}
+ */
+function syncProvider(id) {
+  const provider = getProvider(id);
+  if (!provider) throw new ProfileError(`Unknown provider "${id}".`);
+  const { parts } = setupSync.optionsOf(provider);
+  const result = setupSync.syncSetup(configDirOf(provider), parts, { defaultDir: DEFAULT_CONFIG_DIR, home: HOME });
+  if (result.ok) recordSynced(id, result.at);
+  return { ...result, label: provider.label };
+}
+
+/** Providers with a folder of their own: the ones a sync applies to. */
+const syncableProviders = () => listProfiles().filter((p) => p.configDir !== DEFAULT_CONFIG_DIR);
 
 function deleteProvider(id) {
   const list = readProviders().filter((p) => p.id !== id);
@@ -437,10 +442,13 @@ module.exports = {
   resolveProfile,
   configDirOf,
   getProvider,
+  uniqueByConfigDir,
   modelFor,
   describeProviders,
   saveProvider,
   deleteProvider,
+  syncProvider,
+  syncableProviders,
   discoverConfigDirs,
   parseEnvFile,
 };
