@@ -13,21 +13,22 @@ function handleConversationEvent(event) {
       const wasNew = !state.activeSessionId;
       state.activeSessionId = event.sessionId;
       if (wasNew && state.mcpOff.pending) {
-        state.mcpOff[offKey()] = state.mcpOff.pending;
+        state.mcpOff[chatKey()] = state.mcpOff.pending;
         bridge.setPrefs({ mcpOff: state.mcpOff });
       }
-      if (wasNew && state.chatModels.pending) state.chatModels[offKey()] = state.chatModels.pending;
-      if (wasNew && state.subChatParent) linkSubChat(offKey(), state.subChatParent);
+      if (wasNew && state.chatModels.pending) state.chatModels[chatKey()] = state.chatModels.pending;
+      if (wasNew && state.subChatParent) linkSubChat(chatKey(), state.subChatParent);
       state.subChatParent = null;
       delete state.mcpOff.pending;
       delete state.chatModels.pending;
       // A chat started on the defaults records them too, so a later change
       // of default for another chat does not move this one to a new model.
-      if (!state.chatModels[offKey()]) state.chatModels[offKey()] = { model: state.chosenModel, effort: state.effort };
+      if (!state.chatModels[chatKey()]) state.chatModels[chatKey()] = { model: state.chosenModel, effort: state.effort };
       bridge.setPrefs({ chatModels: state.chatModels });
       state.model = event.model;
       state.toolCount = event.toolCount;
       state.connectors = event.mcpServers || [];
+      rememberSlashNames(currentProfileId(), event.slashCommands);
       renderConnectors();
       renderStatusLine();
       renderModelPicker();
@@ -47,6 +48,17 @@ function handleConversationEvent(event) {
       state.bgTasks = event.tasks || [];
       renderBackgroundTasks();
       updateNotFinalMarker();
+      // A chat on screen listed only for its background tasks leaves the list once they end.
+      if (state.onScreenBg && !onScreenBgRunning()) {
+        state.onScreenBg = null;
+        renderSessions();
+      }
+      break;
+    case 'commands':
+      rememberCommands(currentProfileId(), event.commands);
+      break;
+    case 'command-output':
+      addCommandOutput(event.text, lane);
       break;
     case 'delta':
       addDelta(lane, event.channel, event.text);
@@ -70,6 +82,28 @@ function handleConversationEvent(event) {
     case 'task-result':
       addTaskResult(event);
       break;
+    case 'peer-message':
+      // Another session wrote to this chat; the CLI answers it as a turn of its own.
+      sealStream(lane);
+      appendTurn(lane, quotedCard(event.name ? `From ${event.name}` : 'From another session', event.text || ''));
+      if (lane === MAIN_LANE && !state.busy) {
+        startTurnGroup(MAIN_LANE);
+        setBusy(true);
+      }
+      autoScroll();
+      break;
+    case 'rate-limit':
+      if (typeof handleRateLimit === 'function') handleRateLimit(event);
+      break;
+    case 'compact':
+      if (typeof handleCompactEvent === 'function') handleCompactEvent(event);
+      break;
+    case 'peer-hold':
+      if (typeof handleHeldPeerMessage === 'function') handleHeldPeerMessage(event);
+      break;
+    case 'peer-hold-settled':
+      if (typeof handleHeldPeerSettled === 'function') handleHeldPeerSettled(event);
+      break;
     case 'sub-chat-proposal':
       addSubChatProposal(event);
       if (!document.hasFocus() && !state.replayingBuffer) notify('Claude needs your OK', `${currentTitle()}: start a sub-chat?`);
@@ -90,20 +124,10 @@ function handleConversationEvent(event) {
       // A stop already said "Stopped."; the SDK's matching error result adds nothing.
       if (event.text && !state.stopping) addNotice(event.text, event.isError ? 'error' : 'info');
       state.stopping = false;
-      // The SDK reports the chat's running total; the footer shows this turn's share.
-      if (typeof event.costUsd === 'number') {
-        const turnCost = Math.max(0, event.costUsd - state.lastCost);
-        state.lastCost = event.costUsd;
-        state.totalCost = event.lifetimeCostUsd ?? event.costUsd;
-        addTurnFooter({ ...event, costUsd: turnCost });
-        if (!event.spent) {
-          recordSpend(turnCost, event.usage, {
-            kind: 'chat', model: state.model, chatKey: state.activeSessionId ? `${state.activeProfileId || state.profileId}:${state.activeSessionId}` : null, title: currentTitle(),
-          });
-        }
-        renderSpend();
-      } else {
-        addTurnFooter(event);
+      {
+        // The footer shows this turn's share of the chat's running total.
+        const turnCost = applyTurnCost(state, event, currentTitle());
+        addTurnFooter(turnCost === null ? event : { ...event, costUsd: turnCost });
       }
       finishTurnGroup(MAIN_LANE, event.durationMs);
       markIfNotFinal();
@@ -148,33 +172,40 @@ function handleConversationEvent(event) {
 
 bridge.onConversationEvent(routeConversationEvent);
 
-bridge.onMenuCommand((command) => {
-  if (command === 'review-stale') promptStale({ manual: true });
-  if (command === 'show-archived') toggleArchived();
-  if (command === 'new-chat') newChat({ keepFolder: true });
-  else if (command === 'pick-folder') pickFolder();
-  else if (command === 'interrupt') stop();
-  else if (command === 'toggle-sidebar') toggleSidebar();
-  else if (command === 'toggle-panel') togglePanel();
-  else if (command === 'toggle-theme') toggleTheme();
-  else if (command === 'follow-system-theme') followSystemTheme();
-  else if (command === 'mode-recent') setSidebarMode('recent');
-  else if (command === 'mode-project') setSidebarMode('project');
-  else if (command === 'mode-group') setSidebarMode('group');
-  else if (command === 'providers') openProviders(state.profileId);
-  else if (command === 'compress-archived') compressSessions(state.sessions.filter(isArchived));
-  else if (command === 'worktrees') openWorktrees();
-  else if (command === 'collapse-sidebar') collapseSidebar();
-  else if (command === 'expand-groups') expandGroups();
-  else if (command === 'collapse-steps') setTranscriptOpen(false);
-  else if (command === 'expand-steps') setTranscriptOpen(true);
-  else if (command === 'compact') compactChat();
-  else if (command === 'focus-input') dom.input.focus();
-  else if (command === 'search-chats') {
+/** What each menu command does: one entry per command in `Shortcuts.COMMANDS`. */
+const MENU_COMMANDS = {
+  'new-chat': () => newChat({ keepFolder: true }),
+  'pick-folder': () => pickFolder(),
+  interrupt: () => stop(),
+  compact: () => compactChat(),
+  'focus-input': () => dom.input.focus(),
+  'search-chats': () => {
     dom.sessionSearch.focus();
     dom.sessionSearch.select();
-  } else if (command === 'shortcuts') openShortcuts();
-});
+  },
+  'toggle-sidebar': () => toggleSidebar(),
+  'toggle-panel': () => togglePanel(),
+  'toggle-theme': () => toggleTheme(),
+  'follow-system-theme': () => followSystemTheme(),
+  'mode-recent': () => setSidebarMode('recent'),
+  'mode-project': () => setSidebarMode('project'),
+  'mode-group': () => setSidebarMode('group'),
+  'collapse-sidebar': () => collapseSidebar(),
+  'expand-groups': () => expandGroups(),
+  'show-archived': () => toggleArchived(),
+  'collapse-steps': () => setTranscriptOpen(false),
+  'expand-steps': () => setTranscriptOpen(true),
+  'review-stale': () => openTidyUp(),
+  'compress-archived': () => compressSessions(state.sessions.filter(isArchived)),
+  worktrees: () => openWorktrees(),
+  providers: () => openProviders(state.profileId),
+  'sync-setup': () => syncSetupToAll(),
+  shortcuts: () => openShortcuts(),
+};
+// A command added to the registry without a handler here would do nothing from the menu.
+for (const { id } of Shortcuts.COMMANDS) if (!MENU_COMMANDS[id]) console.warn(`No handler for the menu command "${id}".`);
+
+bridge.onMenuCommand((command) => MENU_COMMANDS[command]?.());
 
 async function pickFolder() {
   const result = await bridge.pickFolder({ defaultPath: state.cwd });
@@ -215,7 +246,10 @@ dom.input.addEventListener('input', () => {
   resizeInput();
   saveDraft(dom.input.value);
 });
+wireSlashPopup();
 dom.input.addEventListener('keydown', (e) => {
+  // While the / popup is open, its keys complete a command instead of sending.
+  if (slashKeydown(e)) return;
   if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
     e.preventDefault();
     send();
@@ -248,39 +282,84 @@ dom.mcpRefresh.addEventListener('click', refreshConnectors);
 dom.compactBtn.addEventListener('click', compactChat);
 dom.modelSelect.addEventListener('change', (e) => chooseModel({ model: e.target.value }));
 dom.effortSelect.addEventListener('change', (e) => chooseModel({ effort: e.target.value }));
-dom.compactAtSelect.addEventListener('change', (e) => {
-  state.compactAt = e.target.value ? Number(e.target.value) : null;
-  bridge.setPrefs({ compactAt: state.compactAt });
-  maybeNudgeCompact();
-});
-dom.subagentUseSelect.addEventListener('change', (e) => {
-  bridge.setPrefs({ subagentUse: e.target.value });
-});
-dom.subagentsWaitSelect.addEventListener('change', (e) => {
-  bridge.setPrefs({ subagentsWait: e.target.value === 'wait' });
-});
-dom.coldCompactSelect.addEventListener('change', (e) => {
-  state.coldCompact = e.target.value === 'on';
-  bridge.setPrefs({ coldCompact: state.coldCompact });
-});
-dom.topicCheckSelect.addEventListener('change', (e) => {
-  state.topicCheck = e.target.value;
-  bridge.setPrefs({ topicCheck: state.topicCheck });
-});
-dom.autoReviewSelect.addEventListener('change', (e) => {
-  state.autoReview = e.target.value;
-  bridge.setPrefs({ autoReview: state.autoReview });
-});
-dom.subagentSelect.addEventListener('change', (e) => {
-  state.subagentModel = e.target.value;
-  bridge.setPrefs({ subagentModel: state.subagentModel });
-});
 dom.modelSelect.addEventListener('focus', loadModels);
-dom.keepAwake.addEventListener('click', async () => {
-  const result = await bridge.keepAwake({ on: !state.keepAwake });
-  state.keepAwake = Boolean(result.on);
+
+/**
+ * The settings picked from a select in the panel. `key` names the pref, and
+ * the state field too when `inState`; `load` reads the pref with its default,
+ * `write` turns the value into the option to show, `read` turns it back.
+ * `custom` labels an option for a value set by hand in prefs.json.
+ */
+const SELECT_SETTINGS = [
+  {
+    el: dom.compactAtSelect,
+    key: 'compactAt',
+    inState: true,
+    load: (v) => (v === undefined ? 200000 : v),
+    write: (v) => (v ? String(v) : ''),
+    read: (s) => (s ? Number(s) : null),
+    custom: (v) => `${formatTokens(v)} tokens`,
+    then: () => maybeNudgeCompact(),
+  },
+  { el: dom.subagentSelect, key: 'subagentModel', inState: true, load: (v) => v || 'auto' },
+  { el: dom.autoReviewSelect, key: 'autoReview', inState: true, load: (v) => v || 'turn' },
+  { el: dom.topicCheckSelect, key: 'topicCheck', inState: true, load: (v) => v || 'on' },
+  {
+    el: dom.coldCompactSelect,
+    key: 'coldCompact',
+    inState: true,
+    load: (v) => v !== false,
+    write: (v) => (v ? 'on' : 'off'),
+    read: (s) => s === 'on',
+  },
+  {
+    el: dom.subagentsWaitSelect,
+    key: 'subagentsWait',
+    load: (v) => v !== false,
+    write: (v) => (v ? 'wait' : 'background'),
+    read: (s) => s === 'wait',
+  },
+  { el: dom.subagentUseSelect, key: 'subagentUse', load: (v) => v || 'needed' },
+  {
+    el: document.getElementById('keep-idle-select'),
+    key: 'keepIdle',
+    inState: true,
+    load: (v) => v || '15',
+    then: () => applyKeepIdle(),
+  },
+];
+
+for (const setting of SELECT_SETTINGS) {
+  setting.el.addEventListener('change', (e) => {
+    const value = setting.read ? setting.read(e.target.value) : e.target.value;
+    if (setting.inState) state[setting.key] = value;
+    bridge.setPrefs({ [setting.key]: value });
+    setting.then?.();
+  });
+}
+
+/** Start-up: each setting from prefs into state and onto its select. */
+function loadSelectSettings(prefs) {
+  for (const setting of SELECT_SETTINGS) {
+    const value = setting.load(prefs[setting.key]);
+    if (setting.inState) state[setting.key] = value;
+    const shown = setting.write ? setting.write(value) : value;
+    if (setting.custom && ![...setting.el.options].some((o) => o.value === shown)) {
+      setting.el.add(new Option(setting.custom(value), shown), 0);
+    }
+    setting.el.value = shown;
+  }
+}
+
+function renderKeepAwake(on) {
+  state.keepAwake = Boolean(on);
   dom.keepAwake.classList.toggle('on', state.keepAwake);
   dom.keepAwake.setAttribute('aria-checked', String(state.keepAwake));
+}
+
+dom.keepAwake.addEventListener('click', async () => {
+  const result = await bridge.keepAwake({ on: !state.keepAwake });
+  renderKeepAwake(result.on);
   bridge.setPrefs({ keepAwake: state.keepAwake });
 });
 dom.attachBtn.addEventListener('click', async () => {
@@ -406,8 +485,7 @@ function applyPlatform() {
   state.sidebarMode = SIDEBAR_MODES.has(boot.sidebarMode) ? boot.sidebarMode : 'recent';
   state.collapsedProjects = new Set(boot.collapsedProjects || []);
   state.collapsedParents = new Set(boot.collapsedParents || []);
-  state.groups = normalizeGroups(boot.groups || []);
-  state.collapsedGroups = new Set(boot.collapsedGroups || []);
+  state.groups = Groups.normalizeGroups(boot.groups || []);
   state.openRows = new Set(boot.openRows || []);
   state.showArchived = Boolean(boot.showArchived);
   state.archived = new Set(boot.archived || []);
@@ -422,26 +500,10 @@ function applyPlatform() {
   state.effort = state.defaultEffort = boot.effort || null;
   state.chatModels = boot.chatModels || {};
   state.chatTools = boot.chatTools || {};
-  state.compactAt = boot.compactAt === undefined ? 200000 : boot.compactAt;
-  state.subagentModel = boot.subagentModel || 'auto';
-  state.autoReview = boot.autoReview || 'turn';
-  state.topicCheck = boot.topicCheck || 'on';
-  state.coldCompact = boot.coldCompact !== false;
+  loadSelectSettings(boot);
   state.permissionMode = boot.permissionMode || 'default';
   dom.permissionMode.value = state.permissionMode;
   renderStatusLine();
-  dom.subagentsWaitSelect.value = boot.subagentsWait === false ? 'background' : 'wait';
-  dom.subagentUseSelect.value = boot.subagentUse || 'needed';
-  dom.coldCompactSelect.value = state.coldCompact ? 'on' : 'off';
-  dom.topicCheckSelect.value = state.topicCheck;
-  dom.autoReviewSelect.value = state.autoReview;
-  const compactValue = state.compactAt ? String(state.compactAt) : '';
-  // A size set by hand in prefs.json gets its own entry rather than showing the wrong one.
-  if (![...dom.compactAtSelect.options].some((o) => o.value === compactValue)) {
-    dom.compactAtSelect.add(new Option(`${formatTokens(state.compactAt)} tokens`, compactValue), 0);
-  }
-  dom.compactAtSelect.value = compactValue;
-  dom.subagentSelect.value = state.subagentModel;
   state.desktopArchiveSeen = new Set(boot.desktopArchiveSeen || []);
   state.desktopGroupsSeen = new Set(boot.desktopGroupsSeen || []);
   state.archiveDecisions = boot.archiveDecisions || {};
@@ -453,12 +515,7 @@ function applyPlatform() {
   if (boot.sidebarHidden) dom.app.classList.add('sidebar-hidden');
   if (boot.panelHidden) dom.app.classList.add('panel-hidden');
   layoutPanes();
-  if (boot.keepAwake) {
-    const result = await bridge.keepAwake({ on: true });
-    state.keepAwake = Boolean(result.on);
-    dom.keepAwake.classList.toggle('on', state.keepAwake);
-    dom.keepAwake.setAttribute('aria-checked', String(state.keepAwake));
-  }
+  if (boot.keepAwake) renderKeepAwake((await bridge.keepAwake({ on: true })).on);
 
   const preferred =
     state.profiles.find((p) => p.id === boot.lastProfile && p.ok) ||

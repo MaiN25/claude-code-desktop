@@ -3,21 +3,21 @@
 
 /* ------------------------------- panel ------------------------------- */
 
-/** Fixed colours per context category, so the bar and list always agree. */
+/** The colour of each context category, a `--ctx-*` variable per theme in styles.css. */
 const CTX_COLORS = {
-  Messages: '#5b8def',
-  'MCP tools': '#d97757',
-  'System tools': '#5bb98c',
-  'System prompt': '#8d8578',
-  Skills: '#8d8578',
-  'Memory files': '#8d8578',
-  'MCP server instructions': '#8d8578',
-  'Since last update': '#9b7fd4',
-  'Autocompact buffer': '#4a4740',
-  'Free space': '#3a3832',
+  Messages: 'messages',
+  'MCP tools': 'mcp-tools',
+  'System tools': 'system-tools',
+  'System prompt': 'setup',
+  Skills: 'setup',
+  'Memory files': 'setup',
+  'MCP server instructions': 'setup',
+  'Since last update': 'recent',
+  'Autocompact buffer': 'buffer',
+  'Free space': 'free',
 };
 const ctxColor = (row) =>
-  CTX_COLORS[row.name] || (row.kind === 'free' ? '#3a3832' : row.kind === 'buffer' ? '#4a4740' : '#7a746c');
+  `var(--ctx-${CTX_COLORS[row.name] || (row.kind === 'free' ? 'free' : row.kind === 'buffer' ? 'buffer' : 'other')})`;
 
 function renderContextUsage() {
   const usage = state.contextUsage;
@@ -32,11 +32,7 @@ function renderContextUsage() {
     return;
   }
 
-  // The SDK reports these in camelCase; the snake_case spelling is kept as a
-  // fallback in case an older agent-sdk is installed.
-  const max = usage.rawMaxTokens ?? usage.raw_max_tokens ?? usage.maxTokens ?? usage.max_tokens ?? 1;
-  const total = usage.totalTokens ?? usage.total_tokens ?? 0;
-  const pct = typeof usage.percentage === 'number' ? usage.percentage : Math.round((total / max) * 100);
+  const { total, max, pct } = Spend.contextNumbers(usage);
   dom.ctxPct.textContent = `${pct}% used`;
   dom.ctxTokens.textContent = `${formatTokens(total)} / ${formatTokens(max)}`;
   if (usage.model && !state.model) state.model = usage.model;
@@ -92,23 +88,11 @@ async function refreshContextUsage(detail = 'summary') {
 /** Share of the auto-compact point at which a chat is offered a compaction. */
 const NUDGE_AT = 0.7;
 
-function contextPercent() {
-  const usage = state.contextUsage;
-  if (!usage || usage.error) return null;
-  if (typeof usage.percentage === 'number') return usage.percentage;
-  const max = usage.maxTokens ?? usage.max_tokens;
-  const total = usage.totalTokens ?? usage.total_tokens;
-  return max && typeof total === 'number' ? Math.round((total / max) * 100) : null;
-}
-
 /** Tokens in context now, and where auto-compact runs: the window, or the earlier point set here. */
 function compactProgress() {
-  const usage = state.contextUsage;
-  if (!usage || usage.error) return null;
-  const max = usage.maxTokens ?? usage.max_tokens;
-  const total = usage.totalTokens ?? usage.total_tokens;
-  if (!max || typeof total !== 'number') return null;
-  return { total, at: state.compactAt ? Math.min(max, state.compactAt) : max };
+  const n = Spend.contextNumbers(state.contextUsage);
+  if (!n?.window) return null;
+  return { total: n.total, at: state.compactAt ? Math.min(n.window, state.compactAt) : n.window };
 }
 
 /**
@@ -125,29 +109,20 @@ function maybeNudgeCompact() {
   }
   if (state.nudged || state.busy) return;
   state.nudged = true;
-  const card = node('div', 'notice nudge');
-  const text = node('span');
-  text.textContent = `This chat holds ${formatTokens(p.total)} tokens, and every turn re-sends them. Compact it, or start a new chat for a new task.`;
-  const compactNow = node('button', 'btn btn-sm btn-accent');
-  compactNow.textContent = 'Compact now';
-  compactNow.addEventListener('click', () => {
-    card.remove();
-    compactChat();
-  });
-  const fresh = node('button', 'btn btn-sm');
-  fresh.textContent = 'New chat';
-  fresh.addEventListener('click', () => newChat({ keepFolder: true }));
-  card.append(text, compactNow, fresh);
-  appendTurn(MAIN_LANE, card);
+  nudgeCard('', `This chat holds ${formatTokens(p.total)} tokens, and every turn re-sends them. Compact it, or start a new chat for a new task.`, [
+    { label: 'Compact now', accent: true, run: () => compactChat() },
+    // Kept: the card goes with this chat, which may carry on in the background.
+    { label: 'New chat', keep: true, run: () => newChat({ keepFolder: true }) },
+  ]);
 }
 
-async function compactChat() {
+/** Compact the open chat; `instructions` (from `/compact <text>`) steer the summary. */
+async function compactChat(instructions) {
   if (!state.conversationId || state.busy) return;
-  const result = await bridge.compact({ conversationId: state.conversationId });
-  if (result.ok) {
-    setBusy(true);
-    addNotice('Compacting session…');
-  }
+  const text = typeof instructions === 'string' ? instructions.trim() : '';
+  const result = await bridge.compact({ conversationId: state.conversationId, ...(text ? { instructions: text } : {}) });
+  // The 'compact' events draw the progress card (handleCompactEvent).
+  if (result.ok) setBusy(true);
 }
 
 /* ------------------------- model and effort ------------------------- */
@@ -190,12 +165,12 @@ function renderModelPicker() {
 }
 
 async function loadModels() {
-  const current = state.activeProfileId || state.profileId;
+  const current = currentProfileId();
   // Each provider has its own list; reload after a switch instead of showing the last one's.
   if (!state.conversationId || (state.models.length && state.modelsFor === current)) return;
   const result = await bridge.listModels({ conversationId: state.conversationId });
   if (result.ok && result.models.length) {
-    state.modelsFor = state.activeProfileId || state.profileId;
+    state.modelsFor = currentProfileId();
     state.models = result.models;
     renderModelPicker();
   }
@@ -203,7 +178,7 @@ async function loadModels() {
 
 /** Put this chat's own model and effort in the pickers, or the defaults for one never set. */
 function useChatModel() {
-  const saved = state.activeSessionId ? state.chatModels[offKey()] : null;
+  const saved = state.activeSessionId ? state.chatModels[chatKey()] : null;
   state.chosenModel = saved ? saved.model || null : state.defaultModel;
   state.effort = saved ? saved.effort || null : state.defaultEffort;
   renderModelPicker();
@@ -237,15 +212,15 @@ const STATUS_CLASS = (status) => {
   return '';
 };
 
-/**
+/*
  * Connectors a chat has switched off, by chat key; `new` holds the set new
  * chats start with. Every connector loaded is tool definitions in the context
  * of every turn, so a chat that needs two of fifteen should load two.
+ *
+ * A chat with no session id yet keeps its choices under `pending`, moved to
+ * its real key at init, so they never overwrite the default for new chats.
  */
-const offKey = () => (state.activeSessionId ? `${state.activeProfileId || state.profileId}:${state.activeSessionId}` : 'new');
-// A chat with no session id yet keeps its choices under `pending`, moved to
-// its real key at init, so they never overwrite the default for new chats.
-const choiceKey = () => (offKey() === 'new' ? 'pending' : offKey());
+const choiceKey = () => (chatKey() === 'new' ? 'pending' : chatKey());
 const offSet = (key = choiceKey()) => new Set(state.mcpOff[key] || state.mcpOff.new || []);
 
 async function setConnector(name, enabled) {
@@ -260,33 +235,41 @@ async function setConnector(name, enabled) {
   refreshConnectors();
 }
 
+/*
+ * Connector views: the panel list and, when open, the Connectors sheet. Both
+ * draw from state.connectors, so any change re-renders both, and the popover
+ * of whichever row is open.
+ */
+let connectorSheet = null; // { list, refreshBtn, loading }
+let connectorsBusy = false;
+let connectorNote = null; // { conversationId, text, error }: the last Refresh outcome
+let connectorPop = null; // { el, name, list, anchor, busy, result, listeners }
+
+const FAILING = new Set(['failed', 'needs-auth']);
+const REFRESH_TITLE = 'Reconnect failed connectors and check them again';
+const asConnector = (s) => (typeof s === 'string' ? { name: s, status: 'unknown' } : { ...s });
+
 function renderConnectors() {
-  dom.connectors.innerHTML = '';
+  dom.mcpRefresh.title = REFRESH_TITLE;
+  dom.mcpRefresh.setAttribute('aria-label', 'Refresh connectors');
+  renderConnectorList(dom.connectors, 'Start a chat to see connectors.');
+  if (connectorSheet && !connectorSheet.list.isConnected) connectorSheet = null;
+  if (connectorSheet) {
+    renderConnectorList(connectorSheet.list, connectorSheet.loading ? 'Checking connectors…' : 'No connectors in this chat.');
+  }
+  setConnectorsBusy(connectorsBusy);
+  if (connectorPop) fillConnectorPopover();
+}
+
+function renderConnectorList(box, empty) {
+  box.innerHTML = '';
   if (!state.connectors.length) {
-    dom.connectors.innerHTML = '<div class="panel-empty">Start a chat to see connectors.</div>';
+    box.appendChild(node('div', 'panel-empty')).textContent = empty;
+    appendConnectorNote(box);
     return;
   }
   const off = offSet();
-  for (const server of state.connectors) {
-    const row = node('div', 'panel-row');
-    const glyph = node('span', 'glyph');
-    glyph.textContent = (server.name || '?').slice(0, 1).toUpperCase();
-    const value = node('span', 'value');
-    value.textContent = server.name;
-    const disabled = off.has(server.name);
-    const chip = node('span', `status-chip ${disabled ? '' : STATUS_CLASS(server.status)}`);
-    chip.textContent = disabled ? 'off' : server.status || 'unknown';
-    const sw = node('button', `switch switch-sm${disabled ? '' : ' on'}`);
-    sw.setAttribute('role', 'switch');
-    sw.setAttribute('aria-checked', String(!disabled));
-    sw.setAttribute('aria-label', `${server.name} on in this chat`);
-    sw.title = 'On or off for this chat. Switching mid-chat re-sends the tool list uncached once.';
-    sw.addEventListener('click', () => setConnector(server.name, disabled));
-    row.append(glyph, value, chip, sw);
-    row.classList.toggle('dim', disabled);
-    row.title = server.source ? `${server.name} (${server.source})` : server.name;
-    dom.connectors.appendChild(row);
-  }
+  for (const server of state.connectors) box.appendChild(connectorRow(server, off.has(server.name), box));
   const foot = node('div', 'connector-foot');
   const remember = node('button', 'link-btn');
   remember.textContent = 'Use these for new chats';
@@ -299,17 +282,385 @@ function renderConnectors() {
   const count = node('span', 'muted small');
   count.textContent = `${state.connectors.length - off.size} of ${state.connectors.length} on`;
   foot.append(count, remember);
-  dom.connectors.appendChild(foot);
+  box.appendChild(foot);
+  appendConnectorNote(box);
 }
 
-async function refreshConnectors() {
-  if (!state.conversationId && !(await ensureConversation())) return;
-  const result = await bridge.getMcpStatus({ conversationId: state.conversationId });
-  if (!result.ok || !Array.isArray(result.servers) || !result.servers.length) return;
-  state.connectors = result.servers.map((s) =>
-    typeof s === 'string' ? { name: s, status: 'unknown' } : { name: s.name, status: s.status, source: s.source },
-  );
+function connectorRow(server, disabled, box) {
+  const row = node('div', 'panel-row connector-row');
+  const glyph = node('span', 'glyph');
+  glyph.textContent = (server.name || '?').slice(0, 1).toUpperCase();
+  // The name is a button: it opens the details popover, by mouse or keyboard.
+  const name = node('button', 'value connector-name');
+  name.type = 'button';
+  name.textContent = server.name;
+  name.title = `Details and reconnect${server.source ? ` (${server.source})` : ''}`;
+  name.setAttribute('aria-haspopup', 'dialog');
+  const open = connectorPop?.name === server.name && connectorPop.list === box;
+  name.setAttribute('aria-expanded', String(open));
+  if (open) connectorPop.anchor = name;
+  name.addEventListener('click', () => toggleConnectorPopover(name, box, server.name));
+  row.append(glyph, name, connectorChip(server, disabled), connectorSwitch(server.name, disabled));
+  row.classList.toggle('dim', disabled);
+  return row;
+}
+
+function connectorChip(server, disabled) {
+  const chip = node('span', `status-chip ${disabled ? '' : STATUS_CLASS(server.status)}`);
+  chip.textContent = disabled ? 'off' : server.status || 'unknown';
+  return chip;
+}
+
+function connectorSwitch(name, disabled) {
+  const sw = node('button', `switch switch-sm${disabled ? '' : ' on'}`);
+  sw.type = 'button';
+  sw.setAttribute('role', 'switch');
+  sw.setAttribute('aria-checked', String(!disabled));
+  sw.setAttribute('aria-label', `${name} on in this chat`);
+  sw.title = 'On or off for this chat. Switching mid-chat re-sends the tool list uncached once.';
+  sw.addEventListener('click', () => setConnector(name, disabled));
+  return sw;
+}
+
+function appendConnectorNote(box) {
+  const note = connectorNote;
+  if (!note || note.conversationId !== state.conversationId) return;
+  const line = node('div', `connector-note small${note.error ? ' error' : ''}`);
+  line.setAttribute('role', 'status');
+  line.textContent = note.text;
+  box.appendChild(line);
+}
+
+function noteConnectors(text, error = false) {
+  connectorNote = { conversationId: state.conversationId, text, error };
   renderConnectors();
+  // The sheet's line sits under a long list: bring it into view, or Refresh seems to do nothing.
+  connectorSheet?.list.querySelector('.connector-note')?.scrollIntoView({ block: 'nearest' });
+}
+
+/** Disable every Refresh button and spin its ↻ while a refresh runs. */
+function setConnectorsBusy(on) {
+  connectorsBusy = on;
+  for (const btn of [dom.mcpRefresh, connectorSheet?.refreshBtn]) {
+    if (!btn) continue;
+    if (!btn.querySelector('.spin-glyph')) btn.innerHTML = '<span class="spin-glyph" aria-hidden="true">↻</span>';
+    btn.disabled = on;
+    btn.classList.toggle('spinning', on);
+    btn.setAttribute('aria-busy', String(on));
+  }
+}
+
+/**
+ * Read live states into state.connectors, keeping every field the main
+ * process sends. A read that comes back after the open chat changed is
+ * dropped (`stale`). `keepOnEmpty` keeps the list when none come back, which
+ * happens while a chat is still starting.
+ */
+async function readConnectorStatus(conversationId, { keepOnEmpty = false } = {}) {
+  const result = await bridge.getMcpStatus({ conversationId });
+  if (conversationId !== state.conversationId) return { ok: false, stale: true };
+  if (!result?.ok || !Array.isArray(result.servers)) {
+    return { ok: false, error: result?.error || 'Could not read connector status.' };
+  }
+  if (result.servers.length || !keepOnEmpty) state.connectors = result.servers.map(asConnector);
+  return { ok: true, empty: !result.servers.length };
+}
+
+/**
+ * Re-read connector states quietly: chat.js calls this after opening a chat,
+ * and setConnector after a switch. The panel's ↻ is wired to it in boot.js,
+ * which passes the click event; a click means the person asked for a
+ * refresh, so it reconnects what failed (`reconnectConnectors`).
+ */
+async function refreshConnectors(opts) {
+  if (opts instanceof Event || opts?.reconnect) return reconnectConnectors();
+  if (!state.conversationId && !(await ensureConversation())) return;
+  const read = await readConnectorStatus(state.conversationId, { keepOnEmpty: true });
+  if (read.ok && !read.empty) renderConnectors();
+}
+
+/**
+ * Refresh as the person asked for it: reconnect, one at a time, each
+ * connector that is switched on and failed or needs sign-in, read the states
+ * again, and say in one line under the list how it went.
+ */
+async function reconnectConnectors() {
+  if (connectorsBusy) return;
+  setConnectorsBusy(true);
+  try {
+    if (!state.conversationId && !(await ensureConversation())) {
+      return noteConnectors('Could not start this chat, so its connectors could not be checked.', true);
+    }
+    const conversationId = state.conversationId;
+    const before = await readConnectorStatus(conversationId);
+    if (before.stale) return;
+    if (!before.ok) return noteConnectors(`Could not check connectors: ${before.error}`, true);
+    const off = offSet();
+    const tried = state.connectors
+      .filter((s) => !off.has(s.name) && FAILING.has(STATUS_CLASS(s.status)))
+      .map((s) => s.name);
+    if (tried.length) renderConnectors();
+    const errors = new Map();
+    for (const name of tried) {
+      const result = await bridge.reconnectMcp({ conversationId, name });
+      if (conversationId !== state.conversationId) return;
+      if (!result?.ok) errors.set(name, result?.error || 'Could not reconnect.');
+    }
+    const after = tried.length ? await readConnectorStatus(conversationId) : before;
+    if (after.stale) return;
+    if (!after.ok) return noteConnectors(`Reconnected, but could not check connectors again: ${after.error}`, true);
+    const outcome = connectorOutcome(tried, errors);
+    noteConnectors(outcome.text, outcome.error);
+  } finally {
+    setConnectorsBusy(false);
+  }
+}
+
+/** One line: "2 reconnected · 1 still failing: jira (needs sign-in)", or "All connectors are up". */
+function connectorOutcome(tried, errors = new Map()) {
+  if (!state.connectors.length) return { text: 'No connectors in this chat.' };
+  const off = offSet();
+  const on = state.connectors.filter((s) => !off.has(s.name));
+  if (!on.length) return { text: 'All connectors are switched off in this chat.' };
+  const kindOf = (name) => STATUS_CLASS(state.connectors.find((s) => s.name === name)?.status);
+  const back = tried.filter((name) => kindOf(name) === 'connected').length;
+  const failing = on.filter((s) => FAILING.has(STATUS_CLASS(s.status)));
+  const starting = on.filter((s) => STATUS_CLASS(s.status) === 'pending').length;
+  const parts = back ? [`${back} reconnected`] : [];
+  if (failing.length) {
+    const why = (s) => (STATUS_CLASS(s.status) === 'needs-auth' ? 'needs sign-in' : errors.has(s.name) ? 'could not reconnect' : 'failed');
+    const names = failing.slice(0, 3).map((s) => `${s.name} (${why(s)})`);
+    if (failing.length > 3) names.push(`${failing.length - 3} more`);
+    parts.push(`${failing.length} still failing: ${names.join(', ')}`);
+  }
+  if (starting) parts.push(`${starting} still starting`);
+  if (!failing.length && !starting) parts.push(back ? 'all connectors are up' : 'All connectors are up');
+  return { text: parts.join(' · '), error: failing.length > 0 };
+}
+
+/* ----------------------------- connector popover ----------------------------- */
+
+function toggleConnectorPopover(anchor, list, name) {
+  if (connectorPop?.name === name && connectorPop.list === list) return closeConnectorPopover();
+  openConnectorPopover(anchor, list, name);
+}
+
+/**
+ * Details of one connector, anchored to its row: status, error, where it is
+ * defined, server, tools, type and address, with Reconnect and the switch.
+ * Escape, a click outside, or scrolling what holds the row closes it.
+ */
+function openConnectorPopover(anchor, list, name) {
+  closeConnectorPopover();
+  const el = node('div', 'connector-pop');
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-label', `${name} connector`);
+  el.tabIndex = -1;
+  const pop = { el, name, list, anchor, busy: false, result: null };
+  const onKey = (e) => {
+    if (e.key !== 'Escape') return;
+    // Taken before an open sheet hears it, so Escape closes only the popover.
+    e.preventDefault();
+    e.stopPropagation();
+    closeConnectorPopover(true);
+  };
+  const onDown = (e) => {
+    if (!el.contains(e.target) && !pop.anchor.contains(e.target)) closeConnectorPopover();
+  };
+  // Only a scroll that moves the row: a streaming transcript scrolls all the time.
+  const onScroll = (e) => {
+    if (e.target === document || (e.target instanceof Node && e.target.contains(pop.anchor))) closeConnectorPopover();
+  };
+  const onResize = () => closeConnectorPopover();
+  pop.listeners = [
+    [document, 'keydown', onKey, true],
+    [document, 'mousedown', onDown, true],
+    [window, 'scroll', onScroll, true],
+    [window, 'resize', onResize, false],
+  ];
+  for (const [target, type, fn, capture] of pop.listeners) target.addEventListener(type, fn, capture);
+  // Tabbing out of it closes it too.
+  el.addEventListener('focusout', (e) => {
+    const to = e.relatedTarget;
+    if (to && !el.contains(to) && to !== pop.anchor) closeConnectorPopover();
+  });
+  connectorPop = pop;
+  document.body.appendChild(el);
+  anchor.setAttribute('aria-expanded', 'true');
+  fillConnectorPopover();
+  const reconnect = el.querySelector('[data-key="reconnect"]');
+  (reconnect && !reconnect.disabled ? reconnect : el.querySelector('[data-key="switch"]') || el).focus();
+}
+
+function closeConnectorPopover(restoreFocus = false) {
+  const pop = connectorPop;
+  if (!pop) return;
+  connectorPop = null;
+  for (const [target, type, fn, capture] of pop.listeners) target.removeEventListener(type, fn, capture);
+  pop.el.remove();
+  if (pop.anchor.isConnected) {
+    pop.anchor.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) pop.anchor.focus();
+  }
+}
+
+function placeConnectorPopover() {
+  const { el, anchor } = connectorPop;
+  if (!anchor.isConnected) return;
+  const row = anchor.closest('.panel-row') || anchor;
+  const r = row.getBoundingClientRect();
+  const left = Math.max(8, Math.min(r.left, window.innerWidth - el.offsetWidth - 8));
+  let top = r.bottom + 4;
+  if (top + el.offsetHeight > window.innerHeight - 8) top = Math.max(8, r.top - el.offsetHeight - 4);
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
+}
+
+function fillConnectorPopover() {
+  const pop = connectorPop;
+  if (!pop) return;
+  const server = state.connectors.find((s) => s.name === pop.name);
+  if (!server) return closeConnectorPopover();
+  const focused = pop.el.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  const disabled = offSet().has(server.name);
+  pop.el.innerHTML = '';
+
+  const head = node('div', 'connector-pop-head');
+  const title = node('strong');
+  title.textContent = server.name;
+  head.append(title, connectorChip(server, disabled));
+  pop.el.append(head);
+
+  if (server.error) {
+    const error = node('div', 'connector-pop-error');
+    error.textContent = server.error;
+    pop.el.append(error);
+  }
+  if (!disabled && STATUS_CLASS(server.status) === 'needs-auth') {
+    pop.el.append(
+      node(
+        'div',
+        'connector-pop-hint',
+        'Needs sign-in. Reconnect tries again; if it still needs sign-in, run <code>claude</code> in a terminal, type <code>/mcp</code> and sign in there.',
+      ),
+    );
+  }
+
+  const facts = node('dl', 'connector-pop-facts');
+  const fact = (label, ...values) => {
+    const value = [...new Set(values.filter((v) => v !== null && v !== undefined && v !== ''))].join(' · ');
+    if (!value) return;
+    const dt = node('dt');
+    dt.textContent = label;
+    const dd = node('dd');
+    dd.textContent = value;
+    facts.append(dt, dd);
+  };
+  fact('Defined in', server.source, server.scope);
+  fact('Server', [server.serverName, server.version].filter(Boolean).join(' '));
+  fact('Tools', server.toolCount);
+  fact('Type', server.type, server.address);
+  if (facts.children.length) pop.el.append(facts);
+
+  if (pop.result) {
+    const line = node('div', `connector-note small${pop.result.error ? ' error' : ''}`);
+    line.setAttribute('role', 'status');
+    line.textContent = pop.result.text;
+    pop.el.append(line);
+  }
+
+  const actions = node('div', 'connector-pop-actions');
+  const reconnect = node('button', `btn btn-sm${pop.busy ? ' spinning' : ''}`);
+  reconnect.type = 'button';
+  reconnect.dataset.key = 'reconnect';
+  reconnect.innerHTML = '<span class="spin-glyph" aria-hidden="true">↻</span> Reconnect';
+  reconnect.disabled = pop.busy || disabled;
+  reconnect.setAttribute('aria-busy', String(pop.busy));
+  if (disabled) reconnect.title = 'Switch it on first';
+  reconnect.addEventListener('click', () => reconnectConnector(server.name));
+  const toggle = node('label', 'connector-pop-toggle muted small');
+  const sw = connectorSwitch(server.name, disabled);
+  sw.dataset.key = 'switch';
+  toggle.append(document.createTextNode('On in this chat'), sw);
+  actions.append(reconnect, toggle);
+  pop.el.append(actions);
+
+  if (focused) {
+    const again = pop.el.querySelector(`[data-key="${focused}"]`);
+    (again && !again.disabled ? again : pop.el).focus();
+  }
+  placeConnectorPopover();
+}
+
+/** The popover's Reconnect: one connector, then its status read again. */
+async function reconnectConnector(name) {
+  const pop = connectorPop;
+  if (!pop || pop.busy) return;
+  pop.busy = true;
+  pop.result = null;
+  fillConnectorPopover();
+  let result = null;
+  try {
+    if (!state.conversationId && !(await ensureConversation())) {
+      result = { error: true, text: 'Could not start this chat to reconnect.' };
+    } else {
+      const conversationId = state.conversationId;
+      const reply = await bridge.reconnectMcp({ conversationId, name });
+      const read = await readConnectorStatus(conversationId);
+      if (read.stale) return;
+      const now = state.connectors.find((s) => s.name === name);
+      const kind = STATUS_CLASS(now?.status);
+      if (!reply?.ok) result = { error: true, text: `Could not reconnect: ${reply?.error || 'unknown error'}` };
+      else if (!read.ok) result = { error: true, text: `Reconnected, but could not read its status: ${read.error}` };
+      else if (kind === 'connected') result = { text: now.toolCount != null ? `Connected, ${now.toolCount} tools.` : 'Connected.' };
+      else if (kind === 'needs-auth') result = { error: true, text: 'Still needs sign-in.' };
+      else if (kind === 'failed') result = { error: true, text: 'Still failing.' };
+      else result = { text: `Status now: ${now?.status || 'unknown'}.` };
+    }
+  } finally {
+    pop.busy = false;
+    pop.result = result;
+    renderConnectors();
+  }
+}
+
+/**
+ * Every connector of the open chat in a sheet, with the same rows, popover
+ * and Refresh as the panel. Attaches the chat first if it is not yet.
+ * For the /mcp command.
+ */
+async function openConnectorsSheet() {
+  if (connectorSheet?.list.isConnected) return connectorSheet.refreshBtn.focus();
+  const { sheet, sub } = openSheet({
+    title: 'Connectors',
+    className: 'connectors-sheet',
+    onClose: () => {
+      connectorSheet = null;
+      closeConnectorPopover();
+    },
+  });
+  sub.textContent = 'MCP servers this chat can use. Each one switched on adds its tools to every turn. Click a name for details.';
+  const bar = node('div', 'connectors-sheet-bar');
+  const refreshBtn = node('button', 'btn btn-sm');
+  refreshBtn.type = 'button';
+  refreshBtn.innerHTML = '<span class="spin-glyph" aria-hidden="true">↻</span> Refresh';
+  refreshBtn.title = REFRESH_TITLE;
+  refreshBtn.addEventListener('click', () => reconnectConnectors());
+  bar.append(refreshBtn);
+  const list = node('div', 'connectors-sheet-list');
+  sheet.append(bar, list);
+  connectorSheet = { list, refreshBtn, loading: true };
+  renderConnectors();
+  refreshBtn.focus();
+  try {
+    if (state.conversationId || (await ensureConversation())) await refreshConnectors();
+    else noteConnectors('Could not start this chat, so its connectors could not be listed.', true);
+  } finally {
+    if (connectorSheet?.list === list) {
+      connectorSheet.loading = false;
+      renderConnectors();
+    }
+  }
 }
 
 /**
@@ -396,17 +747,11 @@ function renderOutputs() {
   }
 }
 
-/* ---------------------------- status line ---------------------------- */
-
 /* ------------------------------- spend ------------------------------- */
 
-const dayKey = (d = new Date()) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-
-/** Add one turn's cost and tokens to today's total; keep 60 days. */
 /**
- * Record a charge for today, and for the open chat when it is a chat turn.
- * meta: { kind, model, chatKey, title, view } — `view` is a parked chat's
+ * Record a charge: a chat turn on its chat, anything else on today (60 days
+ * are kept). meta: { kind, model, chatKey, title, view } — `view` is a parked chat's
  * saved state, so a background chat's turns count towards its own total.
  */
 function recordSpend(usd, usage, meta = {}) {
@@ -425,7 +770,26 @@ function recordSpend(usd, usage, meta = {}) {
   bridge.setPrefs({ spend: state.spend });
 }
 
-const money = (usd) => (usd >= 100 ? `$${usd.toFixed(0)}` : usd >= 1 ? `$${usd.toFixed(2)}` : `$${usd.toFixed(3)}`);
+/**
+ * Count a finished turn's cost. Claude Code reports the chat's running total,
+ * so the turn's share is the rise since the last report. `holder` is the
+ * chat's state, on screen or parked; a parked chat's turn is counted when it
+ * arrives and not again when replayed. Returns the share, or null without a cost.
+ */
+function applyTurnCost(holder, event, title) {
+  if (typeof event.costUsd !== 'number') return null;
+  const turnCost = Math.max(0, event.costUsd - (holder.lastCost || 0));
+  holder.lastCost = event.costUsd;
+  holder.totalCost = event.lifetimeCostUsd ?? event.costUsd;
+  if (!event.spent) {
+    recordSpend(turnCost, event.usage, {
+      kind: 'chat', model: holder.model, chatKey: holder.activeSessionId ? chatKey(holder) : null, title, view: holder,
+    });
+    event.spent = true;
+  }
+  renderSpend();
+  return turnCost;
+}
 
 const KIND_LABELS = { earlier: 'Not broken down (recorded earlier)', chat: 'Chats', review: 'Diff reviews', title: 'Chat titles', search: 'Search ranking', summary: 'Chat summaries', topic: 'New-task checks' };
 const TOKEN_LABELS = [
@@ -476,7 +840,6 @@ function spendDetail(data, { chats = true } = {}) {
   return box;
 }
 
-/** This chat, today, 7 and 30 days; click a row for its breakdown; a bar per day for the last week. */
 const titleOf = (key) => state.sessionsByKey.get(key)?.title || 'Untitled';
 
 /**
@@ -515,6 +878,7 @@ async function loadChatCost(profileId, sessionId) {
   }
 }
 
+/** This chat, today, 7 and 30 days; click a row for its breakdown; a bar per day for the last week. */
 function renderSpend() {
   dom.spend.innerHTML = '';
   const range = (n) => Spend.mergeDays(Array.from({ length: n }, (_, i) => spendOn(new Date(Date.now() - i * 86400000))));
@@ -533,7 +897,7 @@ function renderSpend() {
     name.textContent = label;
     const value = node('span', 'spend-value');
     value.textContent = money(data.usd || 0);
-    row.title = `${data.turns ? `${data.turns} charge${data.turns === 1 ? '' : 's'}. ` : ''}Click for the breakdown`;
+    row.title = `${data.turns ? `${plural(data.turns, 'charge')}. ` : ''}Click for the breakdown`;
     row.addEventListener('click', () => {
       state.spendOpen = open ? null : label;
       renderSpend();
@@ -565,6 +929,8 @@ function renderSpend() {
   }
 }
 
+/* ---------------------------- status line ---------------------------- */
+
 function renderStatusLine() {
   dom.slDot.className = `status-dot ${state.busy ? 'busy' : state.conversationId ? 'live' : ''}`;
   dom.slState.textContent = state.busy ? 'working' : state.conversationId ? 'ready' : 'idle';
@@ -573,15 +939,44 @@ function renderStatusLine() {
   dom.slCost.textContent = `$${state.totalCost.toFixed(4)}`;
   dom.envModel.textContent = state.model || '—';
   dom.composerModel.textContent = state.model || '';
+  renderRateLimit();
+}
+
+/* ---------------------------- usage limits ---------------------------- */
+
+// Marks a rate-limit event already counted, so a background chat's buffered copy is not applied twice.
+const LIMIT_SEEN = Symbol('rateLimitSeen');
+
+/**
+ * A subscription's usage window changed. Limits belong to the account, so
+ * they are kept per provider and shared by all of its chats:
+ * `state.rateLimits[providerId][windowType]`.
+ */
+function handleRateLimit(event, profileId = currentProfileId()) {
+  const limit = event?.limit;
+  if (!limit || !profileId || event[LIMIT_SEEN]) return;
+  event[LIMIT_SEEN] = true;
+  state.rateLimits ||= {};
+  const byType = (state.rateLimits[profileId] ||= {});
+  byType[limit.type || 'unknown'] = { ...limit };
+  renderRateLimit();
+}
+
+/** The status bar's usage segment, for the open chat's provider; hidden off a subscription. */
+function renderRateLimit() {
+  const box = document.getElementById('sl-limit');
+  if (!box) return;
+  const profileId = currentProfileId();
+  const summary = providerOf(profileId)?.type === 'claude-ai' ? Spend.limitSummary(state.rateLimits?.[profileId]) : null;
+  box.hidden = !summary;
+  box.classList.remove('warn', 'bad');
+  if (!summary) return;
+  if (summary.level !== 'ok') box.classList.add(summary.level);
+  document.getElementById('sl-limit-text').textContent = summary.text;
+  box.title = summary.title;
 }
 
 /* ------------------------------- theme ------------------------------- */
-
-/** Disclosure chevron; CSS rotates it rather than swapping the glyph. */
-const CARET_SVG =
-  '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor"' +
-  ' stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-  '<path d="M9 5.5 15.5 12 9 18.5"/></svg>';
 
 const SYSTEM_DARK = window.matchMedia('(prefers-color-scheme: dark)');
 

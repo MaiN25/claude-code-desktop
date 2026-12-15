@@ -234,6 +234,15 @@
                   <option value="off">Never</option>
                 </select>
               </label>
+              <label class="cost-row" title="Keeps a chat's Claude Code process running after you leave it, so other sessions can still message it. About 250 MB per chat.">
+                <span class="spend-label">Keep idle chats reachable</span>
+                <select id="keep-idle-select" class="meta-select">
+                  <option value="15">15 minutes</option>
+                  <option value="60">1 hour</option>
+                  <option value="quit">Until quit</option>
+                  <option value="off">Off</option>
+                </select>
+              </label>
               <div class="muted small">Compact and subagent settings apply to chats started or reopened after a change.</div>
             </div>
           </div>
@@ -271,23 +280,28 @@
         <span class="status-item"><span class="status-key">ctx</span><span id="sl-meter" class="meter"><span class="meter-fill"></span></span><span id="sl-ctx">—</span></span>
         <span class="status-item"><span class="status-key">tools</span><span id="sl-tools">—</span></span>
         <span class="status-item"><span class="status-key">cost</span><span id="sl-cost">$0.0000</span></span>
+        <span id="sl-limit" class="status-item status-limit" hidden><span class="status-key">usage</span><span id="sl-limit-text"></span></span>
         <span class="status-item grow"><span class="status-key">cwd</span><span id="sl-cwd">~</span></span>
         <span class="status-item"><span id="sl-branch"></span></span>
       </footer>
     </div>
     <script src="markdown.js"></script>
+    <script src="paths.js"></script>
     <script src="groups.js"></script>
     <script src="steps.js"></script>
-    <script src="paths.js"></script>
     <script src="diff.js"></script>
     <script src="spend.js"></script>
     <script src="shortcuts.js"></script>
+    <script src="format.js"></script>
     <script src="core.js"></script>
     <script src="transcript.js"></script>
+    <script src="selection.js"></script>
     <script src="dialogs.js"></script>
     <script src="sidebar.js"></script>
     <script src="providers.js"></script>
     <script src="panel.js"></script>
+    <script src="commands.js"></script>
+    <script src="slash.js"></script>
     <script src="chat.js"></script>
     <script src="keymap.js"></script>
     <script src="boot.js"></script>

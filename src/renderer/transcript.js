@@ -9,10 +9,7 @@
 // alone rendered 7727px tall.
 const BUBBLE_CLAMP_CHARS = 1200;
 
-function lineCount(text) {
-  const n = text.split('\n').length;
-  return `${n} line${n === 1 ? '' : 's'}`;
-}
+const lineCount = (text) => plural(text.split('\n').length, 'line');
 
 /** A plain bubble, clamped with a Show more toggle when it is very long. */
 function userBubble(text) {
@@ -234,6 +231,16 @@ function sealSteps(laneKey) {
   if (!state.replaying) steps.setOpen(false);
 }
 
+/** A folded Thinking card among the steps; returns the `<pre>` its text goes in. */
+function addThinkingCard(laneKey, text = '') {
+  const card = makeCard('Thinking', '', { collapsed: true });
+  const pre = node('pre');
+  pre.textContent = text;
+  card.body.appendChild(pre);
+  addStep(laneKey, card.root, 'Thinking', null);
+  return pre;
+}
+
 /** Ensure a live assistant bubble exists in this lane. */
 function ensureStream(laneKey, kind = 'text') {
   const lane = laneFor(laneKey);
@@ -241,11 +248,7 @@ function ensureStream(laneKey, kind = 'text') {
   sealStream(laneKey);
 
   if (kind === 'thinking') {
-    const card = makeCard('Thinking', '', { collapsed: true });
-    const pre = node('pre');
-    card.body.appendChild(pre);
-    lane.stream = { kind, raw: '', target: pre, markdown: false, caret: null };
-    addStep(laneKey, card.root, 'Thinking', null);
+    lane.stream = { kind, raw: '', target: addThinkingCard(laneKey), markdown: false, caret: null };
   } else {
     sealSteps(laneKey);
     const bubble = node('div', 'bubble-assistant md');
@@ -325,11 +328,7 @@ function addAssistantText(text, laneKey, kind = 'text', meta = {}) {
   }
   sealStream(laneKey);
   if (kind === 'thinking') {
-    const card = makeCard('Thinking', '', { collapsed: true });
-    const pre = node('pre');
-    pre.textContent = text;
-    card.body.appendChild(pre);
-    addStep(laneKey, card.root, 'Thinking', null);
+    addThinkingCard(laneKey, text);
   } else {
     sealSteps(laneKey);
     const bubble = node('div', 'bubble-assistant md', renderMarkdown(text));
@@ -340,10 +339,6 @@ function addAssistantText(text, laneKey, kind = 'text', meta = {}) {
 
 /* ------------------------- fork, rewind and edit ------------------------- */
 
-/**
- * Hover actions under a message. Every one of them branches: the original
- * chat is never cut short or rewritten, so nothing here loses history.
- */
 /**
  * A message waiting for the current reply to end. Edit, rewind and fork do
  * not apply until it runs; × takes it back out of Claude Code's queue.
@@ -421,8 +416,14 @@ function unmarkQueued() {
   bubble.closest('.turn')?.classList.remove('is-queued');
 }
 
+/**
+ * Hover actions under a message. Every one of them branches: the original
+ * chat is never cut short or rewritten, so nothing here loses history.
+ */
 function addMessageActions(turn, meta) {
   if (!turn || turn.querySelector(':scope > .msg-actions')) return;
+  // Kept on the turn so a text selection inside it can find its fork point.
+  turn.msgMeta = meta;
   const bar = node('div', `msg-actions ${meta.role}`);
   const action = (label, title, run) => {
     const b = node('button', 'msg-action');
@@ -448,7 +449,7 @@ function addMessageActions(turn, meta) {
 async function resolveMeta(meta) {
   if (meta.uuid && (meta.role !== 'user' || meta.parentUuid !== undefined)) return meta;
   if (!state.activeSessionId) return null;
-  const r = await bridge.locateMessage({ profileId: state.activeProfileId || state.profileId, sessionId: state.activeSessionId, role: meta.role, text: meta.text });
+  const r = await bridge.locateMessage({ profileId: currentProfileId(), sessionId: state.activeSessionId, role: meta.role, text: meta.text });
   return r.ok && r.found ? { ...meta, ...r.found } : null;
 }
 
@@ -457,16 +458,16 @@ async function resolveMeta(meta) {
  * connectors: the same request prefix is what lets the prompt cache serve
  * the shared history instead of paying to write it again.
  */
-async function branchAt(upTo, leg, suffix) {
-  const profileId = state.activeProfileId || state.profileId;
-  const parentKey = `${profileId}:${state.activeSessionId}`;
-  const title = `${currentTitle()} (${suffix})`;
+async function branchAt(upTo, leg, suffix, named = '') {
+  const profileId = currentProfileId();
+  const parentKey = sessionKey(profileId, state.activeSessionId);
+  const title = named || `${currentTitle()} (${suffix})`;
   const r = await bridge.forkSession({ profileId, sessionId: leg || state.activeSessionId, upTo, title });
   if (!r.ok) {
     showBanner(r.error, r.remedy);
     return null;
   }
-  const childKey = `${profileId}:${r.sessionId}`;
+  const childKey = sessionKey(profileId, r.sessionId);
   state.forks[childKey] = parentKey;
   const off = offSet();
   if (off.size) state.mcpOff[childKey] = [...off];
@@ -480,13 +481,35 @@ async function branchAt(upTo, leg, suffix) {
   return session;
 }
 
-async function forkFrom(meta) {
+/** Fork at a message; true once the new chat is open. `title` names it instead of "<title> (fork)". */
+async function forkFrom(meta, { title = '' } = {}) {
   const m = await resolveMeta(meta);
-  if (!m) return showBanner('Could not find that message in the saved chat yet.', 'Wait for the reply to finish, then try again.');
+  if (!m) {
+    showBanner('Could not find that message in the saved chat yet.', 'Wait for the reply to finish, then try again.');
+    return false;
+  }
   // Forking at your message means "before it": the branch ends with the reply you answered.
   const upTo = m.role === 'user' ? m.parentUuid : m.uuid;
-  if (m.role === 'user' && !upTo) return newChat({ keepFolder: true, notice: 'That was the first message, so the fork starts empty.' });
-  await branchAt(upTo, m.leg, 'fork');
+  if (m.role === 'user' && !upTo) {
+    await newChat({ keepFolder: true, notice: 'That was the first message, so the fork starts empty.' });
+    return true;
+  }
+  return !!(await branchAt(upTo, m.leg, 'fork', title));
+}
+
+/**
+ * Why the message in `turn` cannot be forked from right now, or '' when it
+ * can. The same fork point as the Fork action under the message.
+ */
+function forkBlockedReason(turn) {
+  if (!turn) return 'Select text inside a single message';
+  if (!state.activeSessionId) return 'This chat has no saved session yet: send a message first';
+  if (turn.classList.contains('is-queued')) return 'This message is still waiting in the queue';
+  if (turn.msgMeta) return '';
+  const stream = state.lanes.get(MAIN_LANE)?.stream;
+  if (stream && stream.target?.closest?.('.turn') === turn) return 'This reply is still streaming: wait for it to finish';
+  if (turn.closest('.card')) return 'Only messages in the main chat can start a side chat';
+  return 'This part of the message cannot be a fork point';
 }
 
 function editMessage(turn, meta) {
@@ -555,7 +578,7 @@ async function rewindTo(meta) {
   const choice = await openDialog({
     title: 'Rewind to before this message?',
     body: files
-      ? `A new branch starts just before it, with your message back in the box. Files can also go back: ${files} file${files === 1 ? '' : 's'} changed since (+${preview.insertions || 0} −${preview.deletions || 0}).`
+      ? `A new branch starts just before it, with your message back in the box. Files can also go back: ${plural(files, 'file')} changed since (+${preview.insertions || 0} −${preview.deletions || 0}).`
       : 'A new branch starts just before it, with your message back in the box. No file changes since then can be restored (none were made, or this chat started before checkpoints were on).',
     okLabel: 'Rewind chat',
     extraLabel: files ? 'Rewind chat and files' : null,
@@ -645,12 +668,9 @@ function diffView(edits) {
   let removed = 0;
   edits.forEach((edit, n) => {
     if (n) view.appendChild(node('div', 'diff-sep'));
-    const lines = edit.whole ? [] : Diff.lineDiff(edit.before, edit.after);
-    // A whole-file Write is all additions; there is no "before" to compare.
-    const shown = edit.whole
-      ? String(edit.after).split('\n').map((text) => ({ type: 'add', text }))
-      : Diff.withContext(lines, 3);
-    const s = Diff.stats(edit.whole ? shown : lines);
+    const shown = Diff.linesOf(edit);
+    // Folding keeps every changed line, so the folded lines count the same.
+    const s = Diff.stats(shown);
     added += s.added;
     removed += s.removed;
     // A new file can be long; show the start and let the rest open on demand.
@@ -670,20 +690,6 @@ function diffView(edits) {
   return { view, added, removed };
 }
 
-/** Unified-diff text for a sub-agent: '+', '-' and ' ' lines, gaps as '@@'. */
-function diffText(edits) {
-  return edits
-    .map((edit) => {
-      const lines = edit.whole
-        ? String(edit.after).split('\n').map((text) => ({ type: 'add', text }))
-        : Diff.withContext(Diff.lineDiff(edit.before, edit.after), 3);
-      return lines
-        .map((l) => (l.type === 'gap' ? '@@' : `${l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' '}${l.text}`))
-        .join('\n');
-    })
-    .join('\n@@\n');
-}
-
 /**
  * S2: a read-only Sonnet sub-agent reviews this one change and its
  * surroundings, and its short verdict lands under the diff. It never sees
@@ -699,10 +705,10 @@ function reviewButton(filePath, edits) {
     button.disabled = true;
     button.textContent = 'Reviewing…';
     const result = await bridge.reviewDiff({
-      profileId: state.activeProfileId || state.profileId,
+      profileId: currentProfileId(),
       cwd: state.cwd,
       filePath,
-      diff: diffText(edits),
+      diff: Diff.diffText(edits),
       // The new text of each edit, so the app can attach the lines around it.
       snippets: edits.filter((ed) => !ed.whole).map((ed) => String(ed.after || '')),
       whole: edits.some((ed) => ed.whole),
@@ -743,35 +749,27 @@ function reviewBody(result) {
  */
 function autoReviewTurn() {
   if (state.autoReview === 'off' || state.replaying) return;
-  const items = state.lanes.get(MAIN_LANE)?.turnItems || [];
-  const byFile = new Map();
-  for (const item of items) {
-    const edits = Diff.editsOf(item.name, item.input);
-    if (!edits) continue;
-    const file = item.input?.file_path || item.input?.notebook_path || 'a file';
-    if (!byFile.has(file)) byFile.set(file, []);
-    byFile.get(file).push(...edits);
-  }
+  const byFile = Diff.editsByFile(state.lanes.get(MAIN_LANE)?.turnItems || []);
   if (!byFile.size) return;
   const files = [...byFile.keys()];
   const one = files.length === 1 ? byFile.get(files[0]) : null;
   const card = node('div', 'review auto-review');
   const head = node('div', 'auto-review-head');
-  head.textContent = `Reviewing this turn's changes (${files.length} file${files.length === 1 ? '' : 's'})…`;
+  head.textContent = `Reviewing this turn's changes (${plural(files.length, 'file')})…`;
   card.appendChild(head);
   appendTurn(MAIN_LANE, card);
   const conversationId = state.conversationId;
   bridge.reviewDiff({
-    profileId: state.activeProfileId || state.profileId,
+    profileId: currentProfileId(),
     cwd: state.cwd,
     filePath: one ? files[0] : `${files.length} files: ${files.map((f) => baseName(f)).join(', ')}`,
-    diff: files.map((f) => `### ${f}\n${diffText(byFile.get(f))}`).join('\n\n'),
+    diff: files.map((f) => `### ${f}\n${Diff.diffText(byFile.get(f))}`).join('\n\n'),
     snippets: one ? one.filter((ed) => !ed.whole).map((ed) => String(ed.after || '')) : [],
     whole: Boolean(one?.some((ed) => ed.whole)),
   }).then((result) => {
     // The chat may have been left meanwhile; the card went with it.
     if (!card.isConnected && state.conversationId !== conversationId) return;
-    head.textContent = `Review of this turn's changes (${files.length} file${files.length === 1 ? '' : 's'})`;
+    head.textContent = `Review of this turn's changes (${plural(files.length, 'file')})`;
     card.appendChild(reviewBody(result));
     autoScroll();
   });
@@ -780,7 +778,7 @@ function autoReviewTurn() {
 function diffLine(line) {
   if (line.type === 'gap') {
     const gap = node('div', 'diff-gap');
-    gap.textContent = `⋯ ${line.count} unchanged line${line.count === 1 ? '' : 's'}`;
+    gap.textContent = `⋯ ${plural(line.count, 'unchanged line')}`;
     return gap;
   }
   const row = node('div', `diff-line ${line.type}`);
@@ -852,38 +850,33 @@ function markAsSubsession(toolId, { description, subagentType, agentId, spawnDep
   if (!entry) return attachSubsessionCard(toolId, { description, subagentType, agentId });
 
   const { card, laneKey } = entry;
-  card.root.classList.add('subsession');
-  const badge = node('span', 'subsession-badge');
-  badge.textContent = subagentType || (spawnDepth > 1 ? `nested ×${spawnDepth}` : 'subsession');
-  card.head.insertBefore(badge, card.statusEl);
   if (description) card.sub.textContent = description;
-
-  const laneContainer = node('div', 'lane');
-  card.body.appendChild(laneContainer);
-
-  const host = { card, laneKey, laneContainer, agentId: agentId || null, loaded: false };
-  state.subsessions.set(toolId, host);
-
-  // Stored subsessions are fetched only when opened.
-  card.onExpand = () => loadSubsession(toolId);
-  return host;
+  const badge = subagentType || (spawnDepth > 1 ? `nested ×${spawnDepth}` : 'subsession');
+  return hostSubsession(toolId, card, { badge, laneKey, agentId });
 }
 
 /** Fallback host for a subsession whose spawning card was never seen. */
 function attachSubsessionCard(toolId, { description, subagentType, agentId } = {}) {
   const card = makeCard('Subsession', description || '', { collapsed: false });
+  appendTurn(MAIN_LANE, card.root);
+  state.toolIndex.set(toolId, { card, laneKey: MAIN_LANE });
+  return hostSubsession(toolId, card, { badge: subagentType || 'subsession', agentId });
+}
+
+/**
+ * Make a card the host of a subsession under `key`: a badge, and a nested
+ * lane its subagent's turns render into, fetched only when it is opened.
+ */
+function hostSubsession(key, card, { badge, laneKey = MAIN_LANE, agentId = null }) {
   card.root.classList.add('subsession');
-  const badge = node('span', 'subsession-badge');
-  badge.textContent = subagentType || 'subsession';
-  card.head.insertBefore(badge, card.statusEl);
+  const tag = node('span', 'subsession-badge');
+  tag.textContent = badge;
+  card.head.insertBefore(tag, card.statusEl);
   const laneContainer = node('div', 'lane');
   card.body.appendChild(laneContainer);
-  appendTurn(MAIN_LANE, card.root);
-
-  const host = { card, laneKey: MAIN_LANE, laneContainer, agentId: agentId || null, loaded: false };
-  state.subsessions.set(toolId, host);
-  state.toolIndex.set(toolId, { card, laneKey: MAIN_LANE });
-  card.onExpand = () => loadSubsession(toolId);
+  const host = { card, laneKey, laneContainer, agentId: agentId || null, loaded: false };
+  state.subsessions.set(key, host);
+  card.onExpand = () => loadSubsession(key);
   return host;
 }
 
@@ -898,7 +891,7 @@ async function loadSubsession(toolId) {
   host.laneContainer.appendChild(loading);
 
   const result = await bridge.getSubagentTranscript({
-    profileId: state.activeProfileId || state.profileId,
+    profileId: currentProfileId(),
     sessionId: state.activeSessionId,
     agentId: host.agentId,
   });
@@ -911,8 +904,9 @@ async function loadSubsession(toolId) {
     return;
   }
 
-  // Render into a lane bound to this container.
-  state.lanes.set(toolId, { key: toolId, container: host.laneContainer, stream: null, toolCards: new Map() });
+  // A fresh lane, which laneFor binds to this host's container.
+  state.lanes.delete(toolId);
+  laneFor(toolId);
   renderTurns(result.turns, toolId);
   // Tool calls just rendered may themselves have spawned subagents.
   attachKnownSubsessions();
@@ -970,16 +964,7 @@ function renderOrphanSubsessions() {
 
   for (const agent of orphans) {
     const card = makeCard('Subsession', agent.title, { collapsed: true });
-    card.root.classList.add('subsession');
-    const badge = node('span', 'subsession-badge');
-    badge.textContent = 'nested';
-    card.head.insertBefore(badge, card.statusEl);
-    const laneContainer = node('div', 'lane');
-    card.body.appendChild(laneContainer);
-
-    const key = `orphan:${agent.agentId}`;
-    state.subsessions.set(key, { card, laneKey: MAIN_LANE, laneContainer, agentId: agent.agentId, loaded: false });
-    card.onExpand = () => loadSubsession(key);
+    hostSubsession(`orphan:${agent.agentId}`, card, { badge: 'nested', agentId: agent.agentId });
     const turn = appendTurn(MAIN_LANE, card.root);
     state.orphanCards.set(agent.agentId, { card, turn });
   }
@@ -990,13 +975,15 @@ function renderOrphanSubsessions() {
 const respond = (requestId, decision, extra = {}) =>
   bridge.respondToPermission({ conversationId: state.conversationId, requestId, decision, ...extra });
 
-/** Replace a card's controls with a one-line outcome. */
+/** Replace a card's controls with a one-line outcome. False when it was already settled. */
 function settleCard(card, controls, label) {
-  controls.forEach((c) => c.remove());
+  if (!card || card.classList.contains('resolved')) return false;
+  for (const c of controls) c?.remove();
   card.classList.add('resolved');
   const outcome = node('div', 'permission-outcome');
   outcome.textContent = label;
   card.appendChild(outcome);
+  return true;
 }
 
 /**
@@ -1293,12 +1280,145 @@ function addMetaNote(text, laneKey) {
 /** A card the app answered for you, e.g. when a mode change covered it. */
 function settlePermissionCard(requestId, text) {
   const card = [...document.querySelectorAll('.permission')].find((c) => c.dataset.requestId === requestId);
-  if (!card || card.classList.contains('resolved')) return;
-  card.querySelector('.permission-actions')?.remove();
-  card.classList.add('resolved');
-  const outcome = node('div', 'permission-outcome');
-  outcome.textContent = text;
-  card.appendChild(outcome);
+  settleCard(card, [card?.querySelector('.permission-actions')], text);
+}
+
+/* ------------------------- held peer messages ------------------------- */
+
+const HOLD_OUTCOMES = {
+  delivered: 'Delivered.',
+  denied: 'Denied.',
+  expired: 'Expired: no one answered in time.',
+  refused: 'Refused by your settings.',
+  dropped: 'Dropped by Claude Code.',
+  discarded: 'Discarded: the chat ended first.',
+  gone: 'No longer waiting: it was already delivered or dropped.',
+};
+
+const holdCard = (holdId) => [...document.querySelectorAll('.peer-hold-card')].find((c) => c.dataset.holdId === holdId);
+
+/** "4:05 left" until the deadline; the timer lives on the card and ends with it. */
+function tickHoldCountdown(card) {
+  clearTimeout(card.holdTimer);
+  const clock = card.querySelector('.peer-hold-clock');
+  const expiresAt = Number(card.dataset.expiresAt);
+  if (!clock || !expiresAt || card.classList.contains('resolved')) return;
+  const left = Math.ceil((expiresAt - Date.now()) / 1000);
+  if (left <= 0) {
+    clock.textContent = 'Expiring…';
+    return;
+  }
+  clock.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left to answer`;
+  card.holdTimer = setTimeout(() => tickHoldCountdown(card), 1000);
+}
+
+/** Fill a held-message card from its event; a repeat for the same holdId updates it. */
+function fillHoldCard(card, event) {
+  const title = card.querySelector('.permission-title');
+  const who = node('strong');
+  who.textContent = event.name || event.fromSession || 'another session';
+  title.replaceChildren('A message from ', who, ' is waiting');
+
+  const preview = card.querySelector('pre');
+  const notes = [];
+  if (typeof event.preview === 'string' && event.preview) {
+    preview.textContent = event.preview;
+    preview.hidden = false;
+    if (event.previewCut) notes.push('Shortened.');
+  } else {
+    preview.hidden = true;
+    notes.push('No preview from Claude Code.');
+  }
+  if (event.otherBlocks > 0) notes.push(`${event.otherBlocks} attachment${event.otherBlocks > 1 ? 's' : ''} not shown.`);
+  notes.push(event.canDeliver
+    ? 'It runs with a different permission mode, so Claude has not seen it. Deliver hands it to Claude.'
+    : 'Your settings hold messages from other sessions: it can only be denied here.');
+  card.querySelector('.peer-hold-note').textContent = notes.join(' ');
+
+  card.querySelector('.peer-hold-deliver').hidden = !event.canDeliver;
+  if (event.expiresAt) card.dataset.expiresAt = String(event.expiresAt);
+  else delete card.dataset.expiresAt;
+  card.querySelector('.peer-hold-clock').hidden = !event.expiresAt;
+  tickHoldCountdown(card);
+}
+
+/** Settle a held-message card with its outcome; a "waiting" one takes its final word too. */
+function settleHoldCard(card, label) {
+  if (!card) return;
+  clearTimeout(card.holdTimer);
+  // It is no longer waiting: the title says what it was.
+  const tail = card.querySelector('.permission-title')?.lastChild;
+  if (tail?.nodeType === Node.TEXT_NODE) tail.textContent = ' was held';
+  if (card.dataset.waiting) {
+    delete card.dataset.waiting;
+    const outcome = card.querySelector(':scope > .permission-outcome:not(.peer-hold-note):not(.peer-hold-clock)');
+    if (outcome) outcome.textContent = label;
+    return;
+  }
+  settleCard(card, [card.querySelector('.permission-actions'), card.querySelector('.peer-hold-clock')], label);
+}
+
+/**
+ * Another session's message that Claude Code holds until a person answers
+ * (`peer-hold`). The preview is the sender's untrusted words, shown as text.
+ * Everything the card needs is on it, so a background chat's replay builds the
+ * same card, and its countdown runs from the absolute deadline.
+ */
+function handleHeldPeerMessage(event) {
+  const existing = holdCard(event.holdId);
+  if (existing) {
+    if (!existing.classList.contains('resolved')) fillHoldCard(existing, event);
+    return;
+  }
+  sealStream(MAIN_LANE);
+  const conversationId = event.conversationId || state.conversationId;
+  const card = node('div', 'permission peer-hold-card');
+  card.dataset.holdId = event.holdId;
+  const preview = node('pre', 'quoted');
+  const note = node('div', 'permission-outcome peer-hold-note');
+  const clock = node('div', 'permission-outcome peer-hold-clock');
+  const actions = node('div', 'permission-actions');
+  const deliver = node('button', 'btn btn-accent btn-sm peer-hold-deliver');
+  deliver.textContent = 'Deliver';
+  const deny = node('button', 'btn btn-sm');
+  deny.textContent = 'Deny';
+  actions.append(deliver, deny);
+  card.append(node('div', 'permission-title'), preview, note, clock, actions);
+  fillHoldCard(card, event);
+
+  const answer = async (decision) => {
+    deliver.disabled = deny.disabled = true;
+    const r = await bridge.decideHeldPeer({ conversationId, holdId: event.holdId, decision });
+    if (!r?.ok) {
+      if (/no longer running/i.test(r?.error || '')) return settleHoldCard(card, 'No longer waiting: the chat is closed.');
+      note.textContent = `Could not answer: ${r?.error || 'unknown error'}`;
+      deliver.disabled = deny.disabled = false;
+      return;
+    }
+    if (r.outcome === 'not-decidable') {
+      // A setting now holds it: it stays held, and can only be denied.
+      deliver.hidden = true;
+      deny.disabled = false;
+      note.textContent = 'Your settings now hold this message: it can only be denied here.';
+      return;
+    }
+    if (r.outcome === 'waiting') {
+      settleHoldCard(card, 'Delivered when Claude is free to read it.');
+      card.dataset.waiting = '1';
+      return;
+    }
+    settleHoldCard(card, HOLD_OUTCOMES[r.outcome] || (decision === 'deliver' ? HOLD_OUTCOMES.delivered : HOLD_OUTCOMES.denied));
+  };
+  deliver.addEventListener('click', () => answer('deliver'));
+  deny.addEventListener('click', () => answer('deny'));
+
+  appendTurn(MAIN_LANE, card);
+  autoScroll(true);
+}
+
+/** A held message delivered, denied, expired or dropped (`peer-hold-settled`). */
+function handleHeldPeerSettled(event) {
+  settleHoldCard(holdCard(event.holdId), HOLD_OUTCOMES[event.outcome] || `Ended: ${event.outcome}.`);
 }
 
 function addPermissionRequest(event) {
@@ -1337,13 +1457,9 @@ function addPermissionRequest(event) {
   appendTurn(MAIN_LANE, card);
   autoScroll(true);
 
-  const resolve = async (decision, label) => {
-    actions.remove();
-    card.classList.add('resolved');
-    const outcome = node('div', 'permission-outcome');
-    outcome.textContent = label;
-    card.appendChild(outcome);
-    await bridge.respondToPermission({ conversationId: state.conversationId, requestId, decision });
+  const resolve = (decision, label) => {
+    settleCard(card, [actions], label);
+    return respond(requestId, decision);
   };
 
   allow.addEventListener('click', () => resolve('allow', 'Allowed once.'));
@@ -1365,6 +1481,95 @@ function addNotice(text, level = 'info') {
   notice.textContent = text;
   appendTurn(MAIN_LANE, notice);
 }
+
+/**
+ * A one-line offer in the transcript with its ways out. Each button is
+ * `{ label, accent, keep, run }`; a click takes the card away unless `keep`.
+ */
+function nudgeCard(className, text, buttons) {
+  const card = node('div', `notice nudge${className ? ` ${className}` : ''}`);
+  const say = node('span');
+  say.textContent = text;
+  card.appendChild(say);
+  for (const { label, accent = false, keep = false, run } of buttons) {
+    const button = node('button', `btn btn-sm${accent ? ' btn-accent' : ''}`);
+    button.textContent = label;
+    button.addEventListener('click', () => {
+      if (!keep) card.remove();
+      run();
+    });
+    card.appendChild(button);
+  }
+  appendTurn(MAIN_LANE, card);
+  return card;
+}
+
+/* ----------------------------- compaction ----------------------------- */
+
+/**
+ * A compaction, asked for or automatic, as one card in the main lane:
+ * "Compacting… 12s" while it runs, then what it saved or why it failed.
+ * The timer lives on the card, so a chat parked in the background keeps
+ * counting, and a card that was cleared away stops.
+ */
+function handleCompactEvent(event) {
+  const running = [...dom.messages.querySelectorAll('.compact-card.running')].pop() || null;
+  if (event.state === 'running') {
+    if (!running) startCompactCard(event.at);
+    return;
+  }
+  const card = running || newCompactCard();
+  stopCompactTimer(card);
+  card.classList.remove('running');
+  const text = card.querySelector('.compact-text');
+  const elapsed = card.querySelector('.compact-elapsed');
+  elapsed.textContent = '';
+  if (event.state === 'failed') {
+    card.classList.add('error');
+    text.textContent = `Compaction failed${event.error ? `: ${event.error}` : ''}`;
+    return;
+  }
+  card.classList.add('done');
+  text.textContent = compactDoneText(event, card._compactStartedAt);
+}
+
+/** "Auto-compacted 182K → 24K tokens in 34s"; leaves out what the event did not say. */
+function compactDoneText({ trigger, preTokens, postTokens, durationMs }, startedAt) {
+  let text = trigger === 'auto' ? 'Auto-compacted' : 'Compacted';
+  if (typeof preTokens === 'number' && typeof postTokens === 'number') text += ` ${formatTokens(preTokens)} → ${formatTokens(postTokens)} tokens`;
+  const took = formatDuration(typeof durationMs === 'number' ? durationMs : startedAt ? Date.now() - startedAt : null);
+  return took ? `${text} in ${took}` : text;
+}
+
+function newCompactCard() {
+  sealStream(MAIN_LANE);
+  const card = node('div', 'notice compact-card');
+  card.innerHTML = '<span class="spin-glyph" aria-hidden="true">↻</span><span class="compact-text"></span><span class="compact-elapsed"></span>';
+  appendTurn(MAIN_LANE, card);
+  return card;
+}
+
+function startCompactCard(at) {
+  const card = newCompactCard();
+  card.classList.add('running');
+  card.querySelector('.compact-text').textContent = 'Compacting…';
+  card._compactStartedAt = typeof at === 'number' ? at : Date.now();
+  const tick = () => {
+    if (!card.isConnected && !compactCardParked(card)) return stopCompactTimer(card);
+    card.querySelector('.compact-elapsed').textContent = formatDuration(Date.now() - card._compactStartedAt) || '0s';
+  };
+  tick();
+  card._compactTimer = setInterval(tick, 1000);
+  return card;
+}
+
+function stopCompactTimer(card) {
+  if (card._compactTimer) clearInterval(card._compactTimer);
+  card._compactTimer = null;
+}
+
+/** Is the card in a chat parked in the background, rather than cleared away? */
+const compactCardParked = (card) => [...state.views.values()].some((v) => (v.nodes || []).some((n) => n === card || n.contains?.(card)));
 
 function addTurnFooter({ costUsd, durationMs, subtype }) {
   const bits = [];
@@ -1404,12 +1609,6 @@ function startTurnGroup(laneKey) {
   lane.turnOpen = true;
   lane.outline = null;
   lane.turnPlan = null;
-}
-
-function formatDuration(ms) {
-  if (typeof ms !== 'number' || ms < 1000) return '';
-  const s = Math.round(ms / 1000);
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
 }
 
 function finishTurnGroup(laneKey, durationMs) {
@@ -1461,6 +1660,26 @@ function finishTurnGroup(laneKey, durationMs) {
   body.append(...fold);
   box.append(head, body);
   turn.appendChild(box);
+}
+
+/** Fold or unfold every step group, turn and card in the transcript. */
+function setTranscriptOpen(open) {
+  for (const work of dom.messages.querySelectorAll('.work')) {
+    work.classList.toggle('open', open);
+    work.querySelector(':scope > .work-body').hidden = !open;
+  }
+  for (const steps of dom.messages.querySelectorAll('.steps')) {
+    steps.classList.toggle('open', open);
+    steps.querySelector(':scope > .steps-body').hidden = !open;
+  }
+  if (!open) {
+    for (const card of dom.messages.querySelectorAll('.card')) {
+      const body = card.querySelector(':scope > .card-body');
+      const icon = card.querySelector(':scope > .card-head > .card-icon');
+      if (body) body.hidden = true;
+      if (icon) icon.textContent = '▸';
+    }
+  }
 }
 
 function renderStoredTurns(turns, laneKey) {
