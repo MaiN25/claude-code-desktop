@@ -46,15 +46,6 @@ async function saveShortcuts(overrides) {
  */
 function openShortcuts() {
   if (shortcutsView) return;
-  const backdrop = node('div', 'providers-backdrop');
-  const sheet = node('div', 'providers-sheet shortcuts-sheet');
-  sheet.setAttribute('role', 'dialog');
-  sheet.setAttribute('aria-modal', 'true');
-  sheet.setAttribute('aria-label', 'Keyboard shortcuts');
-  backdrop.appendChild(sheet);
-  document.body.appendChild(backdrop);
-  shortcutsView = backdrop;
-
   let recording = null; // { id, button, note }
 
   const stopRecording = () => {
@@ -63,23 +54,16 @@ function openShortcuts() {
     recording = null;
     bridge.setShortcutRecording({ on: false });
   };
-  const close = () => {
-    stopRecording();
-    document.removeEventListener('keydown', onKey, true);
-    backdrop.remove();
-    shortcutsView = null;
-  };
-
-  const head = node('div', 'providers-head');
-  const h = node('h2');
-  h.textContent = 'Keyboard shortcuts';
-  const x = node('button', 'icon-btn');
-  x.textContent = '✕';
-  x.title = 'Close';
-  x.setAttribute('aria-label', 'Close');
-  x.addEventListener('click', close);
-  head.append(h, x);
-  const sub = node('p', 'muted small');
+  const { backdrop, sheet, sub } = openSheet({
+    title: 'Keyboard shortcuts',
+    className: 'shortcuts-sheet',
+    onClose: () => {
+      stopRecording();
+      document.removeEventListener('keydown', onKey, true);
+      shortcutsView = null;
+    },
+  });
+  shortcutsView = backdrop;
   sub.textContent = `Click a shortcut, then press the keys you want. Esc cancels, ${IS_MAC ? '⌫' : 'Backspace'} removes it. `
     + `Use ${IS_MAC ? '⌘, ⌃ or ⌥' : 'Ctrl or Alt'} so typing is never caught, or a function key.`;
   const list = node('div', 'shortcut-list');
@@ -92,7 +76,7 @@ function openShortcuts() {
     draw();
   });
   foot.appendChild(resetAll);
-  sheet.append(head, sub, list, foot);
+  sheet.append(list, foot);
 
   const draw = (notes = {}) => {
     list.innerHTML = '';
@@ -138,15 +122,10 @@ function openShortcuts() {
     }
   };
 
-  // Capture phase: the press belongs to the sheet, not to the window's own key handlers.
+  // Capture phase: while recording, the press belongs to the sheet, not to the
+  // window's own key handlers. Otherwise Escape reaches the sheet's own close.
   async function onKey(e) {
-    if (!recording) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        close();
-      }
-      return;
-    }
+    if (!recording) return;
     e.preventDefault();
     e.stopPropagation();
     const plain = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
@@ -184,7 +163,6 @@ function openShortcuts() {
   }
 
   document.addEventListener('keydown', onKey, true);
-  backdrop.addEventListener('mousedown', (e) => e.target === backdrop && close());
   draw();
   sheet.querySelector('.shortcut-keys')?.focus();
 }

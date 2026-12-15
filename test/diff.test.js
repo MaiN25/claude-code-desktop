@@ -30,3 +30,28 @@ test('editsOf recognises Edit, MultiEdit and Write, and nothing else', () => {
   assert.equal(editsOf('Write', { content: 'x' })[0].whole, true);
   assert.equal(editsOf('Bash', { command: 'ls' }), null);
 });
+
+test('linesOf folds an edit to its context and shows a Write as all additions', () => {
+  const { linesOf } = require('../src/renderer/diff');
+  const before = Array.from({ length: 12 }, (_, i) => `l${i}`).join('\n');
+  const lines = linesOf({ before, after: before.replace('l6', 'X') });
+  assert.deepEqual(lines.map((l) => l.type), ['gap', 'same', 'same', 'same', 'del', 'add', 'same', 'same', 'same', 'gap']);
+  assert.deepEqual(linesOf({ after: 'a\nb', whole: true }), [{ type: 'add', text: 'a' }, { type: 'add', text: 'b' }]);
+});
+
+test('diffText writes unified lines and marks gaps and edit breaks with @@', () => {
+  const { diffText } = require('../src/renderer/diff');
+  assert.equal(diffText([{ before: 'a\nb', after: 'a\nc' }, { after: 'new', whole: true }]), ' a\n-b\n+c\n@@\n+new');
+});
+
+test('editsByFile collects each file\'s edits in order and skips other tools', () => {
+  const { editsByFile } = require('../src/renderer/diff');
+  const byFile = editsByFile([
+    { name: 'Edit', input: { file_path: '/a.js', old_string: '1', new_string: '2' } },
+    { name: 'Bash', input: { command: 'ls' } },
+    { name: 'Write', input: { file_path: '/b.md', content: 'x' } },
+    { name: 'MultiEdit', input: { file_path: '/a.js', edits: [{ old_string: '3', new_string: '4' }] } },
+  ]);
+  assert.deepEqual([...byFile.keys()], ['/a.js', '/b.md']);
+  assert.deepEqual(byFile.get('/a.js').map((e) => e.after), ['2', '4']);
+});

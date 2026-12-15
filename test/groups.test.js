@@ -125,3 +125,31 @@ test('normalizeGroups keeps the Claude Desktop link fields', () => {
   assert.equal(g.fromDesktop, 'cg-1');
   assert.deepEqual(g.desktopIds, ['cg-1', 'cg-2']);
 });
+
+test('projectRows makes one row per project, worktrees included, sorted by name', () => {
+  const rows = G.projectRows([
+    { cwd: '/u/code/zeta' },
+    { cwd: '/u/code/alpha' },
+    { cwd: '/u/code/alpha/.claude/worktrees/wt1' },
+    { cwd: '/u/.claude' },
+    { cwd: '' },
+  ]);
+  assert.deepStrictEqual(rows.map((r) => r.name), ['.claude', 'alpha', 'zeta', G.NO_FOLDER]);
+  assert.equal(rows[1].sessions.length, 2);
+  assert.equal(rows[1].id, '/u/code/alpha');
+});
+
+test('projectRows names the parent when two folders share a name', () => {
+  const rows = G.projectRows([{ cwd: '/u/GF4/server' }, { cwd: '/u/Other/server' }, { cwd: '/u/solo' }]);
+  assert.deepStrictEqual(rows.map((r) => [r.name, r.suffix]), [['server', 'GF4'], ['server', 'Other'], ['solo', null]]);
+});
+
+test('isClaimed walks up the parent links to a grouped chat, and survives a loop', () => {
+  const parents = new Map([['c', 'b'], ['b', 'a'], ['x', 'y'], ['y', 'x']]);
+  const parentOf = (k) => parents.get(k);
+  const grouped = new Set(['a']);
+  assert.equal(G.isClaimed('c', grouped, parentOf), true);
+  assert.equal(G.isClaimed('a', grouped, parentOf), true);
+  assert.equal(G.isClaimed('x', grouped, parentOf), false);
+  assert.equal(G.isClaimed('lone', grouped, parentOf), false);
+});

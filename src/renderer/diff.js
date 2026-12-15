@@ -113,5 +113,38 @@
     return null;
   }
 
-  return { lineDiff, withContext, stats, editsOf };
+  /**
+   * One edit as diff lines with 3 lines of context. A whole-file Write is all
+   * additions: there is no "before" to compare.
+   */
+  function linesOf(edit) {
+    if (edit.whole) return String(edit.after).split('\n').map((text) => ({ type: 'add', text }));
+    return withContext(lineDiff(edit.before, edit.after), 3);
+  }
+
+  /** Unified-diff text for a sub-agent: '+', '-' and ' ' lines, gaps as '@@'. */
+  function diffText(edits) {
+    return edits
+      .map((edit) =>
+        linesOf(edit)
+          .map((l) => (l.type === 'gap' ? '@@' : `${l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' '}${l.text}`))
+          .join('\n'),
+      )
+      .join('\n@@\n');
+  }
+
+  /** A turn's tool calls (`[{ name, input }]`) to the edits they made, by file, in order. */
+  function editsByFile(items) {
+    const byFile = new Map();
+    for (const item of items) {
+      const edits = editsOf(item.name, item.input);
+      if (!edits) continue;
+      const file = item.input?.file_path || item.input?.notebook_path || 'a file';
+      if (!byFile.has(file)) byFile.set(file, []);
+      byFile.get(file).push(...edits);
+    }
+    return byFile;
+  }
+
+  return { lineDiff, withContext, stats, editsOf, linesOf, diffText, editsByFile };
 });

@@ -1,7 +1,8 @@
 'use strict';
 /*
- * Spend arithmetic for the info panel: what each day records, and how a cost
- * splits across token types. No DOM, so the tests require it directly.
+ * Spend arithmetic for the info panel: what each day records, how a cost
+ * splits across token types, and how subscription usage limits read. No
+ * DOM, so the tests require it directly.
  */
 (function (root, factory) {
   const api = factory();
@@ -148,5 +149,97 @@
     return d.usd ? d : null;
   }
 
-  return { WEIGHT, splitCost, addToDay, mergeDays, tokensOf, cacheTtlMs, cacheExpired, fromRecords, helpersOnly };
+  /**
+   * The figures in a context-usage report, or null without one. `max` is what
+   * the bar is drawn against (the raw window first); `window` is the SDK's
+   * own window, where auto-compact runs. The SDK reports camelCase; the
+   * snake_case spelling is kept for an older agent-sdk.
+   */
+  function contextNumbers(usage) {
+    if (!usage || usage.error) return null;
+    const total = usage.totalTokens ?? usage.total_tokens ?? 0;
+    const max = usage.rawMaxTokens ?? usage.raw_max_tokens ?? usage.maxTokens ?? usage.max_tokens ?? 1;
+    const window = usage.maxTokens ?? usage.max_tokens ?? null;
+    const pct = typeof usage.percentage === 'number' ? usage.percentage : Math.round((total / max) * 100);
+    return { total, max, window, pct };
+  }
+
+  /* ----------------------------- usage limits ----------------------------- */
+
+  /** What each subscription usage window is called in the status bar. */
+  const LIMIT_LABELS = {
+    five_hour: '5-hour',
+    seven_day: 'Weekly',
+    seven_day_opus: 'Weekly Opus',
+    seven_day_sonnet: 'Weekly Sonnet',
+    seven_day_overage_included: 'Weekly incl. overage',
+    overage: 'Overage',
+  };
+  const limitLabel = (type) => LIMIT_LABELS[type] || 'Usage';
+
+  /** A reset time in ms; the SDK sends epoch seconds, but take ms too. */
+  const resetMs = (t) => (typeof t === 'number' && t > 0 ? (t < 1e12 ? t * 1000 : t) : null);
+
+  const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const clock = (d) => `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'am' : 'pm'}`;
+
+  /** "3:40 pm" today, "Tue 9:00 am" within the week, else "Dec 20 9:00 am". Local time. */
+  function resetText(at, now = Date.now()) {
+    const ms = resetMs(at);
+    if (ms == null) return '';
+    const d = new Date(ms);
+    const today = new Date(now);
+    const sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+    if (sameDay) return clock(d);
+    if (ms - now < 6 * 86400000) return `${DAYS[d.getDay()]} ${clock(d)}`;
+    return `${MONTHS[d.getMonth()]} ${d.getDate()} ${clock(d)}`;
+  }
+
+  /** 'bad' once a limit is hit, 'warn' when the server warns or use is at 80% or more, else 'ok'. */
+  function limitLevel(limit) {
+    if (limit?.status === 'rejected') return 'bad';
+    if (limit?.status === 'allowed_warning' || (typeof limit?.utilization === 'number' && limit.utilization >= 0.8)) return 'warn';
+    return 'ok';
+  }
+
+  const LEVEL_RANK = { ok: 0, warn: 1, bad: 2 };
+  const pct = (u) => `${Math.round(u * 100)}%`;
+
+  /** One window as the tooltip lists it: "5-hour: 82% used, resets 3:40 pm". */
+  function limitLine(limit, now) {
+    const bits = [limit.status === 'rejected' ? 'limit reached' : typeof limit.utilization === 'number' ? `${pct(limit.utilization)} used` : limit.status === 'allowed_warning' ? 'nearing the limit' : 'within the limit'];
+    const reset = resetText(limit.resetsAt, now);
+    if (reset) bits.push(`resets ${reset}`);
+    return `${limitLabel(limit.type)}: ${bits.join(', ')}`;
+  }
+
+  /**
+   * The status bar's usage segment from the latest reading of each window
+   * (`{ [type]: limit }`), or null when nothing useful is known. Shows the
+   * window closest to its limit; the title lists them all. A window whose
+   * reset time has passed is dropped: its reading no longer holds.
+   */
+  function limitSummary(byType, now = Date.now()) {
+    const all = Object.values(byType || {}).filter((l) => l && !(resetMs(l.resetsAt) != null && resetMs(l.resetsAt) <= now));
+    if (!all.length) return null;
+    const score = (l) => LEVEL_RANK[limitLevel(l)] * 10 + (typeof l.utilization === 'number' ? l.utilization : -1);
+    const top = [...all].sort((a, b) => score(b) - score(a))[0];
+    const level = limitLevel(top);
+    // Nothing to say about a window that is fine and gave no figure.
+    if (level === 'ok' && typeof top.utilization !== 'number') return null;
+    const reset = resetText(top.resetsAt, now);
+    const what = level === 'bad' ? 'limit reached' : typeof top.utilization === 'number' ? pct(top.utilization) : 'near limit';
+    let text = `${limitLabel(top.type)} ${what}${reset ? ` · resets ${reset}` : ''}`;
+    const overage = all.find((l) => l.usingOverage);
+    if (overage) text += ' · using overage';
+    const lines = all.map((l) => limitLine(l, now));
+    if (overage) {
+      const until = resetText(overage.overageResetsAt, now);
+      lines.push(`Using overage${until ? ` until ${until}` : ''}`);
+    }
+    return { text, level, title: lines.join('\n') };
+  }
+
+  return { WEIGHT, splitCost, addToDay, mergeDays, tokensOf, cacheTtlMs, cacheExpired, fromRecords, helpersOnly, contextNumbers, limitLabel, resetText, limitLevel, limitSummary };
 });

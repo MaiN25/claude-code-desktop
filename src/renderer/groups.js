@@ -7,10 +7,11 @@
  * A session belongs to at most one group; a group has at most one parent.
  */
 (function (root, factory) {
-  const api = factory();
-  if (typeof module === 'object' && module.exports) module.exports = api;
+  const node = typeof module === 'object' && module.exports;
+  const api = factory(node ? require('./paths') : root.Paths);
+  if (node) module.exports = api;
   else root.Groups = api;
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (Paths) {
   /** Guards against a pathological prefs file sending any walk into a spin. */
   const MAX_DEPTH = 64;
 
@@ -126,5 +127,55 @@
     return out;
   }
 
-  return { byId, childGroups, inSubtree, groupPath, subgroupsOf, subtreeKeys, groupTargets, normalizeGroups };
+  /** The folder row for chats with no working folder. */
+  const NO_FOLDER = '(no folder)';
+
+  /**
+   * Chats as folder rows, one per project (a worktree counts as its project):
+   * `{ kind, id: root, name, suffix, sessions }`. Two folders with one name
+   * get their parent as `suffix` ("server · GF4"). Sorted by name in plain
+   * code-unit order on the lowercased name, so ".claude" leads the letters
+   * rather than being collated as "claude"; the catch-all sinks.
+   */
+  function projectRows(sessions) {
+    const byRoot = new Map();
+    for (const session of sessions) {
+      const root = Paths.projectRootOf(session.cwd) || NO_FOLDER;
+      if (!byRoot.has(root)) byRoot.set(root, []);
+      byRoot.get(root).push(session);
+    }
+    const base = (root) => (root === NO_FOLDER ? root : Paths.baseName(root) || root);
+    const counts = new Map();
+    for (const root of byRoot.keys()) counts.set(base(root), (counts.get(base(root)) || 0) + 1);
+
+    return [...byRoot.entries()]
+      .map(([root, items]) => {
+        const name = base(root);
+        const parent = Paths.pathParts(root).slice(-2, -1)[0];
+        return { kind: 'project', id: root, name, suffix: counts.get(name) > 1 && parent ? parent : null, sessions: items };
+      })
+      .sort((a, b) => {
+        if (a.id === NO_FOLDER) return 1;
+        if (b.id === NO_FOLDER) return -1;
+        const x = a.name.toLowerCase();
+        const y = b.name.toLowerCase();
+        return x < y ? -1 : x > y ? 1 : 0;
+      });
+  }
+
+  /**
+   * True when a chat, or any chat up its chain of parents, is filed in a
+   * group (`grouped`, a Set of keys); `parentOf(key)` gives a parent key.
+   * A loop in the links ends the walk rather than spinning.
+   */
+  function isClaimed(key, grouped, parentOf) {
+    const seen = new Set();
+    for (let at = key; at && !seen.has(at); at = parentOf(at)) {
+      if (grouped.has(at)) return true;
+      seen.add(at);
+    }
+    return false;
+  }
+
+  return { byId, childGroups, inSubtree, groupPath, subgroupsOf, subtreeKeys, groupTargets, normalizeGroups, NO_FOLDER, projectRows, isClaimed };
 });

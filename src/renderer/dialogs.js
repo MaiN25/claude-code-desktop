@@ -156,3 +156,50 @@ function openMenu(anchor, items) {
 function closeMenu() {
   dom.menu.hidden = true;
 }
+
+/**
+ * A sheet over the window: a titled head with a close button, and a muted
+ * line under it for the caller to fill. The backdrop, the ✕ and Escape close
+ * it, then `onClose` runs. Returns the parts, and the close to use everywhere.
+ */
+function openSheet({ title, className = '', onClose = null }) {
+  const backdrop = node('div', 'providers-backdrop');
+  const sheet = node('div', `providers-sheet${className ? ` ${className}` : ''}`);
+  sheet.setAttribute('role', 'dialog');
+  sheet.setAttribute('aria-modal', 'true');
+  sheet.setAttribute('aria-label', title);
+  backdrop.appendChild(sheet);
+  document.body.appendChild(backdrop);
+
+  // Escape is heard on the document, wherever focus is: listening on the
+  // backdrop missed it while focus stayed in the composer. Only the topmost
+  // sheet closes, and not while a floating menu over it takes the key.
+  const onKey = (e) => {
+    // A sheet removed some other way takes its listener with it here.
+    if (!backdrop.isConnected) return document.removeEventListener('keydown', onKey);
+    if (e.key !== 'Escape' || e.defaultPrevented || !dom.menu.hidden) return;
+    if ([...document.querySelectorAll('.providers-backdrop')].pop() !== backdrop) return;
+    e.preventDefault();
+    close();
+  };
+  const close = () => {
+    document.removeEventListener('keydown', onKey);
+    backdrop.remove();
+    onClose?.();
+  };
+  document.addEventListener('keydown', onKey);
+  backdrop.addEventListener('mousedown', (e) => e.target === backdrop && close());
+
+  const head = node('div', 'providers-head');
+  const h = node('h2');
+  h.textContent = title;
+  const x = node('button', 'icon-btn');
+  x.textContent = '✕';
+  x.title = 'Close';
+  x.setAttribute('aria-label', 'Close');
+  x.addEventListener('click', close);
+  head.append(h, x);
+  const sub = node('p', 'muted small');
+  sheet.append(head, sub);
+  return { backdrop, sheet, head, sub, close };
+}

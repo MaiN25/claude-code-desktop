@@ -7,6 +7,7 @@ const Groups = window.Groups;
 const { toolVerb, summarizeSteps, outlineSteps, applyPlanTool } = window.Steps;
 const Diff = window.Diff;
 const Paths = window.Paths;
+const { formatTokens, relativeTime, dayGroup, money, dayKey, bytes, formatDuration, plural } = window.Format;
 
 /** Sidebar groupings. A stored mode outside this set falls back to 'recent'. */
 const SIDEBAR_MODES = new Set(['recent', 'project', 'group']);
@@ -20,7 +21,39 @@ const DRAG_GROUP = 'application/x-ccd-group';
 /** Lane key for the main conversation thread; subsession lanes use a tool_use id. */
 const MAIN_LANE = '__main__';
 
+/**
+ * What belongs to the chat on screen and starts empty. A new or opened chat
+ * gets these back (`resetChatState`), and a parked chat carries them away.
+ */
+function chatDefaults() {
+  return {
+    outputs: [],
+    bgTasks: [],
+    contextUsage: null,
+    connectors: [],
+    model: null,
+    toolCount: null,
+    totalCost: 0,
+    /** Last cumulative cost reported, so each turn's footer shows its own share. */
+    lastCost: 0,
+    /** The open chat's charges since it was opened, and its cost before this run. */
+    chatSpend: null,
+    chatBase: null,
+    /** When the open chat last finished a turn, or was last changed on disk. */
+    lastActivity: null,
+    /** Subagents this chat started: toolId -> { description, status, startedAt, finishedAt }. */
+    tasks: new Map(),
+    /** The visible card of each subagent: toolId -> { box, pill, body, name }. */
+    taskCards: new Map(),
+    /** Whether the context nudge was already shown for this chat. */
+    nudged: false,
+    /** For a chat started from a sub-chat card until it has an id: { parentKey, title, card }. */
+    subChatParent: null,
+  };
+}
+
 const state = {
+  ...chatDefaults(),
   profiles: [],
   profileId: null,
   cwd: null,
@@ -47,7 +80,6 @@ const state = {
   collapsedParents: new Set(),
   /** User-made groups: [{ id, name, sessions: [sessionKey] }] */
   groups: [],
-  collapsedGroups: new Set(),
   // Keys drawn in the current sidebar render; reset at the start of each pass.
   shownThisPass: new Set(),
   /** Rows the user has opened in Groups mode: `g:<id>`, `p:<root>`, `archived`.
@@ -86,16 +118,12 @@ const state = {
   /** Offer to compact a big chat whose cache expired, before its next message. */
   coldCompact: true,
   skipColdCheck: false,
-  /** When the open chat last finished a turn, or was last changed on disk. */
-  lastActivity: null,
   /** Models the backend offers, filled once a chat is attached. */
   models: [],
   /** Branches made here: child session key -> the chat it came from. */
   forks: {},
   /** Shortcut choices that differ from the defaults: { commandId: accelerator | '' }. */
   shortcuts: {},
-  /** For a chat started from a sub-chat card until it has an id: { parentKey, title, card }. */
-  subChatParent: null,
   /** Chats in the compressed archive: [{ key, title, cwd, before, after, ... }]. */
   compressed: [],
   /** Chats still running in the background: conversationId -> parked view. */
@@ -108,29 +136,19 @@ const state = {
   mcpOff: {},
   /** Spend by day: 'YYYY-MM-DD' -> a Spend.addToDay record. */
   spend: {},
-  /** The open chat's charges since it was opened, and which spend row is expanded. */
-  chatSpend: null,
+  /** Which spend row is expanded. */
   spendOpen: null,
-  /** Spend per day from Claude Code's cost records, and the open chat's cost before this run. */
+  /** Spend per day from Claude Code's cost records. */
   history: {},
-  chatBase: null,
   /** The "Not final" note under an answer given while subagents still run. */
   notFinalMarker: null,
   /** Latest reported state of each message sent while Claude worked, and whether Claude Code reports them. */
   cmdStates: {},
-  /** Subagents this chat started: toolId -> { description, status, startedAt, finishedAt }. */
-  tasks: new Map(),
-  /** The visible card of each subagent: toolId -> { box, pill, body, name }. */
-  taskCards: new Map(),
   /** Whether the Subagents list shows finished ones too. */
   showDoneTasks: false,
   sawCommandStates: false,
   /** Messages sent while Claude was working, not yet started as a turn. */
   queuedCount: 0,
-  /** Whether the context nudge was already shown for this chat. */
-  nudged: false,
-  /** Last cumulative cost reported, so each turn's footer shows its own share. */
-  lastCost: 0,
   /** Signature of the last sidebar render, to skip identical rebuilds. */
   sidebarSig: '',
   /** sessionKey -> { action: 'keep'|'snooze', at } so the prompt stops nagging. */
@@ -158,15 +176,16 @@ const state = {
   /** agentId -> flat fallback card, removed once the agent is linked to its parent. */
   orphanCards: new Map(),
 
-  outputs: [],
-  connectors: [],
-  bgTasks: [],
-  contextUsage: null,
-  totalCost: 0,
-  model: null,
-  toolCount: null,
-  env: null,
   keepAwake: false,
+  /** The profile `models` was listed for, so a provider switch reloads it. */
+  modelsFor: null,
+  /** Set by Stop until its turn ends, so the SDK's matching error adds no second notice. */
+  stopping: false,
+  /** Signature of the last session tree applied, to skip identical re-nests. */
+  treeSig: '',
+  /** Pane widths in px, set from prefs at start-up and by the resizers. */
+  sidebarWidth: null,
+  panelWidth: null,
 };
 
 const el = (id) => document.getElementById(id);
@@ -254,6 +273,27 @@ const dom = {
   slBranch: el('sl-branch'),
 };
 
+/* ------------------------------ chat keys ------------------------------ */
+
+/** The profile the open chat runs under (or a parked chat's, given its saved state). */
+const currentProfileId = (holder = state) => holder.activeProfileId || holder.profileId;
+
+/**
+ * `profile:session`, the key a chat is filed under everywhere: groups, pins,
+ * prefs, the sidebar maps. Takes a `{ profileId, sessionId }` or the two ids.
+ */
+const sessionKey = (chat, sessionId) =>
+  typeof chat === 'object' && chat ? `${chat.profileId}:${chat.sessionId}` : `${chat}:${sessionId}`;
+
+/** The open chat's key, or `new` before it has a session id. */
+const chatKey = (holder = state) => (holder.activeSessionId ? sessionKey(currentProfileId(holder), holder.activeSessionId) : 'new');
+
+/** `{ profileId, sessionId }` back out of a key. */
+function parseKey(key) {
+  const cut = key.lastIndexOf(':');
+  return { profileId: key.slice(0, cut), sessionId: key.slice(cut + 1) };
+}
+
 /* ----------------------------- utilities ----------------------------- */
 
 const tilde = (p) => Paths.tildeOf(p, state.home);
@@ -269,32 +309,6 @@ const keyLabel = (text) => Paths.keyLabel(text, IS_MAC);
 const shortcutLabel = (id) => Shortcuts.display(Shortcuts.effective(state.shortcuts, IS_MAC)[id], IS_MAC);
 /** " with ⌘." for a sentence about stopping, or nothing when Stop has no keys. */
 const stopKeys = () => (shortcutLabel('interrupt') ? ` with ${shortcutLabel('interrupt')}` : '');
-
-function formatTokens(n) {
-  if (typeof n !== 'number' || !isFinite(n)) return '—';
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1).replace(/\.0$/, '') + 'M';
-  if (n >= 1000) return (n / 1000).toFixed(n >= 100_000 ? 0 : 1).replace(/\.0$/, '') + 'K';
-  return String(n);
-}
-
-function relativeTime(ms) {
-  const mins = Math.round((Date.now() - ms) / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.round(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.round(hours / 24);
-  return days < 7 ? `${days}d ago` : new Date(ms).toLocaleDateString();
-}
-
-function dayGroup(ms) {
-  const now = new Date();
-  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  if (ms >= midnight) return 'Today';
-  if (ms >= midnight - 86400000) return 'Yesterday';
-  if (ms >= midnight - 6 * 86400000) return 'Previous 7 days';
-  return new Date(ms).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-}
 
 /** A one-line gist of a tool call, in the style of the CLI's tool headers. */
 function summarizeTool(name, input) {
@@ -329,6 +343,12 @@ function summarizeTool(name, input) {
 }
 
 const SUBAGENT_TOOLS = /^(Agent|Task)$/;
+
+/** Disclosure chevron; CSS rotates it rather than swapping the glyph. */
+const CARET_SVG =
+  '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor"' +
+  ' stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M9 5.5 15.5 12 9 18.5"/></svg>';
 
 function node(tag, className, html) {
   const n = document.createElement(tag);

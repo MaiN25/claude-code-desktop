@@ -3,8 +3,6 @@
 
 /* ------------------------------ sidebar ------------------------------ */
 
-const sessionKey = (session) => `${session.profileId}:${session.sessionId}`;
-
 /** Child sessions of a session, in the order the parent started them. */
 function childrenOf(session, exclude, within) {
   const keys = state.childrenByParent.get(sessionKey(session));
@@ -39,8 +37,6 @@ const inSubtree = (maybe, group) => Groups.inSubtree(state.groups, maybe, group)
 /** Chats filed into a group or anywhere beneath it. */
 const subtreeKeys = (group) => Groups.subtreeKeys(state.groups, group);
 
-const normalizeGroups = (groups) => Groups.normalizeGroups(groups);
-
 async function createGroup({ parentId = null, withKey = null } = {}) {
   const parent = parentId ? groupById(parentId) : null;
   const name = await askName(parent ? `New subgroup in "${parent.name}"` : 'New group', '', 'Create');
@@ -53,7 +49,6 @@ async function createGroup({ parentId = null, withKey = null } = {}) {
   };
   if (withKey) removeFromGroups(withKey, { save: false });
   state.groups.push(group);
-  if (parent) state.collapsedGroups.delete(parent.id);
   await saveGroups();
   if (state.sidebarMode !== 'group') {
     state.sidebarMode = 'group';
@@ -75,7 +70,6 @@ async function moveGroup(group, parentId) {
   const parent = parentId ? groupById(parentId) : null;
   if (parent && inSubtree(parent, group)) return;
   group.parentId = parent ? parent.id : null;
-  if (parent) state.collapsedGroups.delete(parent.id);
   await saveGroups();
   renderSessions();
 }
@@ -89,9 +83,9 @@ async function deleteGroup(group) {
   const filed = group.sessions.length;
   const parent = groupById(group.parentId);
   const notes = [
-    filed ? `${filed} chat${filed === 1 ? '' : 's'} will be ungrouped` : null,
+    filed ? `${plural(filed, 'chat')} will be ungrouped` : null,
     subs.length
-      ? `${subs.length} subgroup${subs.length === 1 ? '' : 's'} will move ${parent ? `into "${parent.name}"` : 'to the top level'}`
+      ? `${plural(subs.length, 'subgroup')} will move ${parent ? `into "${parent.name}"` : 'to the top level'}`
       : null,
   ].filter(Boolean);
   const ok = await askConfirm(
@@ -102,7 +96,6 @@ async function deleteGroup(group) {
   if (!ok) return;
   for (const sub of subs) sub.parentId = group.parentId || null;
   state.groups = state.groups.filter((g) => g !== group);
-  state.collapsedGroups.delete(group.id);
   await saveGroups();
   renderSessions();
 }
@@ -136,7 +129,6 @@ async function groupFromProject(project) {
   };
   for (const key of keys) removeFromGroups(key, { save: false });
   state.groups.push(group);
-  state.collapsedGroups.delete(group.id);
   setOpen(`g:${group.id}`, true);
   await saveGroups();
   renderSessions();
@@ -236,7 +228,7 @@ async function importDesktopGroups() {
   renderSessions();
   if (added) {
     showResult(
-      `Brought ${added} group${added === 1 ? '' : 's'} over from Claude Desktop.`,
+      `Brought ${plural(added, 'group')} over from Claude Desktop.`,
       'They are in the Groups view.',
     );
   }
@@ -333,7 +325,7 @@ function sessionItem(session, { showProject = true, childCount = 0 } = {}) {
   if (childCount) {
     const badge = node('span', 'child-count');
     badge.textContent = String(childCount);
-    badge.title = `${childCount} session${childCount === 1 ? '' : 's'} started from this one`;
+    badge.title = `${plural(childCount, 'session')} started from this one`;
     meta.appendChild(badge);
   }
 
@@ -352,7 +344,7 @@ function sessionItem(session, { showProject = true, childCount = 0 } = {}) {
     group ? `group: ${group.name}` : null,
     session.aiSummary || null,
     session.legs > 1 ? `one chat across ${session.legs} sessions` : null,
-    childCount ? `${childCount} linked session${childCount === 1 ? '' : 's'}` : null,
+    childCount ? plural(childCount, 'linked session') : null,
   ]
     .filter(Boolean)
     .join('\n');
@@ -432,6 +424,14 @@ function sessionMenuItems(session) {
     action: async () => {
       const ok = await askConfirm('Delete this chat?', session.title, 'Delete chat');
       if (!ok) return;
+      // A parked copy (running in the background, or kept idle) would keep its
+      // CLI writing to the transcript being deleted: close it first.
+      const parked = findView((v) => v.saved.activeSessionId === session.sessionId && currentProfileId(v.saved) === session.profileId);
+      if (parked) {
+        dropIdleView(parked);
+        updateBadge();
+        renderSessions();
+      }
       const result = await bridge.deleteSession({ profileId: session.profileId, sessionId: session.sessionId });
       if (!result.ok) return showBanner(result.error, result.remedy);
       removeFromGroups(key);
@@ -462,21 +462,7 @@ function renderSessionNode(session, container, { showProject = true, nest = true
   caret.textContent = children.length ? (collapsed ? '▸' : '▾') : '·';
   if (children.length) caret.title = collapsed ? 'Show linked sessions' : 'Hide linked sessions';
 
-  const menuBtn = node('button', 'row-menu');
-  menuBtn.textContent = '⋯';
-  menuBtn.title = 'Chat options';
-  menuBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openMenu(menuBtn, sessionMenuItems(session));
-  });
-
-  // The `⋯` button only appears on hover, so a right-click anywhere on the row
-  // opens the same menu — that is where people look for Rename.
-  row.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    openMenu(menuBtn, sessionMenuItems(session));
-  });
-
+  const menuBtn = attachMenu(row, () => sessionMenuItems(session), 'Chat options');
   row.append(caret, sessionItem(session, { showProject, childCount: children.length }), menuBtn);
   container.appendChild(row);
 
@@ -511,7 +497,6 @@ function rootsWithin(list) {
     return !parent || !present.has(parent);
   });
 }
-const topLevel = (list) => rootsWithin(list);
 
 /** A small uppercase section label, shared by Pinned and the date buckets. */
 function sectionHeader(label) {
@@ -576,7 +561,7 @@ function renderSessionsByDate(list, { flat = false } = {}) {
   }
 
   let group = null;
-  for (const session of flat ? list : topLevel(list)) {
+  for (const session of flat ? list : rootsWithin(list)) {
     const label = dayGroup(session.lastModified);
     if (label !== group) {
       group = label;
@@ -591,7 +576,7 @@ function renderSessionsByDate(list, { flat = false } = {}) {
 function renderSessionsByProject(list, { flat = false } = {}) {
   const groups = new Map();
   for (const session of list) {
-    const key = projectRootOf(session.cwd) || '(no folder)';
+    const key = projectRootOf(session.cwd) || Groups.NO_FOLDER;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(session);
   }
@@ -607,7 +592,7 @@ function renderSessionsByProject(list, { flat = false } = {}) {
     const caret = node('span', 'project-caret');
     caret.textContent = collapsed ? '▸' : '▾';
     const name = node('span', 'project-name');
-    name.textContent = root === '(no folder)' ? root : baseName(root) || root;
+    name.textContent = root === Groups.NO_FOLDER ? root : baseName(root) || root;
     const count = node('span', 'project-count');
     count.textContent = String(sessions.length);
     head.append(caret, name, count);
@@ -637,6 +622,25 @@ function renderSessionsByProject(list, { flat = false } = {}) {
     wrap.append(head, body);
     dom.sessionList.appendChild(wrap);
   }
+}
+
+/**
+ * A row's `⋯` menu button. It only appears on hover, so a right-click anywhere
+ * on the row opens the same menu: that is where people look for Rename.
+ */
+function attachMenu(row, getItems, title = 'Options') {
+  const button = node('button', 'row-menu');
+  button.textContent = '⋯';
+  button.title = title;
+  button.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openMenu(button, getItems());
+  });
+  row.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    openMenu(button, getItems());
+  });
+  return button;
 }
 
 /** A target that accepts a dragged chat, a dragged group, or both. */
@@ -690,84 +694,6 @@ function groupMenuItems(group) {
   }
   items.push('sep', { label: 'Delete group', danger: true, action: () => deleteGroup(group) });
   return items;
-}
-
-/** One group header plus its subgroups and chats, recursively. */
-function renderGroupNode(group, container, { list, flat, depth = 0 }) {
-  const collapsed = state.collapsedGroups.has(group.id);
-  const subs = childGroups(group.id);
-  const members = group.sessions.map((k) => list.get(k)).filter(Boolean);
-  const total = [...subtreeKeys(group)].filter((k) => list.has(k)).length;
-
-  const wrap = node('div', `project-group group-group${depth ? ' is-sub' : ''}`);
-  const head = node('div', 'project-head group-head');
-  head.draggable = true;
-
-  const caret = node('span', 'project-caret');
-  caret.textContent = collapsed ? '▸' : '▾';
-  const name = node('span', 'project-name');
-  name.textContent = group.name;
-  const count = node('span', 'project-count');
-  count.textContent = String(total);
-  if (total !== members.length) count.title = `${members.length} here, ${total} including subgroups`;
-
-  const menuBtn = node('button', 'row-menu');
-  menuBtn.textContent = '⋯';
-  menuBtn.title = 'Group options';
-  menuBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openMenu(menuBtn, groupMenuItems(group));
-  });
-
-  head.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    openMenu(menuBtn, groupMenuItems(group));
-  });
-
-  head.append(caret, name, count, menuBtn);
-  head.title = `${groupPath(group)}\nDrag a chat or group here`;
-
-  const body = node('div', 'project-body');
-  body.hidden = collapsed;
-  if (!subs.length && !members.length) {
-    const hint = node('div', 'group-empty');
-    hint.textContent = 'Drag chats or groups here, or use the ⋯ menu.';
-    body.appendChild(hint);
-  }
-  for (const sub of subs) renderGroupNode(sub, body, { list, flat, depth: depth + 1 });
-  for (const session of members) renderSessionNode(session, body, { showProject: true, nest: !flat });
-
-  const toggle = () => {
-    const nowCollapsed = !body.hidden;
-    body.hidden = nowCollapsed;
-    caret.textContent = nowCollapsed ? '▸' : '▾';
-    if (nowCollapsed) state.collapsedGroups.add(group.id);
-    else state.collapsedGroups.delete(group.id);
-    bridge.setPrefs({ collapsedGroups: [...state.collapsedGroups] });
-  };
-  caret.addEventListener('click', toggle);
-  name.addEventListener('click', toggle);
-  count.addEventListener('click', toggle);
-
-  head.addEventListener('dragstart', (e) => {
-    e.dataTransfer.setData(DRAG_GROUP, group.id);
-    e.dataTransfer.effectAllowed = 'move';
-    head.classList.add('dragging');
-  });
-  head.addEventListener('dragend', () => head.classList.remove('dragging'));
-
-  const handlers = {
-    onSession: (key) => addToGroup(group, key),
-    onGroup: (id) => {
-      const moving = groupById(id);
-      if (moving && moving !== group) moveGroup(moving, group.id);
-    },
-  };
-  dropTarget(head, handlers);
-  dropTarget(body, handlers);
-
-  wrap.append(head, body);
-  container.appendChild(wrap);
 }
 
 /* ------------------------------ resizing ------------------------------ */
@@ -878,8 +804,8 @@ function staleSessions() {
       const key = sessionKey(session);
       if (state.archived.has(key)) return false;
       if (state.pinned.has(key)) return false;
-      if (key === `${state.activeProfileId}:${state.activeSessionId}`) return false;
-      if (findView((v) => `${v.saved.activeProfileId || v.saved.profileId}:${v.saved.activeSessionId}` === key)) return false;
+      if (key === chatKey()) return false;
+      if (findView((v) => chatKey(v.saved) === key)) return false;
       if (now - session.lastModified < STALE_MS) return false;
       const decision = state.archiveDecisions[key];
       if (decision?.action === 'keep') return false;
@@ -898,13 +824,6 @@ async function setArchived(keys, archived) {
   await saveArchive();
   renderSessions();
 }
-
-/**
- * Ask about every idle chat at once. One prompt per chat would mean dozens of
- * dialogs on a busy history, so they are offered as a single checklist.
- */
-/** Kept for the View menu's old name: opens the Tidy up review. */
-const promptStale = () => openTidyUp();
 
 /** Chats Claude Desktop archived that this app has not yet followed. */
 const desktopArchivedPending = () =>
@@ -934,26 +853,10 @@ const TIDY_BUCKETS = [
 function openTidyUp() {
   const stale = staleSessions();
   const fromDesktop = desktopArchivedPending();
-  const backdrop = node('div', 'providers-backdrop');
-  const sheet = node('div', 'providers-sheet worktrees-sheet');
-  backdrop.appendChild(sheet);
-  document.body.appendChild(backdrop);
-  const close = () => backdrop.remove();
-  backdrop.addEventListener('mousedown', (e) => e.target === backdrop && close());
-  backdrop.addEventListener('keydown', (e) => e.key === 'Escape' && close());
-
-  const head = node('div', 'providers-head');
-  const h = node('h2');
-  h.textContent = 'Tidy up idle chats';
-  const x = node('button', 'icon-btn');
-  x.textContent = '✕';
-  x.addEventListener('click', close);
-  head.append(h, x);
-  const sub = node('p', 'muted small');
+  const { sheet, sub, close } = openSheet({ title: 'Tidy up idle chats', className: 'worktrees-sheet' });
   sub.textContent = stale.length || fromDesktop.length
     ? 'Archive hides a chat (nothing deleted). Done also compresses it to about a third and offers to remove its worktree when nothing in it would be lost. Pinned chats never show here.'
     : `No chat has been idle for ${STALE_DAYS} days. Nothing to tidy.`;
-  sheet.append(head, sub);
 
   const choice = new Map(); // key -> 'keep' | 'archive' | 'done'
   const list = node('div', 'wt-list');
@@ -1077,58 +980,23 @@ async function markDone(sessions, { confirm = true } = {}) {
   const safe = scan.items.filter((i) => i.action !== 'keep' && i.chats.some((c) => keys.has(c.key)));
   const kept = scan.items.filter((i) => i.action === 'keep' && i.chats.some((c) => keys.has(c.key)));
   if (!safe.length) {
-    if (kept.length) showBanner(`Kept ${kept.length} worktree${kept.length === 1 ? '' : 's'}: ${kept[0].reasons.join(', ')}.`, null, { info: true });
+    if (kept.length) showBanner(`Kept ${plural(kept.length, 'worktree')}: ${kept[0].reasons.join(', ')}.`, null, { info: true });
     return;
   }
   const size = safe.reduce((n, i) => n + (i.size || 0), 0);
   const ok = await askConfirm(
-    `Also remove ${safe.length} worktree${safe.length === 1 ? '' : 's'}?`,
+    `Also remove ${plural(safe.length, 'worktree')}?`,
     `${safe.map((i) => i.branch || baseName(i.path)).join(', ')} (${bytes(size)}). Nothing uncommitted, every commit is on a remote, and no chat runs there. Removal is never forced.`,
     'Remove worktrees',
   );
   if (!ok) return;
   const r = await bridge.removeWorktrees({ items: safe.map(({ repo, path, branch }) => ({ repo, path, branch })) });
   const removed = r.ok ? r.results.filter((x) => x.ok).length : 0;
-  if (r.ok && removed === safe.length) showResult(`Removed ${removed} worktree${removed === 1 ? '' : 's'}.`);
-  else showBanner(`Removed ${removed} of ${safe.length} worktree${safe.length === 1 ? '' : 's'}.`, r.ok ? r.results.find((x) => !x.ok)?.error : r.error);
+  if (r.ok && removed === safe.length) showResult(`Removed ${plural(removed, 'worktree')}.`);
+  else showBanner(`Removed ${removed} of ${plural(safe.length, 'worktree')}.`, r.ok ? r.results.find((x) => !x.ok)?.error : r.error);
 }
 
 /* --------------------------- groups (disclosure tree) --------------------------- */
-
-/** Projects as index rows, disambiguated by parent when two share a name. */
-function projectRows(sessions) {
-  const byRoot = new Map();
-  for (const session of sessions) {
-    const root = projectRootOf(session.cwd) || '(no folder)';
-    if (!byRoot.has(root)) byRoot.set(root, []);
-    byRoot.get(root).push(session);
-  }
-  const base = (root) => (root === '(no folder)' ? root : baseName(root) || root);
-  const counts = new Map();
-  for (const root of byRoot.keys()) counts.set(base(root), (counts.get(base(root)) || 0) + 1);
-
-  return [...byRoot.entries()]
-    .map(([root, items]) => {
-      const name = base(root);
-      // "server · GF4" when the folder name alone would be ambiguous.
-      const parent = pathParts(root).slice(-2, -1)[0];
-      return {
-        kind: 'project',
-        id: root,
-        name,
-        suffix: counts.get(name) > 1 && parent ? parent : null,
-        sessions: items,
-      };
-    })
-    .sort((a, b) => {
-      // Plain code-unit order on the lowercased name, so ".claude" leads the
-      // letters rather than being collated as "claude"; the catch-all sinks.
-      if (a.id === '(no folder)') return 1;
-      if (b.id === '(no folder)') return -1;
-      const x = a.name.toLowerCase(), y = b.name.toLowerCase();
-      return x < y ? -1 : x > y ? 1 : 0;
-    });
-}
 
 const byRecent = (a, b) => b.lastModified - a.lastModified;
 
@@ -1175,20 +1043,7 @@ function treeRow(container, { label, suffix = null, count = null, when = null, o
   if (title) button.title = title;
   row.appendChild(button);
 
-  if (onMenu) {
-    const menuBtn = node('button', 'row-menu');
-    menuBtn.textContent = '\u22ef';
-    menuBtn.title = 'Options';
-    menuBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openMenu(menuBtn, onMenu());
-    });
-    row.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      openMenu(menuBtn, onMenu());
-    });
-    row.appendChild(menuBtn);
-  }
+  if (onMenu) row.appendChild(attachMenu(row, onMenu));
 
   const body = node('div', 'tree-body');
   body.hidden = !open;
@@ -1250,26 +1105,6 @@ function expandGroups() {
   for (const group of state.groups) state.openRows.add(`g:${group.id}`);
   bridge.setPrefs({ openRows: [...state.openRows] });
   renderSessions();
-}
-
-/** Fold or unfold every step group, turn and card in the transcript. */
-function setTranscriptOpen(open) {
-  for (const work of dom.messages.querySelectorAll('.work')) {
-    work.classList.toggle('open', open);
-    work.querySelector(':scope > .work-body').hidden = !open;
-  }
-  for (const steps of dom.messages.querySelectorAll('.steps')) {
-    steps.classList.toggle('open', open);
-    steps.querySelector(':scope > .steps-body').hidden = !open;
-  }
-  if (!open) {
-    for (const card of dom.messages.querySelectorAll('.card')) {
-      const body = card.querySelector(':scope > .card-body');
-      const icon = card.querySelector(':scope > .card-head > .card-icon');
-      if (body) body.hidden = true;
-      if (icon) icon.textContent = '▸';
-    }
-  }
 }
 
 /**
@@ -1360,19 +1195,12 @@ function renderGroupsTree(list, { flat }) {
   // its group and again under its folder. The link chain has to be walked
   // too, or a chat whose parent is grouped shows under the group nested and
   // under its folder as a root.
-  const claimed = (key) => {
-    const seen = new Set();
-    for (let at = key; at && !seen.has(at); at = state.parentByChild.get(at)) {
-      if (grouped.has(at)) return true;
-      seen.add(at);
-    }
-    return false;
-  };
-  const loose = list.filter((session) => !claimed(sessionKey(session)) && !(pinned.length && !flat && isPinned(session)));
+  const parentOf = (key) => state.parentByChild.get(key);
+  const loose = list.filter((session) => !Groups.isClaimed(sessionKey(session), grouped, parentOf) && !(pinned.length && !flat && isPinned(session)));
 
   // Folders by latest activity: the one you worked in today comes first, not
   // whichever name sorts first.
-  const folders = projectRows(loose).sort((a, b) => (latestOf(b.sessions) || 0) - (latestOf(a.sessions) || 0));
+  const folders = Groups.projectRows(loose).sort((a, b) => (latestOf(b.sessions) || 0) - (latestOf(a.sessions) || 0));
   if (folders.length) sectionHeader('Folders');
   for (const project of folders) {
     treeRow(dom.sessionList, {
@@ -1381,7 +1209,7 @@ function renderGroupsTree(list, { flat }) {
       count: project.sessions.length,
       when: latestOf(project.sessions),
       openKey: `p:${project.id}`,
-      title: project.id === '(no folder)' ? null : tilde(project.id),
+      title: project.id === Groups.NO_FOLDER ? null : tilde(project.id),
       onMenu: () => projectMenuItems(project),
       renderBody: (into) => {
         const roots = flat ? project.sessions : rootsWithin(project.sessions);
@@ -1455,7 +1283,7 @@ function renderTextSearch() {
   const label = node('span');
   label.textContent = ts.loading
     ? `Searching inside chats for "${ts.term}"…`
-    : `${ts.hits.length} chat${ts.hits.length === 1 ? '' : 's'} mention "${ts.term}"`;
+    : `${plural(ts.hits.length, 'chat')} mention "${ts.term}"`;
   head.appendChild(label);
   if (!ts.loading && ts.hits.length > 1 && !ts.picks) {
     const ask = node('button', 'link-btn');
@@ -1476,7 +1304,7 @@ function renderTextSearch() {
     ? [...ts.picks.map((p) => ({ hit: ts.hits[p.index], why: p.why })), ...ts.hits.filter((_, i) => !ts.picks.some((p) => p.index === i)).map((hit) => ({ hit }))]
     : ts.hits.map((hit) => ({ hit }));
   for (const { hit, why } of ordered) {
-    const session = state.sessionsByKey.get(`${hit.profileId}:${hit.sessionId}`);
+    const session = state.sessionsByKey.get(sessionKey(hit));
     const row = node('button', 'search-hit');
     const title = node('span', 'session-title');
     title.textContent = hit.title;
@@ -1533,11 +1361,11 @@ function renderSessions() {
   else if (state.sidebarMode === 'project') renderSessionsByProject(list, { flat });
   else renderSessionsByDate(list, { flat });
 
-  const counts = [`${list.length} chat${list.length === 1 ? '' : 's'}`];
+  const counts = [plural(list.length, 'chat')];
   if (state.archived.size) counts.push(`${state.archived.size} archived`);
   if (state.sidebarMode === 'group' && !flat) {
     const roots = childGroups(null).length;
-    if (roots) counts.push(`${roots} group${roots === 1 ? '' : 's'}`);
+    if (roots) counts.push(plural(roots, 'group'));
   } else if (state.parentByChild.size && !flat) {
     counts.push(`${state.parentByChild.size} linked`);
   }
@@ -1599,17 +1427,17 @@ async function refreshSessionTree() {
   state.liveStatus = new Map();
 
   for (const live of result.tree.liveStatus) {
-    if (live.status) state.liveStatus.set(`${live.profileId}:${live.sessionId}`, live.status);
+    if (live.status) state.liveStatus.set(sessionKey(live), live.status);
   }
   for (const pair of result.tree.childToParent) {
-    state.parentByChild.set(`${pair.profileId}:${pair.child}`, `${pair.profileId}:${pair.parent}`);
+    state.parentByChild.set(sessionKey(pair.profileId, pair.child), sessionKey(pair.profileId, pair.parent));
   }
   // Keep only children we have a session row for, and only where the child
   // agrees this is its parent (hierarchy() already broke ties and cycles).
   for (const parent of result.tree.parents) {
-    const key = `${parent.profileId}:${parent.sessionId}`;
+    const key = sessionKey(parent);
     const kids = parent.children
-      .map((c) => `${parent.profileId}:${c.sessionId}`)
+      .map((c) => sessionKey(parent.profileId, c.sessionId))
       .filter((k) => state.sessionsByKey.has(k) && state.parentByChild.get(k) === key);
     if (kids.length) state.childrenByParent.set(key, kids);
   }
@@ -1632,10 +1460,10 @@ const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData'];
  * asks Claude to make the page. The chat keeps them from then on.
  */
 async function generateArtifact(session) {
-  const key = `${session.profileId}:${session.sessionId}`;
+  const key = sessionKey(session);
   const what = await askName('Generate artifact', 'A shareable page that summarises this chat', 'Generate');
   if (!what) return;
-  const current = state.conversationId && `${state.activeProfileId || state.profileId}:${state.activeSessionId}` === key;
+  const current = state.conversationId && chatKey() === key;
   if (current && state.busy) return addNotice('Wait for the current reply to finish, then try again.');
   if (!current) await openSession(session);
   const had = state.chatTools[key] || [];
