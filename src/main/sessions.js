@@ -10,11 +10,11 @@
 
 const { parseTaskNotification } = require('./task-notes');
 const fs = require('node:fs');
-const path = require('node:path');
-const readline = require('node:readline');
 
 const profiles = require('./profiles');
 const chats = require('./chats');
+const { loadSdk, serial } = require('./sdk');
+const { blocksOf, toolResultText, eachLine, transcriptIndex, transcriptFile } = require('./transcript-io');
 
 /** A provider's config folder, where its history lives. */
 const configDirFor = (profileId) => {
@@ -22,35 +22,22 @@ const configDirFor = (profileId) => {
   return provider ? profiles.configDirOf(provider) : null;
 };
 
-let chain = Promise.resolve();
-let sdkPromise = null;
-function sdk() {
-  if (!sdkPromise) sdkPromise = import('@anthropic-ai/claude-agent-sdk');
-  return sdkPromise;
-}
+const oneAtATime = serial();
 
 /** Run `fn` with CLAUDE_CONFIG_DIR pointed at one profile, one call at a time. */
 function withProfile(profileId, fn) {
   const dir = configDirFor(profileId);
   if (!dir) return Promise.reject(new Error(`Unknown provider "${profileId}".`));
-
-  const run = chain.then(async () => {
+  return oneAtATime(async () => {
     const previous = process.env.CLAUDE_CONFIG_DIR;
     process.env.CLAUDE_CONFIG_DIR = dir;
     try {
-      return await fn(await sdk());
+      return await fn(await loadSdk());
     } finally {
       if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
       else process.env.CLAUDE_CONFIG_DIR = previous;
     }
   });
-
-  // Keep the chain alive even when one call rejects.
-  chain = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
 }
 
 /** Sessions for one profile, newest first, tagged with the profile they came from. */
@@ -89,13 +76,7 @@ async function listForProfile(profileId, { limit = 80, dir } = {}) {
  */
 async function listAll({ profiles: ids = null, limit = 80, dir } = {}) {
   // Providers sharing one config folder share one history: list it once.
-  const seen = new Set();
-  const wanted = (ids || profiles.listProfiles().map((p) => p.id)).filter((id) => {
-    const folder = configDirFor(id);
-    if (!folder || seen.has(folder)) return false;
-    seen.add(folder);
-    return true;
-  });
+  const wanted = profiles.uniqueByConfigDir(ids || profiles.listProfiles().map((p) => p.id));
   const results = await Promise.all(
     wanted.map((p) =>
       listForProfile(p, { limit, dir }).catch((err) => {
@@ -242,7 +223,7 @@ function normalize(messages, { mainThreadOnly = false } = {}) {
     const content = entry.message?.content;
 
     if (entry.type === 'user') {
-      const blocks = Array.isArray(content) ? content : [{ type: 'text', text: String(content ?? '') }];
+      const blocks = blocksOf(content);
       const note = blocks.filter((b) => b.type === 'text').map((b) => parseTaskNotification(b.text)).find(Boolean);
       if (note && (note.toolId || note.summary)) {
         out.push({ role: 'task-result', ...note });
@@ -256,12 +237,7 @@ function normalize(messages, { mainThreadOnly = false } = {}) {
           role: 'tool-result',
           toolId: r.tool_use_id,
           isError: Boolean(r.is_error),
-          text: typeof r.content === 'string'
-            ? r.content
-            : (Array.isArray(r.content) ? r.content : [])
-                .filter((b) => b.type === 'text')
-                .map((b) => b.text)
-                .join('\n'),
+          text: toolResultText(r.content),
         });
       }
       // Skip tool-result-only envelopes, reminders, and CLI plumbing. `text`
@@ -298,28 +274,8 @@ function normalize(messages, { mainThreadOnly = false } = {}) {
   return out;
 }
 
-/**
- * Replay a stored session as UI-ready turns, so resuming shows the history
- * rather than an empty window.
- */
 /** The transcript file for a session, or null. */
-function transcriptPath(profileId, sessionId) {
-  const folder = configDirFor(profileId);
-  if (!folder) return null;
-  const root = path.join(folder, 'projects');
-  let projects = [];
-  try {
-    projects = fs.readdirSync(root, { withFileTypes: true });
-  } catch {
-    return null;
-  }
-  for (const entry of projects) {
-    if (!entry.isDirectory()) continue;
-    const candidate = path.join(root, entry.name, `${sessionId}.jsonl`);
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return null;
-}
+const transcriptPath = (profileId, sessionId) => transcriptFile(configDirFor(profileId), sessionId);
 
 /**
  * The last `limit` conversation entries straight from the transcript file.
@@ -330,18 +286,7 @@ function transcriptPath(profileId, sessionId) {
  * 1532 messages into 4 — the compaction boilerplate and nothing else. Reading
  * the file in order gets the conversation as it was written.
  */
-function readTranscriptFile(file, { limit = 400 } = {}) {
-  let text;
-  try {
-    text = fs.readFileSync(file, 'utf8');
-  } catch {
-    return [];
-  }
-  return parseTranscript(text, { limit });
-}
-
-/** Same as readTranscriptFile, without blocking the main process on the read. */
-async function readTranscriptFileAsync(file, { limit = 400 } = {}) {
+async function readTranscriptFile(file, { limit = 400 } = {}) {
   let text;
   try {
     text = await fs.promises.readFile(file, 'utf8');
@@ -397,7 +342,7 @@ async function transcript(profileId, sessionId, { limit = 6000 } = {}) {
   for (const leg of legs) {
     const file = transcriptPath(profileId, leg);
     if (!file) continue;
-    for (const entry of await readTranscriptFileAsync(file, { limit: 0 })) {
+    for (const entry of await readTranscriptFile(file, { limit: 0 })) {
       const id = entry.uuid;
       if (id) {
         if (seen.has(id)) continue;
@@ -422,9 +367,7 @@ async function transcript(profileId, sessionId, { limit = 6000 } = {}) {
 
 /** First readable line of a transcript, for a subsession label. */
 function headline(message) {
-  const content = message?.message?.content;
-  const blocks = Array.isArray(content) ? content : [{ type: 'text', text: String(content ?? '') }];
-  const text = blocks
+  const text = blocksOf(message?.message?.content)
     .filter((b) => b.type === 'text')
     .map((b) => b.text)
     .join(' ');
@@ -490,16 +433,14 @@ async function openingExcerpt(profileId, sessionId, { maxChars = 2500 } = {}) {
   if (!file) return '';
   const lines = [];
   let size = 0;
-  const stream = fs.createReadStream(file, { encoding: 'utf8' });
-  const reader = readline.createInterface({ input: stream, crlfDelay: Infinity });
-  for await (const raw of reader) {
+  const read = (raw) => {
     let entry;
     try {
       entry = JSON.parse(raw);
     } catch {
-      continue;
+      return;
     }
-    if (entry.isSidechain || (entry.type !== 'user' && entry.type !== 'assistant')) continue;
+    if (entry.isSidechain || (entry.type !== 'user' && entry.type !== 'assistant')) return;
     for (const turn of normalize([entry], { mainThreadOnly: true })) {
       if (turn.role !== 'user' && turn.role !== 'assistant') continue;
       const text = turn.text.replace(/\s+/g, ' ').trim().slice(0, 700);
@@ -507,10 +448,8 @@ async function openingExcerpt(profileId, sessionId, { maxChars = 2500 } = {}) {
       lines.push(`${turn.role === 'user' ? 'User' : 'Claude'}: ${text}`);
       size += text.length;
     }
-    if (size >= maxChars || lines.length >= 6) break;
-  }
-  reader.close();
-  stream.destroy();
+  };
+  await eachLine(file, read, { stop: () => size >= maxChars || lines.length >= 6 });
   return lines.join('\n');
 }
 
@@ -528,17 +467,15 @@ async function searchText(sessions, term, { perChat = 2, signal } = {}) {
     if (!file) continue;
     const snippets = [];
     let count = 0;
-    const stream = fs.createReadStream(file, { encoding: 'utf8' });
-    const reader = readline.createInterface({ input: stream, crlfDelay: Infinity });
-    for await (const raw of reader) {
-      if (!raw.toLowerCase().includes(needle)) continue;
+    await eachLine(file, (raw) => {
+      if (!raw.toLowerCase().includes(needle)) return;
       let entry;
       try {
         entry = JSON.parse(raw);
       } catch {
-        continue;
+        return;
       }
-      if (entry.type !== 'user' && entry.type !== 'assistant') continue;
+      if (entry.type !== 'user' && entry.type !== 'assistant') return;
       for (const turn of normalize([entry])) {
         if (turn.role !== 'user' && turn.role !== 'assistant') continue;
         const at = turn.text.toLowerCase().indexOf(needle);
@@ -549,7 +486,7 @@ async function searchText(sessions, term, { perChat = 2, signal } = {}) {
           snippets.push((start ? '…' : '') + turn.text.slice(start, at + needle.length + 80).replace(/\s+/g, ' ').trim() + '…');
         }
       }
-    }
+    });
     if (count) hits.push({ profileId: session.profileId, sessionId: session.sessionId, title: session.title, count, snippets });
   }
   return hits.sort((a, b) => b.count - a.count);
@@ -563,17 +500,12 @@ async function searchText(sessions, term, { perChat = 2, signal } = {}) {
 async function locate(profileId, sessionId, { role, text }) {
   const want = String(text || '').trim();
   if (!want) return null;
-  let legOf = new Map();
-  try {
-    ({ legOf } = chats.readChats());
-  } catch {
-    /* no desktop store */
-  }
+  const { legOf } = chats.readChats();
   let found = null;
   for (const leg of chats.chainLegs(sessionId, legOf)) {
     const file = transcriptPath(profileId, leg);
     if (!file) continue;
-    for (const entry of await readTranscriptFileAsync(file, { limit: 0 })) {
+    for (const entry of await readTranscriptFile(file, { limit: 0 })) {
       for (const turn of normalize([entry], { mainThreadOnly: true })) {
         if (turn.role === role && turn.text.trim() === want) found = { uuid: turn.uuid, parentUuid: turn.parentUuid || null, leg: turn.leg || leg };
       }
@@ -616,6 +548,23 @@ const localDay = (iso) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
+const emptyTokens = () => ({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
+const emptyModelTokens = () => ({ ...emptyTokens(), usd: 0 });
+/** Spend for a day, or a sum of days: dollars, dollars per model, tokens, tokens and dollars per model. */
+const emptyDay = () => ({ usd: 0, models: {}, tok: emptyTokens(), modelTok: {} });
+
+/** Add one day's spend into a sum (made by emptyDay). Returns the sum. */
+function addDay(sum, day) {
+  sum.usd += day.usd;
+  for (const [m, v] of Object.entries(day.models)) sum.models[m] = (sum.models[m] || 0) + v;
+  for (const k of Object.keys(sum.tok)) sum.tok[k] += day.tok[k];
+  for (const [m, t] of Object.entries(day.modelTok)) {
+    const o = (sum.modelTok[m] ||= emptyModelTokens());
+    for (const k of Object.keys(o)) o[k] += t[k];
+  }
+  return sum;
+}
+
 /**
  * The cost records in one history file, as spend per day. Claude Code writes
  * a cumulative record (total, and per model its tokens and cost) at points
@@ -649,13 +598,13 @@ function costDaysOf(text, sessionId) {
     const base = reset ? { total: 0, models: {} } : prev;
     const usd = total - base.total;
     if (usd > 0.000001) {
-      const day = (days[localDay(ts)] ||= { usd: 0, models: {}, tok: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, modelTok: {} });
+      const day = (days[localDay(ts)] ||= emptyDay());
       day.usd += usd;
       for (const [model, m] of Object.entries(rec.modelUsage || {})) {
         const was = base.models[model] || {};
         const cost = (Number(m.costUSD) || 0) - (Number(was.costUSD) || 0);
         if (cost > 0) day.models[model] = (day.models[model] || 0) + cost;
-        const mt = (day.modelTok[model] ||= { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, usd: 0 });
+        const mt = (day.modelTok[model] ||= emptyModelTokens());
         mt.usd += Math.max(0, cost);
         for (const [k, f] of Object.entries(MODEL_FIELDS)) {
           const n = Math.max(0, (Number(m[f]) || 0) - (Number(was[f]) || 0));
@@ -675,17 +624,7 @@ async function savedCostState(profileId, sessionId) {
   if (!file) return null;
   try {
     const days = costDaysOf(await fs.promises.readFile(file, 'utf8'), sessionId);
-    const out = { usd: 0, models: {}, tok: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, modelTok: {} };
-    for (const d of Object.values(days)) {
-      out.usd += d.usd;
-      for (const [m, v] of Object.entries(d.models)) out.models[m] = (out.models[m] || 0) + v;
-      for (const k of Object.keys(out.tok)) out.tok[k] += d.tok[k];
-      for (const [m, t] of Object.entries(d.modelTok)) {
-        const o = (out.modelTok[m] ||= { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, usd: 0 });
-        for (const k of Object.keys(o)) o[k] += t[k];
-      }
-    }
-    return out;
+    return Object.values(days).reduce(addDay, emptyDay());
   } catch {
     return null;
   }
@@ -700,59 +639,33 @@ async function spendHistory(profileIds, { days = 30, cache = {} } = {}) {
   const since = Date.now() - days * 86400000;
   const result = {};
   const seen = new Set();
-  for (const profileId of profileIds) {
-    const folder = configDirFor(profileId);
-    if (!folder) continue;
-    const root = path.join(folder, 'projects');
-    let dirs = [];
-    try {
-      dirs = await fs.promises.readdir(root, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const dir of dirs) {
-      if (!dir.isDirectory()) continue;
-      let names = [];
+  // Providers sharing one config folder share one history: count it once.
+  for (const profileId of profiles.uniqueByConfigDir(profileIds)) {
+    for (const [sessionId, file] of transcriptIndex(configDirFor(profileId))) {
+      let st;
       try {
-        names = await fs.promises.readdir(path.join(root, dir.name));
+        st = await fs.promises.stat(file);
       } catch {
         continue;
       }
-      for (const name of names) {
-        if (!name.endsWith('.jsonl')) continue;
-        const file = path.join(root, dir.name, name);
-        let st;
+      if (st.mtimeMs < since) continue;
+      seen.add(file);
+      let entry = cache[file];
+      if (!entry || entry.size !== st.size || entry.mtimeMs !== st.mtimeMs) {
+        let text = '';
         try {
-          st = await fs.promises.stat(file);
+          text = await fs.promises.readFile(file, 'utf8');
         } catch {
           continue;
         }
-        if (st.mtimeMs < since) continue;
-        seen.add(file);
-        const sessionId = name.slice(0, -6);
-        let entry = cache[file];
-        if (!entry || entry.size !== st.size || entry.mtimeMs !== st.mtimeMs) {
-          let text = '';
-          try {
-            text = await fs.promises.readFile(file, 'utf8');
-          } catch {
-            continue;
-          }
-          entry = { size: st.size, mtimeMs: st.mtimeMs, days: costDaysOf(text, sessionId) };
-          cache[file] = entry;
-        }
-        const key = `${profileId}:${sessionId}`;
-        for (const [day, d] of Object.entries(entry.days)) {
-          const out = (result[day] ||= { usd: 0, models: {}, tok: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, modelTok: {}, chats: {} });
-          out.usd += d.usd;
-          out.chats[key] = (out.chats[key] || 0) + d.usd;
-          for (const [m, v] of Object.entries(d.models)) out.models[m] = (out.models[m] || 0) + v;
-          for (const k of Object.keys(out.tok)) out.tok[k] += d.tok[k];
-          for (const [m, t] of Object.entries(d.modelTok)) {
-            const o = (out.modelTok[m] ||= { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, usd: 0 });
-            for (const k of Object.keys(o)) o[k] += t[k];
-          }
-        }
+        entry = { size: st.size, mtimeMs: st.mtimeMs, days: costDaysOf(text, sessionId) };
+        cache[file] = entry;
+      }
+      const key = `${profileId}:${sessionId}`;
+      for (const [day, d] of Object.entries(entry.days)) {
+        const out = (result[day] ||= { ...emptyDay(), chats: {} });
+        addDay(out, d);
+        out.chats[key] = (out.chats[key] || 0) + d.usd;
       }
     }
   }

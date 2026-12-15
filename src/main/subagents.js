@@ -17,12 +17,10 @@
 const { resolveProfile, modelFor } = require('./profiles');
 const { claudeBinary } = require('./cli-binary');
 const procs = require('./procs');
-
-let sdkPromise = null;
-const sdk = () => (sdkPromise ||= import('@anthropic-ai/claude-agent-sdk'));
+const { loadSdk, serial } = require('./sdk');
 
 /** One sub-agent at a time: background titling must never fan out into a dozen processes. */
-let chain = Promise.resolve();
+const oneAtATime = serial();
 
 /**
  * Run one sub-agent and return `{ text, costUsd }`.
@@ -39,17 +37,13 @@ let chain = Promise.resolve();
 function runSubagent(job) {
   // A check the user is waiting on cannot queue behind a two-minute review.
   if (job.queue === false) return runNow(job);
-  const run = chain.then(() => runNow(job));
-  chain = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
+  return oneAtATime(() => runNow(job));
 }
 
 async function runNow({ prompt, system, model = 'haiku', tools = [], cwd, profileId = 'ai', maxTurns = 2, timeoutMs = 120_000 }) {
-  const { env } = resolveProfile(profileId);
-  const { query } = await sdk();
+  // Helpers load no setup (settingSources: []), so nothing is copied for them.
+  const { env } = resolveProfile(profileId, { sync: false });
+  const { query } = await loadSdk();
   const executable = claudeBinary();
   const abortController = new AbortController();
   const timer = setTimeout(() => abortController.abort(), timeoutMs);

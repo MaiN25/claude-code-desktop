@@ -95,7 +95,7 @@ test('a slash command reads as the line the user typed', () => {
   ]);
 });
 
-test('a compacted chat replays the conversation, not just its last branch', () => {
+test('a compacted chat replays the conversation, not just its last branch', async () => {
   // One file, two disjoint parentUuid branches: a chain walk sees only the
   // newest four entries, so the reader has to go by the file's own order.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-tx-'));
@@ -109,20 +109,20 @@ test('a compacted chat replays the conversation, not just its last branch', () =
   lines.push(JSON.stringify({ type: 'user', uuid: 'c0', parentUuid: null, isCompactSummary: true, message: { role: 'user', content: 'This session is being continued…' } }));
   fs.writeFileSync(file, lines.join('\n') + '\n');
   try {
-    assert.equal(readTranscriptFile(file).length, 101);
-    assert.equal(readTranscriptFile(file, { limit: 10 }).length, 10);
+    assert.equal((await readTranscriptFile(file)).length, 101);
+    assert.equal((await readTranscriptFile(file, { limit: 10 })).length, 10);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('subagent frames stay out of the main thread', () => {
+test('subagent frames stay out of the main thread', async () => {
   const entries = [user('main question'), { ...assistant('sidechain chatter'), isSidechain: true }];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-tx-'));
   const file = path.join(dir, 's.jsonl');
   fs.writeFileSync(file, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
   try {
-    assert.equal(readTranscriptFile(file).length, 1);
+    assert.equal((await readTranscriptFile(file)).length, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

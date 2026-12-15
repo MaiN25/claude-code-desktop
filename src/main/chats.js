@@ -11,6 +11,11 @@
  * The desktop app's own session store is the only place that records the link,
  * as `priorCliSessionIds` on the current leg. There is more than one store
  * (`Claude`, `Claude-3p`, …), so all of them are read and merged.
+ *
+ * Reading them means parsing every record file (hundreds, tens of
+ * milliseconds, on the main process), and every listing, transcript and
+ * search needs the result. So it is kept until the folder watcher sees a
+ * store change (`invalidate`), with a time limit in case it misses one.
  */
 
 const fs = require('fs');
@@ -39,9 +44,9 @@ function storeDirs() {
     });
 }
 
-function* recordFiles() {
+function* recordFiles(stores) {
   // Layout is <store>/<accountId>/<workspaceId>/local_<uuid>.json.
-  for (const store of storeDirs()) {
+  for (const store of stores) {
     for (const account of safeDirs(store)) {
       for (const workspace of safeDirs(path.join(store, account))) {
         const dir = path.join(store, account, workspace);
@@ -67,17 +72,41 @@ function safeDirs(dir) {
   }
 }
 
+/** The last read of every store, and when it was made. */
+let cached = null;
+let cachedAt = 0;
+const CACHE_MS = 60_000;
+
+/** Forget the last read: a store changed. Called by the folder watcher. */
+function invalidate() {
+  cached = null;
+}
+
 /**
- * Reads every store once.
+ * Every store, read once and kept (see the top of this file). Treat the
+ * result as read-only: callers share it.
  *
  * `legOf` maps a prior leg's CLI session id to the newer leg that superseded it.
  * `meta` carries what the store knows and a transcript may not — chiefly the
  * working directory, which is why a live chat could land in "(no folder)".
+ * `records` maps each record file's path to its CLI session id.
+ *
+ * `stores` reads those store folders instead, now, without the cache.
  */
-function readChats() {
+function readChats({ stores = null } = {}) {
+  if (stores) return readStores(stores);
+  if (!cached || Date.now() - cachedAt > CACHE_MS) {
+    cached = readStores(storeDirs());
+    cachedAt = Date.now();
+  }
+  return cached;
+}
+
+function readStores(stores) {
   const legOf = new Map();
   const meta = new Map();
-  for (const file of recordFiles()) {
+  const records = new Map();
+  for (const file of recordFiles(stores)) {
     let record;
     try {
       record = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -86,6 +115,7 @@ function readChats() {
     }
     const current = record && record.cliSessionId;
     if (!current || typeof current !== 'string') continue;
+    records.set(file, current);
     meta.set(current, {
       title: typeof record.title === 'string' ? record.title : null,
       // `user` means a title typed in Claude Desktop rather than one the CLI
@@ -100,7 +130,7 @@ function readChats() {
       if (typeof prior === 'string' && prior && prior !== current) legOf.set(prior, current);
     }
   }
-  return { legOf, meta };
+  return { legOf, meta, records };
 }
 
 const MAX_CHAIN = 64;
@@ -204,4 +234,4 @@ function chainLegs(headId, legOf) {
   return legs;
 }
 
-module.exports = { readChats, collapseLegs, chainId, chainLegs, storeDirs };
+module.exports = { readChats, invalidate, collapseLegs, chainId, chainLegs, storeDirs };

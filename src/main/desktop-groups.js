@@ -12,7 +12,8 @@
  *   }
  *
  * The keys are store *record* names (`local_<uuid>.json`), not CLI session
- * ids, so each one has to be opened to find its `cliSessionId`. A member may
+ * ids; `chats.readChats` has read every record, so it names the
+ * `cliSessionId` each belongs to. A member may
  * also be an older leg of a chat that has since compacted, and the sidebar
  * shows only the live leg, so every id is followed to the head of its chain.
  */
@@ -21,6 +22,7 @@ const fs = require('fs');
 const path = require('path');
 
 const chats = require('./chats');
+const { readJson } = require('./json-file');
 
 const GROUP_SCOPES = 'dframe-group-scopes';
 
@@ -38,25 +40,16 @@ function configFiles() {
     });
 }
 
-function readJson(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-/** `code:local_<uuid>` → the CLI session id that record belongs to. */
-function sessionIdOf(storeDir, scope, memberKey) {
+/** `code:local_<uuid>` → the CLI session id that record belongs to, from `records` (file -> id). */
+function sessionIdOf(records, storeDir, scope, memberKey) {
   const record = String(memberKey).replace(/^[a-z]+:/, '');
   if (!/^[\w.-]+$/.test(record)) return null; // never let a key walk the tree
   const [account, workspace] = String(scope).split('/');
   if (!account || !workspace) return null;
-  const file = path.join(storeDir, account, workspace, `${record}.json`);
-  const data = readJson(file);
-  const id = data && data.cliSessionId;
-  return typeof id === 'string' && id ? id : null;
+  return records.get(path.join(storeDir, account, workspace, `${record}.json`)) || null;
 }
+
+const storeOf = (configFile) => path.join(path.dirname(configFile), 'claude-code-sessions');
 
 /**
  * Every Desktop group, with the CLI session ids it holds.
@@ -65,7 +58,9 @@ function sessionIdOf(storeDir, scope, memberKey) {
  * whose member has compacted still points at the row in the sidebar.
  */
 function readDesktopGroups({ configs = null, legOf = null } = {}) {
-  const links = legOf || chats.readChats().legOf;
+  // Config files given (tests) come with stores of their own, read now.
+  const read = configs ? chats.readChats({ stores: configs.map(storeOf) }) : chats.readChats();
+  const links = legOf || read.legOf;
   const out = [];
 
   for (const file of configs || configFiles()) {
@@ -73,7 +68,7 @@ function readDesktopGroups({ configs = null, legOf = null } = {}) {
     const prefs = config && config.preferences && config.preferences.epitaxyPrefs;
     const scopes = prefs && prefs[GROUP_SCOPES];
     if (!scopes || typeof scopes !== 'object') continue;
-    const storeDir = path.join(path.dirname(file), 'claude-code-sessions');
+    const storeDir = storeOf(file);
 
     for (const [scope, payload] of Object.entries(scopes)) {
       if (!payload || typeof payload !== 'object') continue;
@@ -94,7 +89,7 @@ function readDesktopGroups({ configs = null, legOf = null } = {}) {
         const sessionIds = [];
         for (const member of members) {
           if (assignments[member] && assignments[member] !== group.id) continue;
-          const id = sessionIdOf(storeDir, scope, member);
+          const id = sessionIdOf(read.records, storeDir, scope, member);
           if (!id) continue;
           const head = chats.chainId(id, links);
           if (!sessionIds.includes(head)) sessionIds.push(head);

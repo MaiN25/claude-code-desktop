@@ -18,35 +18,14 @@ const zlib = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
 
 const chats = require('./chats');
+const { readJson, writeJson } = require('./json-file');
+const { dataDir } = require('./platform');
 const sessions = require('./sessions');
-
-function dataDir() {
-  if (process.env.CCD_DATA_DIR) return process.env.CCD_DATA_DIR;
-  try {
-    const { app } = require('electron');
-    if (app && typeof app.getPath === 'function') return app.getPath('userData');
-  } catch {
-    /* not under Electron */
-  }
-  return require('./platform').fallbackDataDir();
-}
 
 const INDEX = () => path.join(dataDir(), 'compressed.json');
 
-function readIndex() {
-  try {
-    return JSON.parse(fs.readFileSync(INDEX(), 'utf8'));
-  } catch {
-    return {};
-  }
-}
-
-function writeIndex(index) {
-  const file = INDEX();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(index, null, 2));
-  fs.renameSync(`${file}.tmp`, file);
-}
+const readIndex = () => readJson(INDEX(), null) || {};
+const writeIndex = (index) => writeJson(INDEX(), index, { indent: 2 });
 
 async function sha256(stream) {
   const hash = crypto.createHash('sha256');
@@ -104,12 +83,8 @@ function walkJsonl(dir) {
 
 /** Every transcript file that belongs to one chat, all legs and sub-agents. */
 function filesOf(profileId, sessionId) {
-  let legOf = new Map();
-  try {
-    ({ legOf } = chats.readChats());
-  } catch {
-    /* no desktop store: just this session */
-  }
+  // With no desktop store, legOf is empty and the chat is just this session.
+  const { legOf } = chats.readChats();
   const files = [];
   for (const leg of chats.chainLegs(sessionId, legOf)) {
     const main = sessions.transcriptPath(profileId, leg);

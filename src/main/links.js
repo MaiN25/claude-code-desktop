@@ -16,8 +16,9 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const readline = require('node:readline');
 const profiles = require('./profiles');
+const { readJson } = require('./json-file');
+const { toolResultText, eachLine, transcriptIndex, transcriptFile } = require('./transcript-io');
 
 /** A provider's config folder, or '' when it is not set up. */
 const configDirFor = (profileId) => {
@@ -38,8 +39,10 @@ const fileCache = new Map();
 
 /** Live sessions known to this config dir, newest record per host id. */
 function readRegistry(profileId) {
-  const dir = path.join(configDirFor(profileId), 'sessions');
   const byHostId = new Map();
+  const configDir = configDirFor(profileId);
+  if (!configDir) return byHostId;
+  const dir = path.join(configDir, 'sessions');
   let files = [];
   try {
     files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
@@ -47,25 +50,21 @@ function readRegistry(profileId) {
     return byHostId;
   }
   for (const file of files) {
-    try {
-      const entry = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
-      if (!entry?.sessionId) continue;
-      const record = {
-        sessionId: entry.sessionId,
-        hostSessionId: entry.hostSessionId || null,
-        cwd: entry.cwd || null,
-        name: entry.name || null,
-        status: entry.status || null,
-        kind: entry.kind || null,
-        updatedAt: entry.updatedAt || entry.startedAt || 0,
-        pid: entry.pid,
-      };
-      if (!record.hostSessionId) continue;
-      const seen = byHostId.get(record.hostSessionId);
-      if (!seen || record.updatedAt >= seen.updatedAt) byHostId.set(record.hostSessionId, record);
-    } catch {
-      /* a half-written registry file is not fatal */
-    }
+    // A half-written registry file reads as null and is skipped.
+    const entry = readJson(path.join(dir, file), null);
+    if (!entry?.sessionId || !entry.hostSessionId) continue;
+    const record = {
+      sessionId: entry.sessionId,
+      hostSessionId: entry.hostSessionId,
+      cwd: entry.cwd || null,
+      name: entry.name || null,
+      status: entry.status || null,
+      kind: entry.kind || null,
+      updatedAt: entry.updatedAt || entry.startedAt || 0,
+      pid: entry.pid,
+    };
+    const seen = byHostId.get(record.hostSessionId);
+    if (!seen || record.updatedAt >= seen.updatedAt) byHostId.set(record.hostSessionId, record);
   }
   return byHostId;
 }
@@ -82,70 +81,33 @@ async function childrenOf(file) {
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.children;
 
   const found = new Map();
-  await new Promise((resolve) => {
-    const stream = fs.createReadStream(file, { encoding: 'utf8' });
-    const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
-    lines.on('line', (line) => {
-      // Cheap reject first: only a tiny fraction of lines can match.
-      if (!line.includes(MARKER)) return;
-      let entry;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        return;
+  await eachLine(file, (line) => {
+    // Cheap reject first: only a tiny fraction of lines can match.
+    if (!line.includes(MARKER)) return;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const content = entry?.message?.content;
+    if (!Array.isArray(content)) return;
+    for (const block of content) {
+      if (block?.type !== 'tool_result') continue;
+      const text = toolResultText(block.content);
+      if (!text.includes(MARKER)) continue;
+      STARTED.lastIndex = 0;
+      let match;
+      while ((match = STARTED.exec(text))) {
+        // The same spawn is re-recorded when a session is resumed.
+        found.set(match[2], { title: match[1], hostId: match[2], nickname: match[3] || null });
       }
-      const content = entry?.message?.content;
-      if (!Array.isArray(content)) return;
-      for (const block of content) {
-        if (block?.type !== 'tool_result') continue;
-        const text =
-          typeof block.content === 'string'
-            ? block.content
-            : (Array.isArray(block.content) ? block.content : [])
-                .filter((b) => b?.type === 'text')
-                .map((b) => b.text)
-                .join('\n');
-        if (!text || !text.includes(MARKER)) continue;
-        STARTED.lastIndex = 0;
-        let match;
-        while ((match = STARTED.exec(text))) {
-          // The same spawn is re-recorded when a session is resumed.
-          found.set(match[2], { title: match[1], hostId: match[2], nickname: match[3] || null });
-        }
-      }
-    });
-    lines.on('close', resolve);
-    stream.on('error', resolve);
+    }
   });
 
   const children = [...found.values()];
   fileCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, children });
   return children;
-}
-
-/** Every transcript file in a profile, as { sessionId, file }. */
-function transcriptFiles(profileId) {
-  const root = path.join(configDirFor(profileId), 'projects');
-  const out = [];
-  let dirs = [];
-  try {
-    dirs = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory());
-  } catch {
-    return out;
-  }
-  for (const dir of dirs) {
-    const full = path.join(root, dir.name);
-    let files = [];
-    try {
-      files = fs.readdirSync(full).filter((f) => f.endsWith('.jsonl'));
-    } catch {
-      continue;
-    }
-    for (const file of files) {
-      out.push({ sessionId: path.basename(file, '.jsonl'), file: path.join(full, file) });
-    }
-  }
-  return out;
 }
 
 /**
@@ -168,7 +130,7 @@ async function hierarchy(profileId, sessions = []) {
   const parents = new Map(); // parentSessionId -> children[]
   const childToParent = new Map();
 
-  const files = transcriptFiles(profileId);
+  const files = [...transcriptIndex(configDirFor(profileId))].map(([sessionId, file]) => ({ sessionId, file }));
   const results = await Promise.all(
     files.map(async (entry) => ({ entry, children: await childrenOf(entry.file) })),
   );
@@ -241,23 +203,17 @@ const TOOLS_MARKER = '"tools":[{"name":';
  * turn has run. Returns null when the session never recorded a tool list.
  */
 async function toolCount(profileId, sessionId) {
-  const entry = transcriptFiles(profileId).find((f) => f.sessionId === sessionId);
-  if (!entry) return null;
+  const file = transcriptFile(configDirFor(profileId), sessionId);
+  if (!file) return null;
 
   // Keep the newest match, preferring the main thread: a subagent's turn
   // records its own, narrower tool set.
   let main = null;
   let any = null;
-  await new Promise((resolve) => {
-    const stream = fs.createReadStream(entry.file, { encoding: 'utf8' });
-    const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
-    lines.on('line', (line) => {
-      if (!line.includes(TOOLS_MARKER)) return;
-      any = line;
-      if (!line.includes('"isSidechain":true')) main = line;
-    });
-    lines.on('close', resolve);
-    stream.on('error', resolve);
+  await eachLine(file, (line) => {
+    if (!line.includes(TOOLS_MARKER)) return;
+    any = line;
+    if (!line.includes('"isSidechain":true')) main = line;
   });
 
   for (const line of [main, any]) {

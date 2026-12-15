@@ -12,36 +12,21 @@
  */
 
 const { spawn } = require('node:child_process');
-const fs = require('node:fs');
 const path = require('node:path');
 const platform = require('./platform');
+const { readJson, writeJson } = require('./json-file');
 
 const WINDOWS = process.platform === 'win32';
 
 /** pid -> { command, startedAt } */
 const live = new Map();
 
-function dataDir() {
-  if (process.env.CCD_DATA_DIR) return process.env.CCD_DATA_DIR;
-  try {
-    const { app } = require('electron');
-    if (app && typeof app.getPath === 'function') return app.getPath('userData');
-  } catch {
-    /* not under Electron */
-  }
-  return platform.fallbackDataDir();
-}
-
-const REGISTRY = () => path.join(dataDir(), 'children.json');
+const REGISTRY = () => path.join(platform.dataDir(), 'children.json');
 
 /** Write the registry atomically: a torn file would lose track of processes. */
 function persist() {
   try {
-    const file = REGISTRY();
-    const tmp = `${file}.tmp`;
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(tmp, JSON.stringify([...live.entries()].map(([pid, info]) => ({ pid, ...info }))));
-    fs.renameSync(tmp, file);
+    writeJson(REGISTRY(), [...live.entries()].map(([pid, info]) => ({ pid, ...info })));
   } catch (err) {
     console.error('[procs] registry write failed:', err.message);
   }
@@ -115,8 +100,7 @@ function killTree(pid, graceMs = 2500) {
       } else if (Date.now() - started > graceMs) {
         clearInterval(tick);
         signalGroup(pid, 'SIGKILL');
-        live.delete(pid);
-        persist();
+        forget(pid);
         resolve();
       }
     }, 100);
@@ -163,8 +147,7 @@ function spawnTracked(options, { onStderr = null, onSpawn = null } = {}) {
       }
       setTimeout(() => {
         signalGroup(pid, 'SIGTERM');
-        live.delete(pid);
-        persist();
+        forget(pid);
       }, 1000);
     }
   });
@@ -193,12 +176,8 @@ function killAllNow() {
  * is stopped with its group. Returns how many were stopped.
  */
 function sweepOrphans() {
-  let records = [];
-  try {
-    records = JSON.parse(fs.readFileSync(REGISTRY(), 'utf8'));
-  } catch {
-    return 0;
-  }
+  const records = readJson(REGISTRY(), null);
+  if (records === null) return 0;
   let stopped = 0;
   for (const { pid, command, startedAt } of Array.isArray(records) ? records : []) {
     if (!pid) continue;
@@ -222,4 +201,4 @@ function sweepOrphans() {
 
 const trackedCount = () => live.size;
 
-module.exports = { dataDir, spawnTracked, killTree, killAll, killAllNow, sweepOrphans, trackedCount, signalGroup };
+module.exports = { spawnTracked, killTree, killAll, killAllNow, sweepOrphans, trackedCount, signalGroup };

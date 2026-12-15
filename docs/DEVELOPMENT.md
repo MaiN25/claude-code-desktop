@@ -72,7 +72,8 @@ How the code is made testable:
 - **Data folders come from `CCD_DATA_DIR`** in tests, never from your real
   app data.
 
-What unit tests cannot reach: `main.js` IPC wiring, the DOM-bound renderer
+What unit tests cannot reach: the IPC handlers (`src/main/ipc/*.js`) inside
+real Electron (`ipc.test.js` runs them against a stand-in), the DOM-bound renderer
 files, and the `WINDOWS` branches of `procs.js` (fixed when the module
 loads). The smoke test covers the first two on macOS. The Windows branches
 need a real Windows PC.
@@ -83,8 +84,16 @@ need a real Windows PC.
 drives the renderer through the DevTools protocol, and runs tiny real
 chats on Haiku in a temporary folder: a streamed reply, an edit behind a
 permission card, a fork, a background chat. It then checks that closing
-every chat leaves no Claude Code process behind, and deletes every session
-it created. Add `-- --review` to include a diff review (about 2 cents).
+every chat leaves no Claude Code process behind. Add `-- --review` to
+include a diff review (about 2 cents).
+
+The chats use your real `~/.claude`, so their transcripts land in
+`~/.claude/projects/<encoded ccd-smoke-run-* folder>`. At the end, even
+after a failure or Ctrl-C, the test closes every chat's process (kept idle
+ones included, since a live CLI can write a deleted transcript again), quits the
+app, and deletes that whole folder. Each run first sweeps the folders of
+earlier runs whose process is gone. Scripts that drive the app the same
+way should copy this cleanup.
 
 ### Token check (`npm run check:tokens`)
 
@@ -116,6 +125,7 @@ and confirm the CLI binary is under `app.asar.unpacked`, not inside it.
 
 - **Main process is CommonJS** with `'use strict'`. The Agent SDK is ESM
   only, so it is loaded once through a cached dynamic `import()`.
+- **The Agent SDK is pinned to an exact version** because the held-message card uses SDK control calls that are not in its public types (`decideHeldPeerMessage`, `setPeerDelivery`). Re-check that card before bumping it.
 - **Every module opens with a comment that says why it exists**: the
   problem it solves and the trap it avoids. Keep it current when the module
   changes.
@@ -129,8 +139,8 @@ and confirm the CLI binary is under `app.asar.unpacked`, not inside it.
 
 ### IPC
 
-- Each renderer call is one `ipcMain.handle` channel in `main.js` and one
-  function in `preload.js`. Nothing else crosses the bridge.
+- Each renderer call is one channel in `src/main/ipc/*.js` (registered with
+  `handle` from `ipc/common.js`) and one function in `preload.js`. Nothing else crosses the bridge.
 - Handlers return `{ ok: true, … }` or `{ ok: false, error, remedy? }`
   (`fail(err)`). They never throw at the renderer.
 - Handlers check the renderer's input (types, lengths, allowed values)
@@ -176,8 +186,8 @@ Every token-related change is measured, not assumed. Run
 
 ### Add an IPC call
 
-1. `main.js`: `ipcMain.handle('area:verb', …)`. Check the input, return
-   `{ ok, … }`.
+1. `src/main/ipc/<area>.js`: `handle('area:verb', …)`. Check the input,
+   return `{ ok, … }`.
 2. `preload.js`: add `name: invoke('area:verb')` to `window.api`.
 3. Renderer: call `bridge.name(...)` and handle `ok: false`.
 
@@ -194,7 +204,7 @@ Every token-related change is measured, not assumed. Run
 1. Renderer: save it with `bridge.setPrefs({ key })`. It lands in
    `prefs.json`.
 2. If a chat process needs it, add it with its default to `costPrefs()` in
-   `main.js`, and take it in the `Conversation` constructor.
+   `src/main/prefs.js`, and take it in the `Conversation` constructor.
 
 ### Add a module
 

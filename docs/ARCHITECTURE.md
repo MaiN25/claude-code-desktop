@@ -9,7 +9,8 @@ and why it is built this way. For how to work on it, see
 
 ```
 ┌─────────────────────────── Electron main (Node) ───────────────────────────┐
-│ main.js        window, menu, IPC handlers, app lifecycle                   │
+│ main.js        window, app lifecycle, the conversations map                │
+│ ipc/*.js       IPC handlers, one file per area (prefs.js: settings)        │
 │ runner.js      one Conversation per open chat ──spawns──▶ Claude Code CLI  │
 │ profiles.js    providers → env + secrets                   (Agent SDK)     │
 │ sessions.js    history listing and replay  ◀──reads── <config>/projects/   │
@@ -48,29 +49,42 @@ that first. This table is the map.
 
 | Module | Role |
 |---|---|
-| `main.js` | Window, menu, all `ipcMain.handle` channels, prefs file, quit handling. Holds the `conversations` map. |
+| `main.js` | Window and app lifecycle, quit handling. Holds the `conversations` map and hands it, with `send` and the window, to each `ipc/` area. |
+| `ipc/common.js` | `handle(channel, fn)`: the payload is always an object and any throw comes back as `{ ok: false, error, remedy? }` (`fail`). `onConv` also finds the running chat or answers "That chat is no longer running." |
+| `ipc/app.js` | `app:bootstrap`, `prefs:set`, `shortcuts:recording`, badge, focus, keep awake. |
+| `ipc/conv.js` | `conv:*`: start a chat, send, permission, sub-chat and held-message answers, mode, model, connectors, compact, rewind. |
+| `ipc/sessions.js` | `sessions:*`, `spend:*`, `subagent:*`, `desktop:groups`: history, search, spend, titles and reviews. |
+| `ipc/providers.js` | `providers:*`: list, save, delete, import an env file, sign in. |
+| `ipc/housekeeping.js` | Compressed archive, worktrees, folder and file pickers, `shell:reveal`, `env:info`. |
+| `menu.js` | The application menu, with keys from the shortcut prefs, and the right-click text menu. Taken down while the shortcuts sheet records. |
+| `prefs.js` | `prefs.json`, held in memory; a file that will not parse is moved aside. `costPrefs` gives the cost settings with their defaults. |
 | `preload.js` | The only bridge. Exposes `window.api`: one function per IPC channel, plus subscriptions for `conv:event`, `sessions:changed`, `spend` and menu commands. |
 | `runner.js` | `Conversation`: one long-lived streaming `query()` per chat. Turns SDK messages into UI events, asks permission, applies the hooks below. |
+| `sdk.js` | Loads the ESM-only Agent SDK once (`loadSdk`), and `serial()`, the one-at-a-time queue history calls and helper sub-agents each use. |
 | `sub-chats.js` | The in-process MCP tool `propose_sub_chat` and its prompt line. The call waits until the person picks Start or Keep here on the card, then tells Claude which. |
 | `cli-binary.js` | Finds the CLI binary in `app.asar.unpacked`. Left to itself, the SDK picks the copy inside the archive, which cannot run. |
 | `procs.js` | Starts each CLI as a tracked process (its own process group on macOS/Linux) and stops it with all its children. Records pids in `children.json`, so the next launch can clean up after a crash. |
-| `platform.js` | Everything that differs per OS: data folders, folder size, process lookup and stopping (`taskkill` on Windows), the sign-in terminal, Git Bash. Each function takes the platform as an option, so tests run every branch. |
+| `platform.js` | Everything that differs per OS: data folders (`dataDir()`, the one every module uses: `CCD_DATA_DIR`, else Electron's userData), folder size, process lookup and stopping (`taskkill` on Windows), the sign-in terminal, Git Bash. Each function takes the platform as an option, so tests run every branch. |
+| `json-file.js` | `readJson` with a fallback, and `writeJson` through a temp file and a rename, for every JSON file the app keeps. |
 
 ### Providers
 
 | Module | Role |
 |---|---|
 | `profiles.js` | Providers (subscription, API key, Bedrock, Vertex, gateway) as data in `providers.json`. Builds the CLI's environment: strips inherited `ANTHROPIC_*` variables, sets the provider's own, decrypts secrets. A subscription provider refuses to start if its `settings.json` would send requests elsewhere. Secrets never reach the renderer. |
+| `setup-sync.js` | Copies the chosen parts of `~/.claude` (`CLAUDE.md`, skills, agents, commands, output styles, plugins, MCP servers, settings) into a provider's own config folder, on add, on request, or at each chat start. |
 
 ### History
 
 | Module | Role |
 |---|---|
 | `sessions.js` | Lists and reads transcripts through the SDK. Calls are serialized because the SDK reads `CLAUDE_CONFIG_DIR` from the environment (`withProfile`). Also: fork, rename, delete, search, spend records. |
-| `chats.js` | Joins the transcripts that belong to one chat (each compaction or resume starts a new one) using Claude Desktop's session stores. Read-only. |
+| `transcript-io.js` | Finding and reading transcript files: an index of a config folder's transcripts, line-by-line reading, message blocks and tool-result text. |
+| `chats.js` | Joins the transcripts that belong to one chat (each compaction or resume starts a new one) using Claude Desktop's session stores. Read-only. The read is kept until `watch.js` sees a store change. |
+| `notes.js` | Titles and summaries the title sub-agent wrote (`ai-notes.json`), and the background titling of recent untitled chats. |
 | `links.js` | Which sessions a session started (linked sessions), from tool results and the CLI's live-session registry. |
 | `desktop-groups.js` | Groups made in Claude Desktop, read from its config. Read-only. |
-| `watch.js` | Watches transcript and store folders, debounced, and tells the renderer when history changed elsewhere. Ignores writes from chats this window is running. |
+| `watch.js` | Watches transcript and store folders, debounced, and tells the renderer when history changed elsewhere. Ignores writes from chats this window is running. A store change drops the cached `chats.js` read at once. |
 | `archive.js` | Compresses a finished chat's transcripts to `.gz` and restores them. Deletes an original only after the copy reads back with the same hash. |
 | `worktrees.js` | Finds leftover git worktrees and removes only the ones that cannot lose work. |
 
@@ -94,13 +108,14 @@ framework. Each file adds functions to the shared page scope, and only
 
 | File | Role |
 |---|---|
-| `markdown.js`, `groups.js`, `steps.js`, `paths.js`, `diff.js`, `spend.js`, `shortcuts.js` | Pure logic, no DOM. `shortcuts.js` is also `require`d by `main.js`, which builds the menu's accelerators from it. Loaded as `window.X` in the page and `require`d directly by the tests. |
-| `core.js` | The single `state` object, DOM handles, shared utilities, transcript lanes. |
+| `markdown.js`, `groups.js`, `steps.js`, `paths.js`, `diff.js`, `spend.js`, `format.js`, `shortcuts.js`, `commands.js` | Pure logic, no DOM. `shortcuts.js` is also `require`d by `menu.js`, which builds the menu's accelerators from it. Loaded as `window.X` in the page and `require`d directly by the tests. |
+| `core.js` | The single `state` object, DOM handles, shared utilities, transcript lanes. Chat keys: `currentProfileId`, `sessionKey` (`profile:session`, the key a chat is filed under everywhere), `chatKey` (the open chat's) and `parseKey`. |
 | `transcript.js` | Messages, tool cards, diffs, fork/rewind/edit, sub-agent lanes, turn folding. |
-| `dialogs.js` | Prompt and confirm dialogs (Electron has no `window.prompt`), floating menus. |
+| `dialogs.js` | Prompt and confirm dialogs (Electron has no `window.prompt`), floating menus, and `openSheet`, the titled sheet every full-window dialog is built on. |
 | `sidebar.js` | Chat list, groups, folders, archive, Tidy up, search. |
 | `providers.js` | Provider switch, provider editor, working folder. |
 | `panel.js` | Info panel: model and effort, context use, connectors, spend, status line, theme. |
+| `slash.js` | The `/` popup above the composer (commands per provider, matched by `commands.js`), and output of local slash commands. Commands that open a terminal screen (`/mcp`, `/model`, `/login`…) are answered with the app's own UI in `chat.js` `send()`. |
 | `chat.js` | Starting, opening, sending, background chats, drafts, attachments, archive and worktree dialogs. |
 | `keymap.js` | The Keyboard shortcuts sheet, and the hints (`data-shortcut`, `data-shortcut-title`) that show the keys in effect. While it records, main takes the menu down so a press is recorded, not run. |
 | `boot.js` | Event wiring: conversation events, menu commands, keyboard, start-up. |
@@ -117,8 +132,8 @@ That is the rule that keeps the renderer testable without a browser.
    the chat has no running process yet (`conv:start`), passing the
    provider, folder, session to resume, model, effort and connectors to
    switch off.
-2. **Start.** `main.js` builds a `Conversation` with the cost settings from
-   prefs. `start()` resolves the provider into an environment, sets the
+2. **Start.** `ipc/conv.js` builds a `Conversation` with the cost settings
+   from prefs (`costPrefs` in `prefs.js`). `start()` resolves the provider into an environment, sets the
    compaction window and output caps, and opens `query()` with an
    `InputQueue` as its prompt. The CLI is spawned through
    `procs.spawnTracked`. Connectors the chat had off are switched off
@@ -128,10 +143,16 @@ That is the rule that keeps the renderer testable without a browser.
 4. **Stream.** `runner.js` reads the SDK stream and emits normalized events
    (`delta`, `assistant-text`, `tool-use`, `tool-result`, `turn-end`, …),
    each tagged with `conversationId` and a `lane` (the main thread, or the
-   tool call of a sub-agent). `main.js` forwards them on `conv:event`.
+   tool call of a sub-agent). `ipc/conv.js` forwards them on `conv:event`.
 5. **Route.** `chat.js` `routeConversationEvent` sends an event to the
    chat on screen, or buffers it in that chat's background view, which
    replays it when you switch back.
+   Leaving an idle chat parks it too, as a view with status `idle` and an
+   expiry timer (`keepIdle` pref, `parkCurrentChat`/`armIdleExpiry`), so
+   other sessions can still reach its CLI. Idle views are not listed, not
+   badged, and at most 5 are kept. A `turn-start` or `peer-message` makes
+   one `working`; its `turn-end` ends it like any parked chat: `done`,
+   listed as Finished, badged and notified, closed after the same time.
 6. **Permission.** When a tool needs approval, the SDK calls `canUseTool`.
    The runner emits `permission-request` and waits. Your choice comes back
    on `conv:permission`. *Allow always* applies the CLI's own suggested
@@ -156,8 +177,17 @@ That is the rule that keeps the renderer testable without a browser.
 `assistant-thinking`, `tool-use`, `tool-result`, `task-started`,
 `task-result`, `background-tasks`, `permission-request`,
 `permission-settled`, `sub-chat-proposal`, `sub-chat-settled`,
-`command-state`, `human`, `notice`, `stderr`,
-`error`, `turn-end`, `closed`.
+`command-state`, `command-output`, `commands`, `human`, `peer-message` (a
+message another session sent this chat, shown as a "From …" card; it starts
+a turn, preceded by `turn-start` when the chat was idle), `peer-hold` (a
+peer message Claude Code holds because the two sessions' permission modes
+differ, or a setting says so: a card with Deliver and Deny, answered on
+`conv:peer-hold`; sent again for the same `holdId` when the hold changes),
+`peer-hold-settled` (that hold delivered, denied, expired or dropped, with its
+`outcome`), `notice`, `stderr`,
+`error`, `turn-end`, `closed`, `compact` (a compaction's progress card,
+`handleCompactEvent` in `transcript.js`), `rate-limit` (a subscription's
+usage window, in the status bar through `handleRateLimit` in `panel.js`).
 
 They are produced in `runner.js` (`#translate`) and handled in `boot.js`
 (`handleConversationEvent`). Add a new kind in both places.

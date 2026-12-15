@@ -21,6 +21,12 @@ test('app data and cache folders follow each platform', () => {
   assert.equal(platform.cacheRoot({ platform: 'darwin', home: '/Users/a' }), '/Users/a/Library/Caches/ClaudeCodeDesktop');
 });
 
+test('one data folder for every module: CCD_DATA_DIR first, else the usual place', () => {
+  assert.equal(platform.dataDir({ env: { CCD_DATA_DIR: '/tmp/ccd-x' } }), '/tmp/ccd-x');
+  // Outside Electron there is no userData, so the OS's own place is used.
+  assert.equal(platform.dataDir({ env: {} }), platform.fallbackDataDir({ env: {} }));
+});
+
 test('folder size is counted without du on Windows', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-size-'));
   made.push(dir);

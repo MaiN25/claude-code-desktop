@@ -24,6 +24,23 @@ function fallbackDataDir(options = {}) {
   return path.join(appDataRoot(options), 'Claude Code');
 }
 
+/**
+ * This app's data folder, the one place every module keeps its files:
+ * CCD_DATA_DIR when set (tests, tools), else Electron's userData (which
+ * CCD_USER_DATA moves for the smoke test), else this OS's usual place.
+ */
+function dataDir({ env = process.env } = {}) {
+  if (env.CCD_DATA_DIR) return env.CCD_DATA_DIR;
+  try {
+    // Outside Electron, require('electron') is the path to its binary, with no `app`.
+    const { app } = require('electron');
+    if (app && typeof app.getPath === 'function') return app.getPath('userData');
+  } catch {
+    /* not under Electron */
+  }
+  return fallbackDataDir({ env });
+}
+
 /** Cache folder for files Claude reads back; kept free of spaces where the OS allows. */
 function cacheRoot({ platform = PLATFORM, env = process.env, home = os.homedir() } = {}) {
   if (platform === 'darwin') return path.join(home, 'Library', 'Caches', 'ClaudeCodeDesktop');
@@ -214,6 +231,7 @@ module.exports = {
   PLATFORM,
   appDataRoot,
   fallbackDataDir,
+  dataDir,
   cacheRoot,
   dirSize,
   dirSizeSync,

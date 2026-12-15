@@ -7,6 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { readJson, writeJson } = require('./json-file');
 
 const RADIUS = 40;
 const MAX_CHARS = 12_000;
@@ -62,12 +63,8 @@ function reviewCache(file) {
   let entries = null;
   const load = () => {
     if (entries) return entries;
-    try {
-      entries = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (!entries || typeof entries !== 'object') entries = {};
-    } catch {
-      entries = {};
-    }
+    entries = readJson(file, null);
+    if (!entries || typeof entries !== 'object') entries = {};
     return entries;
   };
   return {
@@ -80,8 +77,7 @@ function reviewCache(file) {
       const keys = Object.keys(all).sort((a, b) => all[b].at - all[a].at);
       for (const k of keys.slice(MAX_CACHED)) delete all[k];
       try {
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, JSON.stringify(all), { mode: 0o600 });
+        writeJson(file, all, { mode: 0o600 });
       } catch {
         /* a cache that cannot be saved still works for this run */
       }

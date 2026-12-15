@@ -46,11 +46,8 @@ function watchedDirs() {
   for (const profile of profiles.listProfiles()) {
     dirs.push(path.join(profile.configDir, 'projects'));
   }
-  try {
-    dirs.push(...chats.storeDirs());
-  } catch {
-    // No desktop store is survivable: transcripts alone still list.
-  }
+  // No desktop store is survivable: storeDirs() is then empty and transcripts alone still list.
+  dirs.push(...chats.storeDirs());
   return dirs.filter((dir) => {
     try {
       return fs.statSync(dir).isDirectory();
@@ -87,9 +84,13 @@ function watchSessions(onChange, { debounceMs = 1200, log = console, ignore = ()
     onChange(names);
   }, debounceMs);
   const watchers = [];
+  // A store change makes the cached read of the stores stale at once, not
+  // only when the debounced listing runs.
+  const stores = new Set(chats.storeDirs());
   for (const dir of dirs || watchedDirs()) {
     try {
       const watcher = fs.watch(dir, { recursive: true, persistent: false }, (_event, filename) => {
+        if (stores.has(dir)) chats.invalidate();
         // FSEvents names the watched folder itself by its own basename.
         const name = filename ? String(filename) : '';
         const full = name ? path.join(dir, name) : dir;
