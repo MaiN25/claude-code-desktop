@@ -2,7 +2,6 @@
 /**
  * Conversation runner: one long-lived Claude Code query per chat.
  *
- * The Agent SDK is ESM-only, so it is loaded through a cached dynamic import.
  * Each Conversation keeps a streaming input queue open, which is what lets a
  * single query serve many turns and makes `canUseTool` available for the
  * in-chat permission cards.
@@ -20,13 +19,9 @@ const sessions = require('./sessions');
 const { pickTier } = require('./subagent-tier');
 const { parseTaskNotification } = require('./task-notes');
 const subChats = require('./sub-chats');
-
-let sdkPromise = null;
-/** Load (once) the ESM Agent SDK from CommonJS. */
-function sdk() {
-  if (!sdkPromise) sdkPromise = import('@anthropic-ai/claude-agent-sdk');
-  return sdkPromise;
-}
+const { loadSdk } = require('./sdk');
+const { blocksOf, toolResultText } = require('./transcript-io');
+const { readJson } = require('./json-file');
 
 /**
  * Limits for what flows into a chat's context. Command output past
@@ -48,13 +43,14 @@ const FILE_READ_MAX_TOKENS = 10_000;
 /**
  * Built-in tools this app has no use for. Their definitions are sent with
  * every request: measured, Artifact alone is 12.4k tokens and these together
- * about 18k of the 24k "System tools", re-read on every round trip. The
- * advancedTools pref brings them back.
+ * most of the "System tools", re-read on every round trip. The advancedTools
+ * pref brings them back. ListAgents and SendMessage stay on: chats use them
+ * to message other sessions.
  */
 const UNUSED_TOOLS = [
   'Artifact', 'ArtifactComments', 'ArtifactData', 'DesignSync', 'Workflow', 'ScheduleWakeup',
   'CronCreate', 'CronDelete', 'CronList', 'RemoteTrigger', 'PushNotification', 'PublishPlugin',
-  'ShareOnboardingGuide', 'ReportFindings', 'ListAgents', 'SendMessage', 'McpTaskCheck',
+  'ShareOnboardingGuide', 'ReportFindings', 'McpTaskCheck',
 ];
 
 /** Claude Code refuses an auto-compact window smaller than this. */
@@ -109,11 +105,7 @@ function subagentModelFor(profileId, chatModel, wanted) {
 /** The model a chat runs when the picker is on Default: the provider's, else settings.json's. */
 function defaultModelOf(env, configDir) {
   if (env.ANTHROPIC_MODEL) return env.ANTHROPIC_MODEL;
-  try {
-    return JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8')).model || undefined;
-  } catch {
-    return undefined;
-  }
+  return readJson(path.join(configDir, 'settings.json'), null)?.model || undefined;
 }
 
 /** Last resort when compression throws: the reply as text, cut to the budget. */
@@ -194,6 +186,130 @@ function buildContent(text, attachments = []) {
   }
   if (prompt.trim() || !blocks.length) blocks.push({ type: 'text', text: prompt });
   return blocks;
+}
+
+/** The usage-window fields the status bar needs from an SDK rate-limit event. */
+function rateLimitOf(info = {}) {
+  return {
+    status: info.status || 'allowed',
+    type: info.rateLimitType || null,
+    utilization: typeof info.utilization === 'number' ? info.utilization : null,
+    resetsAt: typeof info.resetsAt === 'number' ? info.resetsAt : null,
+    usingOverage: Boolean(info.isUsingOverage || info.overageInUse),
+    overageStatus: info.overageStatus || null,
+    overageResetsAt: typeof info.overageResetsAt === 'number' ? info.overageResetsAt : null,
+  };
+}
+
+/**
+ * A message another session sent this chat, as the UI event that shows it, or
+ * null for anything else. A subagent's hand-back is also a peer message, but
+ * carries senderTaskId and arrives as a task result instead.
+ */
+function peerMessageOf(message) {
+  const origin = message?.origin;
+  if (message?.type !== 'user' || origin?.kind !== 'peer' || origin.senderTaskId) return null;
+  let text = typeof origin.body === 'string' ? origin.body : '';
+  if (!text) {
+    text = blocksOf(message.message?.content)
+      .filter((b) => b.type === 'text')
+      .map((b) => b.text)
+      .join('\n')
+      .replace(/^\s*<cross-session-message\b[^>]*>([\s\S]*)<\/cross-session-message>\s*$/, '$1')
+      .trim();
+  }
+  return {
+    kind: 'peer-message',
+    text,
+    name: origin.name || null,
+    fromSession: origin.fromSession || null,
+    lane: message.parent_tool_use_id ?? null,
+  };
+}
+
+/**
+ * How long Claude Code keeps a held peer message before dropping it, in ms,
+ * or null for no deadline. CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS wins over the
+ * `dialogExpiry` setting ('60s' | '5m' | '10m' | 'never'). Undefined when
+ * neither says, so the caller applies the CLI's default.
+ */
+function dialogExpiryMs(envValue, setting) {
+  const ms = Number(envValue);
+  if (envValue !== undefined && envValue !== '' && Number.isFinite(ms)) return ms > 0 ? ms : null;
+  if (setting === 'never') return null;
+  const m = /^(\d+)(s|m)$/.exec(String(setting || ''));
+  return m ? Number(m[1]) * (m[2] === 'm' ? 60_000 : 1000) : undefined;
+}
+
+/** The CLI drops an unanswered mode-mismatch hold after this long when no host shows them. */
+const DEFAULT_HOLD_MS = 5 * 60_000;
+
+const ENVELOPE = /^\s*<cross-session-message\b([^>]*)>\n?([\s\S]*?)\n?<\/cross-session-message>\s*$/;
+const attrOf = (attrs, name) => new RegExp(`\\s${name}="([^"]*)"`).exec(attrs)?.[1] || null;
+
+/**
+ * A `peer_message_hold` frame as a UI event, or null for anything else.
+ * Claude Code holds a message another session sent when the two sessions'
+ * permission classes differ (or a setting says so) and waits for a person.
+ * 'held' becomes `peer-hold` (sent again for the same holdId when the cause
+ * changes); 'released' and 'dropped' become `peer-hold-settled`. The frame
+ * carries no deadline: `expiryMs` (from dialogExpiryMs, or DEFAULT_HOLD_MS when
+ * the host did not set_peer_delivery) gives one for mode-mismatch holds only.
+ * The preview is the sender's untrusted words: display text, never markup.
+ */
+function peerHoldOf(message, { expiryMs = null, now = Date.now() } = {}) {
+  if (message?.type !== 'system' || message.subtype !== 'peer_message_hold' || !message.hold_id) return null;
+  const holdId = String(message.hold_id);
+  if (message.state === 'released') return { kind: 'peer-hold-settled', holdId, outcome: 'delivered' };
+  if (message.state === 'dropped') return { kind: 'peer-hold-settled', holdId, outcome: String(message.outcome || 'dropped') };
+  if (message.state !== 'held') return null;
+  const raw = typeof message.preview?.text === 'string' ? message.preview.text : '';
+  const envelope = ENVELOPE.exec(raw);
+  const attrs = envelope?.[1] || '';
+  const since = Date.parse(message.written_at) || now;
+  return {
+    kind: 'peer-hold',
+    holdId,
+    name: message.from_name || attrOf(attrs, 'from-name') || null,
+    from: message.from || null,
+    fromSession: attrOf(attrs, 'from-session'),
+    // Absent until the host calls set_peer_delivery({ shows_held_messages: true }).
+    preview: envelope ? envelope[2] : raw || null,
+    previewCut: message.preview ? message.preview.is_whole === false : false,
+    otherBlocks: Number(message.preview?.other_blocks) || 0,
+    canDeliver: message.can_deliver !== false,
+    cause: message.cause || null,
+    expiresAt: message.cause === 'mode-mismatch' && expiryMs ? since + expiryMs : null,
+    lane: message.parent_tool_use_id ?? null,
+  };
+}
+
+/** A URL without its credentials, query or fragment, where tokens tend to sit. */
+function bareUrl(url) {
+  try {
+    const u = new URL(url);
+    return `${u.protocol}//${u.host}${u.pathname}`;
+  } catch {
+    return '';
+  }
+}
+
+/** What the connector popup may show of a server's status: nothing that can hold a secret. */
+function connectorOf(s) {
+  const config = s.config || {};
+  const type = config.type || (config.command ? 'stdio' : config.url ? 'http' : null);
+  return {
+    name: s.name,
+    status: s.status,
+    error: typeof s.error === 'string' ? s.error.slice(0, 2000) : null,
+    source: s.source ?? null,
+    scope: s.scope ?? null,
+    version: s.serverInfo?.version || null,
+    serverName: s.serverInfo?.name || null,
+    toolCount: Array.isArray(s.tools) ? s.tools.length : null,
+    type,
+    address: config.url ? bareUrl(config.url) : config.command ? require('node:path').basename(String(config.command)) : null,
+  };
 }
 
 class Conversation {
@@ -298,7 +414,7 @@ class Conversation {
     const subModel = subagentModelFor(this.profileId, chatModel, this.subagentModel);
     if (subModel) env.CLAUDE_CODE_SUBAGENT_MODEL = subModel;
 
-    const sdkModule = await sdk();
+    const sdkModule = await loadSdk();
     const { query } = sdkModule;
     const { z } = await import('zod');
     // What the chat had already cost: Claude Code's totals continue from it.
@@ -355,12 +471,9 @@ class Conversation {
             })],
           }],
         },
-        stderr: (chunk) => {
-          const text = String(chunk).trim();
-          if (text) this.#emit({ kind: 'stderr', text });
-        },
         // Started in its own process group, so stopping the chat also stops
-        // the MCP servers and commands it started.
+        // the MCP servers and commands it started. The SDK reads its `stderr`
+        // option only for a process it spawns itself, so stderr comes from here.
         spawnClaudeCodeProcess: (opts) =>
           procs.spawnTracked(opts, {
             onSpawn: (pid) => (this.pid = pid),
@@ -372,6 +485,15 @@ class Conversation {
       },
     });
 
+    // Held peer messages: the CLI's default deadline until it hears a person
+    // can answer them; then none, unless a setting or the env sets one.
+    const userSettings = readJson(path.join(profile.configDir, 'settings.json'), null);
+    const expiry = dialogExpiryMs(env.CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS, settings?.dialogExpiry ?? userSettings?.dialogExpiry);
+    this.holdExpiryMs = expiry === undefined ? DEFAULT_HOLD_MS : expiry;
+    this.#enablePeerDelivery().then((on) => {
+      if (on && expiry === undefined) this.holdExpiryMs = null;
+    });
+
     this.#emit({ kind: 'started', profile: profile.id, cwd: this.cwd });
     this.#pump();
     // Connectors go off before the first message is handed over, so its
@@ -381,6 +503,39 @@ class Conversation {
       this.switching = null;
     });
     return { conversationId: this.id, profile: profile.id, cwd: this.cwd };
+  }
+
+  /**
+   * Tell Claude Code a person here answers held peer messages, so held frames
+   * carry a preview and a mode-mismatch hold waits for an answer instead of
+   * expiring. An internal SDK call, not in its types: absent on older SDKs.
+   */
+  async #enablePeerDelivery() {
+    if (typeof this.query?.setPeerDelivery !== 'function') return false;
+    try {
+      await this.query.setPeerDelivery({ shows_held_messages: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Answer a held peer message: 'deliver' hands it to Claude, 'deny' drops it.
+   * Returns { ok, outcome, error }. outcome is the CLI's: 'delivered',
+   * 'denied', 'waiting' (delivered when the queue has room), 'not-decidable'
+   * (a setting holds it), 'gone' (already released or dropped), 'refused', 'dropped'.
+   */
+  async decideHeldPeer(holdId, decision) {
+    if (typeof this.query?.decideHeldPeerMessage !== 'function') {
+      return { ok: false, error: 'This version of Claude Code cannot answer held messages.' };
+    }
+    try {
+      const res = await this.query.decideHeldPeerMessage({ hold_id: holdId, decision: decision === 'deliver' ? 'deliver' : 'drop' });
+      return { ok: true, outcome: res?.outcome || null };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
   }
 
   /** Switch connectors off quietly: a name this provider does not load is not an error. */
@@ -500,6 +655,7 @@ class Conversation {
       case 'system':
         if (message.subtype === 'init') {
           this.sessionId = message.session_id;
+          this.terminalCommands = new Set(message.terminal_slash_commands || []);
           this.#emit({
             kind: 'init',
             sessionId: message.session_id,
@@ -516,6 +672,25 @@ class Conversation {
             plugins: (message.plugins || []).map((p) => p.name),
             version: message.claude_code_version,
           });
+        } else if (message.subtype === 'status') {
+          // Compaction, asked for or automatic: started, then how it ended.
+          if (message.status === 'compacting') this.#emit({ kind: 'compact', state: 'running' });
+          else if (message.compact_result === 'failed') this.#emit({ kind: 'compact', state: 'failed', error: message.compact_error || null });
+        } else if (message.subtype === 'compact_boundary') {
+          const meta = message.compact_metadata || {};
+          this.#emit({
+            kind: 'compact',
+            state: 'done',
+            trigger: meta.trigger || null,
+            preTokens: meta.pre_tokens ?? null,
+            postTokens: meta.post_tokens ?? null,
+            durationMs: meta.duration_ms ?? null,
+          });
+        } else if (message.subtype === 'local_command_output') {
+          // What a slash command Claude Code runs itself printed (no model turn).
+          this.#emit({ kind: 'command-output', text: String(message.content || ''), lane });
+        } else if (message.subtype === 'commands_changed') {
+          this.#emit({ kind: 'commands', commands: this.#usableCommands(message.commands) });
         } else if (message.subtype === 'background_tasks_changed') {
           this.backgroundTasks = (message.tasks || []).length;
           this.#emit({
@@ -527,6 +702,10 @@ class Conversation {
               description: t.description,
             })),
           });
+        } else if (message.subtype === 'peer_message_hold') {
+          // Another session's message, parked until a person delivers or denies it.
+          const hold = peerHoldOf(message, { expiryMs: this.holdExpiryMs });
+          if (hold) this.#emit(hold);
         } else if (message.subtype === 'task_started') {
           // Announces a subagent before its frames arrive, with the metadata
           // needed to label the subsession.
@@ -577,10 +756,18 @@ class Conversation {
       }
 
       case 'user': {
+        // Another session's message starts a turn of its own in the CLI.
+        const peer = peerMessageOf(message);
+        if (peer) {
+          if (!this.busy) {
+            this.busy = true;
+            this.#emit({ kind: 'turn-start' });
+          }
+          this.#emit(peer);
+          return;
+        }
         // Tool results arrive as user-role messages.
-        const content = message.message?.content;
-        const blocks = Array.isArray(content) ? content : typeof content === 'string' ? [{ type: 'text', text: content }] : [];
-        for (const block of blocks) {
+        for (const block of blocksOf(message.message?.content)) {
           if (block.type === 'text') {
             const note = parseTaskNotification(block.text);
             if (note && (note.toolId || note.summary)) this.#emit({ kind: 'task-result', ...note });
@@ -591,7 +778,7 @@ class Conversation {
             kind: 'tool-result',
             toolId: block.tool_use_id,
             isError: Boolean(block.is_error),
-            text: renderToolResult(block.content),
+            text: toolResultText(block.content, { images: true }),
             lane,
           });
         }
@@ -611,6 +798,12 @@ class Conversation {
           isError: message.is_error,
           text: message.subtype === 'success' ? undefined : message.result,
         });
+        return;
+
+      case 'rate_limit_event':
+        // Only a subscription login reports these: how much of a usage window
+        // is used, and when it resets, for the status bar.
+        this.#emit({ kind: 'rate-limit', limit: rateLimitOf(message.rate_limit_info) });
         return;
 
       case 'command_lifecycle':
@@ -664,12 +857,15 @@ class Conversation {
     return this.proposals.respond(requestId, choice, title);
   }
 
-  async interrupt() {
+  /** Answer every waiting card: permission requests are denied with `message`, sub-chat cards dismissed. */
+  #denyAll(message) {
     this.proposals.dismissAll();
-    for (const [, pending] of this.pendingPermissions) {
-      pending.settle({ behavior: 'deny', message: 'Interrupted by the user.' });
-    }
+    for (const [, pending] of this.pendingPermissions) pending.settle({ behavior: 'deny', message });
     this.pendingPermissions.clear();
+  }
+
+  async interrupt() {
+    this.#denyAll('Interrupted by the user.');
     try {
       await this.query?.interrupt();
     } catch {
@@ -693,27 +889,70 @@ class Conversation {
     }
   }
 
-  /** Live connector states: connected / failed / needs-auth / pending. */
+  /**
+   * Live connector states: connected / failed / needs-auth / pending, with
+   * what the connector popup shows. Its config can hold tokens (headers, env,
+   * a key in the URL), so only the kind and a bare address leave this process.
+   */
   async mcpServerStatus() {
     if (!this.query) return [];
     try {
-      return ((await this.query.mcpServerStatus()) ?? []).filter((s) => s.name !== subChats.SERVER);
+      return ((await this.query.mcpServerStatus()) ?? []).filter((s) => s.name !== subChats.SERVER).map(connectorOf);
     } catch {
       return [];
     }
   }
 
+  /** Connect one MCP server again: after a failure, or once you have signed in to it. */
+  async reconnectMcp(name) {
+    if (!this.query) return { ok: false, error: 'This chat is not attached.' };
+    try {
+      await this.query.reconnectMcpServer(name);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  /** Slash commands and skills this chat can run, for the composer's / list. */
+  async supportedCommands() {
+    if (!this.query) return [];
+    try {
+      return this.#usableCommands(await this.query.supportedCommands());
+    } catch {
+      return [];
+    }
+  }
+
+  /** Commands as the / list shows them, without those that need a terminal (/exit, /statusline…). */
+  #usableCommands(list) {
+    const terminal = this.terminalCommands || new Set();
+    return (list || [])
+      .filter((c) => c && typeof c.name === 'string' && !terminal.has(c.name))
+      .map((c) => ({
+        name: c.name,
+        description: c.description || '',
+        argumentHint: c.argumentHint || '',
+        aliases: Array.isArray(c.aliases) ? c.aliases : [],
+        builtin: Boolean(c.builtin),
+      }));
+  }
+
   /**
    * Compaction runs as a slash command on the normal input channel. The
    * instructions steer the summary: keep what the next turns need, drop what
-   * can be fetched again.
+   * can be fetched again. The user's own `/compact <instructions>` are added
+   * after them.
+   * @param {string} [instructions]
    */
-  compact() {
+  compact(instructions) {
     if (this.disposed) return false;
     this.busy = true;
-    const steer = 'Keep: the current goal, decisions made and why, open tasks, file paths and names touched, '
+    let steer = 'Keep: the current goal, decisions made and why, open tasks, file paths and names touched, '
       + 'unresolved errors. Condense: finished work to one line each. Drop: raw tool output, file contents '
       + 'and logs that can be read again.';
+    const extra = typeof instructions === 'string' ? instructions.trim().slice(0, 2000) : '';
+    if (extra) steer += ` Also: ${extra}`;
     this.#push({
       type: 'user',
       message: { role: 'user', content: [{ type: 'text', text: `/compact ${steer}` }] },
@@ -799,11 +1038,7 @@ class Conversation {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    this.proposals.dismissAll();
-    for (const [, pending] of this.pendingPermissions) {
-      pending.settle({ behavior: 'deny', message: 'Conversation closed.' });
-    }
-    this.pendingPermissions.clear();
+    this.#denyAll('Conversation closed.');
     this.queue.close();
     try {
       this.query?.close();
@@ -834,18 +1069,16 @@ function planTextOf(input) {
   return '';
 }
 
-/** Flatten a tool_result content payload into display text. */
-function renderToolResult(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .map((block) => {
-      if (block.type === 'text') return block.text;
-      if (block.type === 'image') return '[image]';
-      return '';
-    })
-    .filter(Boolean)
-    .join('\n');
-}
-
-module.exports = { Conversation, subagentModelFor, tierOf, defaultModelOf, UNUSED_TOOLS };
+module.exports = {
+  Conversation,
+  subagentModelFor,
+  tierOf,
+  defaultModelOf,
+  UNUSED_TOOLS,
+  connectorOf,
+  rateLimitOf,
+  peerMessageOf,
+  peerHoldOf,
+  dialogExpiryMs,
+  DEFAULT_HOLD_MS,
+};

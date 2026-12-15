@@ -419,7 +419,7 @@ them:
 | Collapsed as | What it holds |
 | --- | --- |
 | *Pasted text* | A `<pasted_content>` block. The closing tag repeats the id (`</pasted_content id="aed1">`), and of 114 pastes in this history not one closes with a bare tag, so a strict match leaked the whole block into the bubble as raw markup. |
-| *From another session* | A `<cross-session-message>` from a peer agent. |
+| *From another session* | A `<cross-session-message>` from a peer agent. A message that arrives while the chat is open shows the same card live, titled with the sender's name, and starts a turn; chats can send these too (`SendMessage`, `ListAgents`). When the sender's permission mode differs from this chat's, Claude Code holds the message instead: an *A message from … is waiting* card shows it with Deliver and Deny, and Claude sees nothing until you deliver it. |
 | *Output* | What a `!` command printed. The command itself stays on one line above it. |
 | *Earlier conversation, compacted* | The summary a compaction writes. One of these rendered 7727px tall — 19% of the whole transcript. |
 | *From another agent* | An `<agent-message>` hand-back, with the task ids and token counts dropped and the agent's words kept. |
@@ -593,6 +593,11 @@ grouping there rebuilds the menu, rather than letting the two drift apart.
 
 * Switching provider or folder starts a new chat, because each is a different
   login and config directory.
+* A chat you leave idle keeps its Claude Code process for 15 minutes by
+  default (Settings: *Keep idle chats reachable*: 15 minutes, 1 hour, until
+  quit, or off), so other sessions can still message it. About 250 MB each,
+  at most 5 kept; past that the oldest closes. Kept chats are not listed under
+  *In the background* until a message starts them working.
 * Provider secrets are decrypted in the main process and passed straight into
   the child environment. They are never sent to the renderer or written in
   plain text.
