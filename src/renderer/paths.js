@@ -28,8 +28,39 @@
     return m ? cwd.slice(m.index + m[0].length) : null;
   }
 
-  /** `~` for the home folder at the start of a path. */
-  const tildeOf = (p, home) => (p && home && p.startsWith(home) ? '~' + p.slice(home.length) : p || '');
+  /** Windows paths (drive letter or UNC) ignore case and treat `/` like `\`; POSIX does neither. */
+  const isWin = (p) => /^[A-Za-z]:/.test(p) || /^[\\/]{2}[^\\/]/.test(p);
+  const winForm = (p) => p.toLowerCase().replace(/\//g, '\\');
+
+  /** `~` for the home folder at the start of a path, only for the home folder itself or a child of it. */
+  function tildeOf(p, home) {
+    if (!p || !home) return p || '';
+    const win = isWin(p) && isWin(home);
+    const head = p.slice(0, home.length);
+    if (win ? winForm(head) !== winForm(home) : head !== home) return p;
+    const next = p.charAt(home.length);
+    // Never a sibling that shares the prefix (/Users/mailer).
+    return next === '' || next === '/' || next === '\\' ? '~' + p.slice(home.length) : p;
+  }
+
+  /**
+   * One key per folder, for grouping and comparing. Drive-letter and UNC paths
+   * are lowercased with `/` turned into `\`; every path drops a trailing
+   * separator except at the root (`c:\`, `\\server\share`, `/`).
+   */
+  function folderKey(p) {
+    let s = String(p || '');
+    const win = isWin(s);
+    if (win) s = winForm(s);
+    let rootLen = 1;
+    if (win) {
+      const unc = /^\\\\[^\\]+\\[^\\]+/.exec(s);
+      rootLen = unc ? unc[0].length : 3;
+      if (/^[a-z]:$/.test(s)) return s + '\\';
+    }
+    while (s.length > rootLen && /[\\/]$/.test(s)) s = s.slice(0, -1);
+    return s;
+  }
 
   /** Last two path segments, in the path's own separator. */
   function shortPathOf(shown) {
@@ -56,5 +87,5 @@
       });
   }
 
-  return { pathParts, baseName, projectRootOf, worktreeNameOf, tildeOf, shortPathOf, isMac, keyLabel };
+  return { pathParts, baseName, projectRootOf, worktreeNameOf, tildeOf, folderKey, shortPathOf, isMac, keyLabel };
 });

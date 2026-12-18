@@ -247,3 +247,43 @@ test('newChatFolder is the project root of the latest chat in the group or its s
   assert.strictEqual(G.newChatFolder([groups[0]], groups[0], byKey), '/b');
   assert.strictEqual(G.newChatFolder(groups, groups[2], byKey), null);
 });
+
+test('projectRows folds Windows spellings of one folder into one row, with a real path as id', () => {
+  const rows = G.projectRows([
+    { cwd: 'C:\\proj', lastModified: 1 },
+    { cwd: 'c:\\proj', lastModified: 3 },
+    { cwd: 'C:/proj/', lastModified: 2 },
+    { cwd: 'C:\\proj\\.claude\\worktrees\\w', lastModified: 0 },
+  ]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].sessions.length, 4);
+  assert.equal(rows[0].id, 'c:\\proj', 'the most recent chat decides the displayed path');
+  assert.equal(rows[0].key, 'c:\\proj');
+});
+
+test('projectRows keeps POSIX folders that differ in case or prefix apart', () => {
+  const rows = G.projectRows([{ cwd: '/Users/mai' }, { cwd: '/Users/mailer' }, { cwd: '/users/mai' }, { cwd: '/Users/mai/' }]);
+  assert.equal(rows.length, 3);
+  assert.equal(rows.find((r) => r.key === '/Users/mai').sessions.length, 2);
+});
+
+test('newChatFolder returns a real path of the latest chat for a Windows folder', () => {
+  const groups = [g('a', 'A', null, ['k1', 'k2'])];
+  const byKey = new Map([
+    ['k1', { cwd: 'C:\\proj', lastModified: 1 }],
+    ['k2', { cwd: 'c:\\proj\\.claude\\worktrees\\w', lastModified: 2 }],
+  ]);
+  assert.equal(G.newChatFolder(groups, groups[0], byKey), 'c:\\proj');
+});
+
+test('projectRows: on a tie in lastModified the first-seen path is the row id', () => {
+  const rows = G.projectRows([{ cwd: 'C:\\Proj', lastModified: 5 }, { cwd: 'c:/proj', lastModified: 5 }]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, 'C:\\Proj');
+});
+
+test('projectRows folds UNC spellings into one row', () => {
+  const rows = G.projectRows([{ cwd: '\\\\Srv\\Share\\p' }, { cwd: '//srv/share/p/' }]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].key, '\\\\srv\\share\\p');
+});

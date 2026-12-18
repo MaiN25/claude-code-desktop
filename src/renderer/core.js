@@ -86,7 +86,7 @@ const state = {
   groups: [],
   // Keys drawn in the current sidebar render; reset at the start of each pass.
   shownThisPass: new Set(),
-  /** Rows the user has opened in Groups mode: `g:<id>`, `p:<root>`, `archived`.
+  /** Rows the user has opened in Groups mode: `g:<id>`, `p:<folderKey>`, `archived`.
       Tracked as opened rather than collapsed so a fresh profile starts closed. */
   openRows: new Set(),
   /** Whether Archived appears in the list at all. Off unless asked for. */

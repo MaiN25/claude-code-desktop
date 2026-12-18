@@ -84,7 +84,7 @@ function renderSessionsByProject(list) {
       suffix: project.suffix,
       count: project.sessions.length,
       when: latestOf(project.sessions),
-      openKey: `p:${project.id}`,
+      openKey: `p:${project.key}`,
       title: project.id === Groups.NO_FOLDER ? null : tilde(project.id),
       onMenu: () => projectMenuItems(project),
       renderBody: (into) => {

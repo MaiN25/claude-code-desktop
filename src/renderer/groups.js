@@ -132,27 +132,33 @@
 
   /**
    * Chats as folder rows, one per project (a worktree counts as its project):
-   * `{ kind, id: root, name, suffix, sessions }`. Two folders with one name
+   * `{ kind, id: root, key, name, suffix, sessions }`: `key` compares folders
+   * (Paths.folderKey), `id` is a real path to show and open. Two folders with one name
    * get their parent as `suffix` ("server · GF4"). Sorted by name in plain
    * code-unit order on the lowercased name, so ".claude" leads the letters
    * rather than being collated as "claude"; the catch-all sinks.
    */
   function projectRows(sessions) {
+    // One row per folderKey (C:\proj, c:\proj and C:/proj are one folder). The row's
+    // `id` is a real path for display, copy and new chat: the most recent chat's root, the first seen on a tie.
     const byRoot = new Map();
     for (const session of sessions) {
       const root = Paths.projectRootOf(session.cwd) || NO_FOLDER;
-      if (!byRoot.has(root)) byRoot.set(root, []);
-      byRoot.get(root).push(session);
+      const key = root === NO_FOLDER ? root : Paths.folderKey(root);
+      let row = byRoot.get(key);
+      if (!row) byRoot.set(key, (row = { root, newest: session.lastModified || 0, items: [] }));
+      else if ((session.lastModified || 0) > row.newest) Object.assign(row, { root, newest: session.lastModified });
+      row.items.push(session);
     }
     const base = (root) => (root === NO_FOLDER ? root : Paths.baseName(root) || root);
     const counts = new Map();
-    for (const root of byRoot.keys()) counts.set(base(root), (counts.get(base(root)) || 0) + 1);
+    for (const { root } of byRoot.values()) counts.set(base(root), (counts.get(base(root)) || 0) + 1);
 
     return [...byRoot.entries()]
-      .map(([root, items]) => {
+      .map(([key, { root, items }]) => {
         const name = base(root);
         const parent = Paths.pathParts(root).slice(-2, -1)[0];
-        return { kind: 'project', id: root, name, suffix: counts.get(name) > 1 && parent ? parent : null, sessions: items };
+        return { kind: 'project', id: root, key, name, suffix: counts.get(name) > 1 && parent ? parent : null, sessions: items };
       })
       .sort((a, b) => {
         if (a.id === NO_FOLDER) return 1;

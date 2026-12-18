@@ -36,7 +36,7 @@ async function newChatIn(dir, { groupId = null } = {}) {
   const started = newChat({ keepFolder: true });
   state.newChatGroupId = groupId;
   let folder = null;
-  if (dir && dir !== state.cwd) {
+  if (dir && Paths.folderKey(dir) !== Paths.folderKey(state.cwd)) {
     folder = setCwd(dir);
     bridge.setPrefs({ lastCwd: dir });
   }
