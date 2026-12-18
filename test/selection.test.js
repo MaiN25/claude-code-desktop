@@ -24,10 +24,10 @@ test('the quote goes in at the caret, on a line of its own, with the caret after
 });
 
 test('a side chat is titled from the first six words of the selection', () => {
-  assert.equal(sideChatTitle('Why does the cache miss here'), 'Side chat: Why does the cache miss here');
-  assert.equal(sideChatTitle('one two three four five six seven'), 'Side chat: one two three four five six…');
-  assert.equal(sideChatTitle('  **bold**\n\n`code` and   more '), 'Side chat: bold code and more');
-  assert.equal(sideChatTitle(''), 'Side chat');
+  assert.equal(sideChatTitle('Why does the cache miss here'), 'Branch: Why does the cache miss here');
+  assert.equal(sideChatTitle('one two three four five six seven'), 'Branch: one two three four five six…');
+  assert.equal(sideChatTitle('  **bold**\n\n`code` and   more '), 'Branch: bold code and more');
+  assert.equal(sideChatTitle(''), 'Branch');
   const long = sideChatTitle('a'.repeat(80));
-  assert.ok(long.length <= 'Side chat: '.length + 61 && long.endsWith('…'));
+  assert.ok(long.length <= 'Branch: '.length + 61 && long.endsWith('…'));
 });

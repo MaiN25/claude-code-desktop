@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { blocksOf, toolResultText, eachLine, transcriptIndex, transcriptFile } = require('../src/main/transcript-io');
+const { blocksOf, toolResultText, eachLine, eachEntry, transcriptIndex, transcriptFile } = require('../src/main/transcript-io');
 
 const made = [];
 const tmp = () => {
@@ -58,6 +58,23 @@ test('a missing file gives no lines instead of an error', async () => {
   const seen = [];
   await eachLine(path.join(tmp(), 'gone.jsonl'), (line) => seen.push(line));
   assert.deepEqual(seen, []);
+});
+
+test('entries are parsed in order, skipping bad lines, pre-filtered and stoppable', async () => {
+  const file = path.join(tmp(), 'entries.jsonl');
+  fs.writeFileSync(file, '{"n":1,"k":"x"}\n{"n":2\nnull\n{"n":3}\n{"n":4,"k":"x"}\n{"n":5,"k":"x"}\n');
+  const all = [];
+  await eachEntry(file, (e) => all.push(e.n));
+  assert.deepEqual(all, [1, 3, 4, 5]);
+  const marked = [];
+  await eachEntry(file, (e) => marked.push(e.n), { mustInclude: '"k"' });
+  assert.deepEqual(marked, [1, 4, 5]);
+  const byTest = [];
+  await eachEntry(file, (e) => byTest.push(e.n), { mustInclude: (line) => line.includes('"X"'.toLowerCase()) });
+  assert.deepEqual(byTest, [1, 4, 5]);
+  const some = [];
+  await eachEntry(file, (e) => some.push(e.n), { mustInclude: '"k"', stop: () => some.length >= 2 });
+  assert.deepEqual(some, [1, 4]);
 });
 
 test('the index lists top-level transcripts of every project, not sub-agents', () => {

@@ -18,13 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const profiles = require('./profiles');
 const { readJson } = require('./json-file');
-const { toolResultText, eachLine, transcriptIndex, transcriptFile } = require('./transcript-io');
-
-/** A provider's config folder, or '' when it is not set up. */
-const configDirFor = (profileId) => {
-  const provider = profiles.getProvider(profileId);
-  return provider ? profiles.configDirOf(provider) : '';
-};
+const { toolResultText, eachLine, eachEntry, transcriptIndex, transcriptFile } = require('./transcript-io');
 
 /**
  * Marker a raw line must contain before it is worth parsing as JSON. No quote:
@@ -40,7 +34,7 @@ const fileCache = new Map();
 /** Live sessions known to this config dir, newest record per host id. */
 function readRegistry(profileId) {
   const byHostId = new Map();
-  const configDir = configDirFor(profileId);
+  const configDir = profiles.configDirFor(profileId);
   if (!configDir) return byHostId;
   const dir = path.join(configDir, 'sessions');
   let files = [];
@@ -81,16 +75,9 @@ async function childrenOf(file) {
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.children;
 
   const found = new Map();
-  await eachLine(file, (line) => {
-    // Cheap reject first: only a tiny fraction of lines can match.
-    if (!line.includes(MARKER)) return;
-    let entry;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      return;
-    }
-    const content = entry?.message?.content;
+  // Cheap reject first: only a tiny fraction of lines can match.
+  await eachEntry(file, (entry) => {
+    const content = entry.message?.content;
     if (!Array.isArray(content)) return;
     for (const block of content) {
       if (block?.type !== 'tool_result') continue;
@@ -103,7 +90,7 @@ async function childrenOf(file) {
         found.set(match[2], { title: match[1], hostId: match[2], nickname: match[3] || null });
       }
     }
-  });
+  }, { mustInclude: MARKER });
 
   const children = [...found.values()];
   fileCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, children });
@@ -130,7 +117,7 @@ async function hierarchy(profileId, sessions = []) {
   const parents = new Map(); // parentSessionId -> children[]
   const childToParent = new Map();
 
-  const files = [...transcriptIndex(configDirFor(profileId))].map(([sessionId, file]) => ({ sessionId, file }));
+  const files = [...transcriptIndex(profiles.configDirFor(profileId))].map(([sessionId, file]) => ({ sessionId, file }));
   const results = await Promise.all(
     files.map(async (entry) => ({ entry, children: await childrenOf(entry.file) })),
   );
@@ -203,7 +190,7 @@ const TOOLS_MARKER = '"tools":[{"name":';
  * turn has run. Returns null when the session never recorded a tool list.
  */
 async function toolCount(profileId, sessionId) {
-  const file = transcriptFile(configDirFor(profileId), sessionId);
+  const file = transcriptFile(profiles.configDirFor(profileId), sessionId);
   if (!file) return null;
 
   // Keep the newest match, preferring the main thread: a subagent's turn

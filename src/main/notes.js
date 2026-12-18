@@ -11,29 +11,25 @@
  */
 
 const path = require('node:path');
-const { readJson, writeJson } = require('./json-file');
+const { cachedJson } = require('./json-file');
 const { dataDir } = require('./platform');
 const sessions = require('./sessions');
 const subagents = require('./subagents');
 
 const NOTES_FILE = () => path.join(dataDir(), 'ai-notes.json');
 
-let cache = null;
+const store = cachedJson(NOTES_FILE, () => ({}), {
+  onWriteError: (err) => console.error('[ai-notes] save failed:', err.message),
+});
 
 /** Every note, read once. */
-function notes() {
-  cache ||= readJson(NOTES_FILE(), null) || {};
-  return cache;
-}
+const notes = () => store.get();
 
 /** Merge `note` into the one kept under `key`, and save. */
 function saveNote(key, note) {
-  notes()[key] = { ...notes()[key], ...note, at: Date.now() };
-  try {
-    writeJson(NOTES_FILE(), cache);
-  } catch (err) {
-    console.error('[ai-notes] save failed:', err.message);
-  }
+  store.update((all) => {
+    all[key] = { ...all[key], ...note, at: Date.now() };
+  });
 }
 
 /** Put notes on listed chats: the summary, and the title where the row only has its first prompt. */

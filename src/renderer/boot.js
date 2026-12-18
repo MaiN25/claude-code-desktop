@@ -3,171 +3,241 @@
 
 /* ------------------------------- events ------------------------------- */
 
-function handleConversationEvent(event) {
-  const lane = event.lane || MAIN_LANE;
-
-  switch (event.kind) {
-    case 'init': {
-      // Choices made before a chat had an id belong to that chat only: a
-      // reopened chat already has its own, and must not take a leftover.
-      const wasNew = !state.activeSessionId;
-      state.activeSessionId = event.sessionId;
-      if (wasNew && state.mcpOff.pending) {
-        state.mcpOff[chatKey()] = state.mcpOff.pending;
-        bridge.setPrefs({ mcpOff: state.mcpOff });
-      }
-      if (wasNew && state.chatModels.pending) state.chatModels[chatKey()] = state.chatModels.pending;
-      if (wasNew && state.subChatParent) linkSubChat(chatKey(), state.subChatParent);
-      state.subChatParent = null;
-      delete state.mcpOff.pending;
-      delete state.chatModels.pending;
-      // A chat started on the defaults records them too, so a later change
-      // of default for another chat does not move this one to a new model.
-      if (!state.chatModels[chatKey()]) state.chatModels[chatKey()] = { model: state.chosenModel, effort: state.effort };
-      bridge.setPrefs({ chatModels: state.chatModels });
-      state.model = event.model;
-      state.toolCount = event.toolCount;
-      state.connectors = event.mcpServers || [];
-      rememberSlashNames(currentProfileId(), event.slashCommands);
-      renderConnectors();
-      renderStatusLine();
-      renderModelPicker();
-      loadModels();
-      refreshSessions();
-      refreshContextUsage();
-      break;
+/**
+ * One handler per event kind from runner.js and messages.js, called with (event, lane).
+ * test/event-kinds.test.js checks that every kind the main process emits has one.
+ */
+const CONVERSATION_EVENTS = {
+  // Nothing on screen: send() and peer-message open turns themselves. A parked chat uses turn-start in bufferEvent.
+  started: () => {},
+  'turn-start': () => {},
+  init: (event) => {
+    // Choices made before a chat had an id belong to that chat only: a
+    // reopened chat already has its own, and must not take a leftover.
+    const wasNew = !state.activeSessionId;
+    state.activeSessionId = event.sessionId;
+    // A fresh start after a failure: the old run's output is already shown.
+    if (cliOutput.failed) resetCliOutput();
+    if (wasNew && state.mcpOff.pending) {
+      state.mcpOff[chatKey()] = state.mcpOff.pending;
+      bridge.setPrefs({ mcpOff: state.mcpOff });
     }
-    case 'task-started':
-      // The card may not exist yet; remember it until the tool_use arrives.
-      if (event.toolId) {
-        if (state.toolIndex.has(event.toolId)) markAsSubsession(event.toolId, event);
-        else state.pendingTasks.set(event.toolId, event);
-      }
-      break;
-    case 'background-tasks':
-      state.bgTasks = event.tasks || [];
-      renderBackgroundTasks();
-      updateNotFinalMarker();
-      // A chat on screen listed only for its background tasks leaves the list once they end.
-      if (state.onScreenBg && !onScreenBgRunning()) {
-        state.onScreenBg = null;
-        renderSessions();
-      }
-      break;
-    case 'commands':
-      rememberCommands(currentProfileId(), event.commands);
-      break;
-    case 'command-output':
-      addCommandOutput(event.text, lane);
-      break;
-    case 'delta':
-      addDelta(lane, event.channel, event.text);
-      break;
-    case 'assistant-text':
-      addAssistantText(event.text, lane, 'text', { uuid: event.uuid || null, leg: state.activeSessionId });
-      break;
-    case 'assistant-thinking':
-      addAssistantText(event.text, lane, 'thinking');
-      break;
-    case 'tool-use':
-      addToolUse(event.toolId, event.name, event.input, lane);
-      break;
-    case 'tool-result':
-      addToolResult(event.toolId, event.text, event.isError, lane);
-      break;
-    case 'command-state':
-      state.sawCommandStates = true;
-      updateQueuedMessage(event.uuid, event.state);
-      break;
-    case 'task-result':
-      addTaskResult(event);
-      break;
-    case 'peer-message':
-      // Another session wrote to this chat; the CLI answers it as a turn of its own.
-      sealStream(lane);
-      appendTurn(lane, quotedCard(event.name ? `From ${event.name}` : 'From another session', event.text || ''));
-      if (lane === MAIN_LANE && !state.busy) {
+    if (wasNew && state.chatModels.pending) state.chatModels[chatKey()] = state.chatModels.pending;
+    if (wasNew && state.subChatParent) linkSubChat(chatKey(), state.subChatParent);
+    state.subChatParent = null;
+    dropPendingChoices();
+    // A chat started on the defaults records them too, so a later change
+    // of default for another chat does not move this one to a new model.
+    if (!state.chatModels[chatKey()]) state.chatModels[chatKey()] = { model: state.chosenModel, effort: state.effort };
+    bridge.setPrefs({ chatModels: state.chatModels });
+    state.model = event.model;
+    state.toolCount = event.toolCount;
+    state.connectors = event.mcpServers || [];
+    rememberSlashNames(currentProfileId(), event.slashCommands);
+    renderConnectors();
+    renderStatusLine();
+    renderModelPicker();
+    loadModels();
+    refreshSessions();
+    refreshContextUsage();
+  },
+  'task-started': (event) => {
+    // The card may not exist yet; remember it until the tool_use arrives.
+    if (!event.toolId) return;
+    if (state.toolIndex.has(event.toolId)) markAsSubsession(event.toolId, event);
+    else state.pendingTasks.set(event.toolId, event);
+  },
+  'background-tasks': (event) => {
+    state.bgTasks = event.tasks || [];
+    renderBackgroundTasks();
+    updateNotFinalMarker();
+    // A chat on screen listed only for its background tasks leaves the list once they end.
+    if (state.onScreenBg && !onScreenBgRunning()) {
+      state.onScreenBg = null;
+      renderSessions();
+    }
+  },
+  commands: (event) => rememberCommands(currentProfileId(), event.commands),
+  'command-output': (event, lane) => addCommandOutput(event.text, lane),
+  delta: (event, lane) => addDelta(lane, event.channel, event.text),
+  'assistant-text': (event, lane) => addAssistantText(event.text, lane, 'text', { uuid: event.uuid || null, leg: state.activeSessionId }),
+  'assistant-thinking': (event, lane) => addAssistantText(event.text, lane, 'thinking'),
+  'tool-use': (event, lane) => addToolUse(event.toolId, event.name, event.input, lane),
+  'tool-result': (event, lane) => addToolResult(event.toolId, event.text, event.isError, lane),
+  'command-state': (event) => {
+    state.sawCommandStates = true;
+    updateQueuedMessage(event.uuid, event.state);
+  },
+  'task-result': (event) => addTaskResult(event),
+  'peer-message': (event, lane) => {
+    // Another session wrote to this chat; the CLI answers it as a turn of its own.
+    sealStream(lane);
+    appendTurn(lane, quotedCard(event.name ? `From ${event.name}` : 'From another session', event.text || ''));
+    if (lane === MAIN_LANE && !state.busy) {
+      startTurnGroup(MAIN_LANE);
+      setBusy(true);
+    }
+    autoScroll();
+  },
+  'rate-limit': (event) => {
+    if (typeof handleRateLimit === 'function') handleRateLimit(event);
+  },
+  compact: (event) => {
+    if (typeof handleCompactEvent === 'function') handleCompactEvent(event);
+  },
+  'peer-hold': (event) => {
+    if (typeof handleHeldPeerMessage === 'function') handleHeldPeerMessage(event);
+  },
+  'peer-hold-settled': (event) => {
+    if (typeof handleHeldPeerSettled === 'function') handleHeldPeerSettled(event);
+  },
+  'sub-chat-proposal': (event) => {
+    addSubChatProposal(event);
+    if (!document.hasFocus() && !state.replayingBuffer) notify('Claude needs your OK', `${currentTitle()}: start a sub-chat?`);
+  },
+  'sub-chat-settled': (event) => dismissSubChatCard(event.requestId),
+  'permission-settled': (event) => settlePermissionCard(event.requestId, event.text),
+  'mcp-elicitation': (event) => {
+    addElicitationCard(event);
+    if (typeof noteConnectorElicitation === 'function') noteConnectorElicitation(event.server);
+    if (!document.hasFocus() && !state.replayingBuffer) {
+      notify('A connector needs you', `${currentTitle()}: ${event.server || 'connector'} ${event.mode === 'url' ? 'asks you to sign in' : 'asks for details'}`);
+    }
+  },
+  'mcp-elicitation-settled': (event) => settleElicitationCard(event.requestId, event.text),
+  'permission-request': (event) => {
+    addPermissionRequest(event);
+    if (!document.hasFocus() && !state.replayingBuffer) notify('Claude needs your OK', `${currentTitle()}: ${event.toolName}`);
+  },
+  'turn-end': (event) => {
+    state.lastActivity = Date.now();
+    for (const key of state.lanes.keys()) sealStream(key);
+    // A stop already said "Stopped."; the SDK's matching error result adds nothing.
+    if (event.text && !state.stopping) addNotice(event.text, event.isError ? 'error' : 'info');
+    // A failed turn shows what Claude Code printed; a good one forgets it.
+    if (event.isError && !state.stopping) showCliOutput({ failed: true });
+    else resetCliOutput();
+    keyedNotices.clear();
+    state.stopping = false;
+    // The footer shows this turn's share of the chat's running total.
+    const turnCost = applyTurnCost(state, event, currentTitle());
+    addTurnFooter(turnCost === null ? event : { ...event, costUsd: turnCost });
+    finishTurnGroup(MAIN_LANE, event.durationMs);
+    markIfNotFinal();
+    if (!state.replayingBuffer) autoReviewTurn();
+    if (!document.hasFocus() && !state.replayingBuffer && !state.queuedCount) notify('Reply finished', currentTitle());
+    if (state.queuedCount > 0) {
+      // A message still waiting becomes the next turn; stay busy for it.
+      // With state reports, its "started" opens that turn; without, do it here.
+      if (!state.sawCommandStates) {
+        state.queuedCount -= 1;
+        unmarkQueued();
         startTurnGroup(MAIN_LANE);
-        setBusy(true);
       }
-      autoScroll();
-      break;
-    case 'rate-limit':
-      if (typeof handleRateLimit === 'function') handleRateLimit(event);
-      break;
-    case 'compact':
-      if (typeof handleCompactEvent === 'function') handleCompactEvent(event);
-      break;
-    case 'peer-hold':
-      if (typeof handleHeldPeerMessage === 'function') handleHeldPeerMessage(event);
-      break;
-    case 'peer-hold-settled':
-      if (typeof handleHeldPeerSettled === 'function') handleHeldPeerSettled(event);
-      break;
-    case 'sub-chat-proposal':
-      addSubChatProposal(event);
-      if (!document.hasFocus() && !state.replayingBuffer) notify('Claude needs your OK', `${currentTitle()}: start a sub-chat?`);
-      break;
-    case 'sub-chat-settled':
-      dismissSubChatCard(event.requestId);
-      break;
-    case 'permission-settled':
-      settlePermissionCard(event.requestId, event.text);
-      break;
-    case 'permission-request':
-      addPermissionRequest(event);
-      if (!document.hasFocus() && !state.replayingBuffer) notify('Claude needs your OK', `${currentTitle()}: ${event.toolName}`);
-      break;
-    case 'turn-end':
-      state.lastActivity = Date.now();
-      for (const key of state.lanes.keys()) sealStream(key);
-      // A stop already said "Stopped."; the SDK's matching error result adds nothing.
-      if (event.text && !state.stopping) addNotice(event.text, event.isError ? 'error' : 'info');
-      state.stopping = false;
-      {
-        // The footer shows this turn's share of the chat's running total.
-        const turnCost = applyTurnCost(state, event, currentTitle());
-        addTurnFooter(turnCost === null ? event : { ...event, costUsd: turnCost });
-      }
-      finishTurnGroup(MAIN_LANE, event.durationMs);
-      markIfNotFinal();
-      if (!state.replayingBuffer) autoReviewTurn();
-      if (!document.hasFocus() && !state.replayingBuffer && !state.queuedCount) notify('Reply finished', currentTitle());
-      if (state.queuedCount > 0) {
-        // A message still waiting becomes the next turn; stay busy for it.
-        // With state reports, its "started" opens that turn; without, do it here.
-        if (!state.sawCommandStates) {
-          state.queuedCount -= 1;
-          unmarkQueued();
-          startTurnGroup(MAIN_LANE);
-        }
-        break;
-      }
-      setBusy(false);
-      refreshSessions();
-      refreshContextUsage();
-      break;
-    case 'notice':
-      addNotice(event.text, event.level || 'info');
-      break;
-    case 'error':
-      addNotice(event.text, 'error');
-      setBusy(false);
-      break;
-    case 'closed':
-      setBusy(false);
-      state.conversationId = null;
-      // The CLI process ended (an error, a crash, a sleep). The next message
-      // must resume this chat, not start a blank one that has lost the thread.
-      if (state.activeSessionId) state.pendingResume = state.activeSessionId;
-      renderStatusLine();
-      break;
-    case 'stderr':
-      console.warn('[cli]', event.text);
-      break;
-    default:
-      break;
+      return;
+    }
+    setBusy(false);
+    refreshSessions();
+    refreshContextUsage();
+  },
+  notice: (event) => {
+    if (event.key) upsertNotice(event.key, event.text, event.level || 'info');
+    else addNotice(event.text, event.level || 'info');
+  },
+  error: (event) => {
+    addNotice(event.text, 'error');
+    showCliOutput({ failed: true });
+    setBusy(false);
+  },
+  closed: () => {
+    setBusy(false);
+    state.conversationId = null;
+    // The CLI process ended (an error, a crash, a sleep). The next message
+    // must resume this chat, not start a blank one that has lost the thread.
+    if (state.activeSessionId) state.pendingResume = state.activeSessionId;
+    renderStatusLine();
+  },
+  stderr: (event) => {
+    console.warn('[cli]', event.text);
+    noteCliOutput(event.text);
+  },
+};
+
+function handleConversationEvent(event) {
+  // Own keys only, so a kind such as "constructor" never reaches Object.prototype.
+  if (Object.hasOwn(CONVERSATION_EVENTS, event.kind)) CONVERSATION_EVENTS[event.kind](event, event.lane || MAIN_LANE);
+}
+
+/* --------------------------- updatable notices --------------------------- */
+
+/**
+ * Notices sent with a `key` (an API retry, attempt by attempt) replace their
+ * own text instead of stacking. Forgotten at the end of each turn.
+ */
+const keyedNotices = new Map();
+
+function upsertNotice(key, text, level = 'info') {
+  const held = keyedNotices.get(key);
+  if (held && held.isConnected) {
+    held.className = `notice ${level}`;
+    held.textContent = text;
+    return;
   }
+  sealStream(MAIN_LANE);
+  const notice = node('div', `notice ${level}`);
+  notice.textContent = text;
+  appendTurn(MAIN_LANE, notice);
+  keyedNotices.set(key, notice);
+  autoScroll();
+}
+
+/* --------------------------- Claude Code output --------------------------- */
+
+/**
+ * What the CLI printed to stderr. Most of it is noise, so it stays in the
+ * console unless a line looks like a real error or the chat fails; then it
+ * shows as one collapsed "Claude Code output" card, which later lines extend.
+ */
+const CLI_ERROR_LINE = /error|fatal|failed/i;
+const CLI_OUTPUT_MAX_LINES = 200;
+const cliOutput = { conversationId: null, lines: [], card: null, pre: null, failed: false };
+
+function resetCliOutput() {
+  Object.assign(cliOutput, { conversationId: state.conversationId, lines: [], card: null, pre: null, failed: false });
+}
+
+function noteCliOutput(text) {
+  if (cliOutput.conversationId !== state.conversationId) resetCliOutput();
+  const lines = String(text || '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter(Boolean);
+  if (!lines.length) return;
+  cliOutput.lines.push(...lines);
+  if (cliOutput.lines.length > CLI_OUTPUT_MAX_LINES) cliOutput.lines.splice(0, cliOutput.lines.length - CLI_OUTPUT_MAX_LINES);
+  if (cliOutput.failed || cliOutput.card?.root.isConnected || lines.some((line) => CLI_ERROR_LINE.test(line))) showCliOutput();
+}
+
+function showCliOutput({ failed = false } = {}) {
+  if (cliOutput.conversationId !== state.conversationId) resetCliOutput();
+  // Lines that arrive after a failure (the process flushing as it exits) show too.
+  if (failed) cliOutput.failed = true;
+  if (!cliOutput.lines.length) return;
+  const text = cliOutput.lines.join('\n');
+  if (cliOutput.card?.root.isConnected) {
+    cliOutput.pre.textContent = text;
+    cliOutput.card.sub.textContent = lineCount(text);
+    return;
+  }
+  sealStream(MAIN_LANE);
+  cliOutput.card = makeCard('Claude Code output', lineCount(text), { collapsed: true });
+  cliOutput.pre = node('pre', 'quoted');
+  cliOutput.pre.textContent = text;
+  cliOutput.card.body.appendChild(cliOutput.pre);
+  appendTurn(MAIN_LANE, cliOutput.card.root);
+  autoScroll();
 }
 
 bridge.onConversationEvent(routeConversationEvent);
@@ -200,6 +270,8 @@ const MENU_COMMANDS = {
   worktrees: () => openWorktrees(),
   providers: () => openProviders(state.profileId),
   'sync-setup': () => syncSetupToAll(),
+  'manage-config': () => openManageConfig(),
+  permissions: () => openPermissions(),
   shortcuts: () => openShortcuts(),
 };
 // A command added to the registry without a handler here would do nothing from the menu.
@@ -231,8 +303,26 @@ function toggleSidebar() {
   bridge.setPrefs({ sidebarHidden: hidden });
 }
 
+/** The panel button names what a click does; its tooltip adds the shortcut. */
+function renderPanelBtn() {
+  const hidden = dom.app.classList.contains('panel-hidden');
+  const label = hidden ? 'Show info panel' : 'Hide info panel';
+  dom.panelBtn.replaceChildren(icon('panel-right'));
+  dom.panelBtn.setAttribute('aria-label', label);
+  dom.panelBtn.dataset.baseTitle = label;
+  const keys = shortcutLabel('toggle-panel');
+  dom.panelBtn.title = `${label}${keys ? ` (${keys})` : ''}`;
+}
+
+/** The fold button shows the action it will take: collapse while steps are open, else expand. */
+function renderFoldBtn() {
+  const btn = el('fold-btn');
+  btn.replaceChildren(icon(transcriptHasOpenSteps() ? 'collapse-all' : 'expand-all'));
+}
+
 function togglePanel() {
   const hidden = dom.app.classList.toggle('panel-hidden');
+  renderPanelBtn();
   layoutPanes();
   bridge.setPrefs({ panelHidden: hidden });
 }
@@ -255,7 +345,6 @@ dom.input.addEventListener('keydown', (e) => {
     send();
   }
 });
-dom.permissionMode.addEventListener('change', renderStatusLine);
 dom.sendBtn.addEventListener('click', send);
 dom.stopBtn.addEventListener('click', stop);
 dom.newChat.addEventListener('click', () => newChat({ keepFolder: true }));
@@ -399,7 +488,15 @@ dom.sidebarModes.addEventListener('click', (e) => {
 dom.newGroup.addEventListener('click', () => createGroup());
 dom.collapseAll.addEventListener('click', collapseSidebar);
 el('tidy-link').addEventListener('click', openTidyUp);
-el('fold-btn').addEventListener('click', (e) => setTranscriptOpen(e.altKey));
+// ⊟ folds whatever is open; with nothing open it unfolds all. ⌥-click always unfolds.
+el('fold-btn').addEventListener('click', (e) => {
+  setTranscriptOpen(e.altKey || !transcriptHasOpenSteps());
+  renderFoldBtn();
+});
+el('fold-btn').addEventListener('mouseenter', renderFoldBtn);
+el('fold-btn').addEventListener('focus', renderFoldBtn);
+dom.attachBtn.replaceChildren(icon('paperclip'));
+renderFoldBtn();
 
 // The menu is a floating element, so anything that moves or defocuses it closes it.
 window.addEventListener('blur', closeMenu);
@@ -412,6 +509,7 @@ document.addEventListener('mousedown', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !dom.menu.hidden) closeMenu();
 });
+document.getElementById('permission-rules').addEventListener('click', () => openPermissions());
 dom.permissionMode.addEventListener('change', async (e) => {
   const before = state.permissionMode;
   const mode = e.target.value;
@@ -420,7 +518,6 @@ dom.permissionMode.addEventListener('change', async (e) => {
     if (!r.ok) {
       // Put the picker back: it must show the mode the chat really runs in.
       dom.permissionMode.value = before;
-      renderStatusLine();
       addNotice(`Could not switch to "${e.target.selectedOptions[0]?.textContent || mode}": ${r.error || 'Claude Code refused the change.'}`);
       return;
     }
@@ -514,6 +611,7 @@ function applyPlatform() {
   applyTheme(boot.theme || 'system');
   if (boot.sidebarHidden) dom.app.classList.add('sidebar-hidden');
   if (boot.panelHidden) dom.app.classList.add('panel-hidden');
+  renderPanelBtn();
   layoutPanes();
   if (boot.keepAwake) renderKeepAwake((await bridge.keepAwake({ on: true })).on);
 
@@ -533,12 +631,7 @@ function applyPlatform() {
     showBanner(blocked[0].reason, blocked[0].remedy);
   }
 
-  renderOutputs();
-  renderBackgroundTasks();
-  renderConnectors();
-  renderContextUsage();
-  renderStatusLine();
-  renderSpend();
+  renderChatPanels();
   refreshCompressed();
   await refreshSessions();
   dom.input.focus();

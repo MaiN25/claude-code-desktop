@@ -63,4 +63,48 @@ function writeJson(file, data, { mode, indent } = {}) {
   fs.renameSync(tmp, file);
 }
 
-module.exports = { readJson, writeJson };
+/**
+ * A JSON file this process alone writes, read once and then held in memory.
+ * @param {() => string} fileFn  the file's path, asked for at each read and write
+ * @param {() => *} fallback  a fresh value for a file that is missing or not `valid`
+ * @param {{ valid?: (v: *) => boolean, moveAsideIfBroken?: boolean, mode?: number,
+ *   indent?: number, onWriteError?: (err: Error) => void }} [options]
+ *   `valid` defaults to any truthy value; `onWriteError` is told when update() cannot write
+ * @returns {{ get: () => *, set: (value: *) => *, update: (fn?: (value: *) => *) => * }}
+ *   get: the value. set: write `value`, then hold it; throws when it cannot be
+ *   written, still holding the old one. update: hold `fn(value)` (or the value
+ *   `fn` changed in place, when it returns undefined), then write it; a failed
+ *   write goes to `onWriteError` and the value is kept for this run.
+ */
+function cachedJson(fileFn, fallback, { valid = Boolean, moveAsideIfBroken = false, mode, indent, onWriteError = () => {} } = {}) {
+  let value;
+  let loaded = false;
+  const get = () => {
+    if (!loaded) {
+      const parsed = readJson(fileFn(), null, { moveAsideIfBroken });
+      value = valid(parsed) ? parsed : fallback();
+      loaded = true;
+    }
+    return value;
+  };
+  const set = (next) => {
+    writeJson(fileFn(), next, { mode, indent });
+    value = next;
+    loaded = true;
+    return next;
+  };
+  const update = (fn) => {
+    const current = get();
+    const next = fn ? (fn(current) ?? current) : current;
+    value = next;
+    try {
+      writeJson(fileFn(), next, { mode, indent });
+    } catch (err) {
+      onWriteError(err);
+    }
+    return next;
+  };
+  return { get, set, update };
+}
+
+module.exports = { readJson, writeJson, cachedJson };

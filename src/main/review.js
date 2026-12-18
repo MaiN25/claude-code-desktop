@@ -7,7 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { readJson, writeJson } = require('./json-file');
+const { cachedJson } = require('./json-file');
 
 const RADIUS = 40;
 const MAX_CHARS = 12_000;
@@ -60,27 +60,18 @@ const keyOf = (filePath, diff) => createHash('sha256').update(`${filePath}\0${di
 
 /** A small on-disk cache of finished reviews, newest kept. */
 function reviewCache(file) {
-  let entries = null;
-  const load = () => {
-    if (entries) return entries;
-    entries = readJson(file, null);
-    if (!entries || typeof entries !== 'object') entries = {};
-    return entries;
-  };
+  // A cache that cannot be saved still works for this run.
+  const store = cachedJson(() => file, () => ({}), { valid: (v) => Boolean(v) && typeof v === 'object', mode: 0o600 });
   return {
     get(filePath, diff) {
-      return load()[keyOf(filePath, diff)] || null;
+      return store.get()[keyOf(filePath, diff)] || null;
     },
     set(filePath, diff, value) {
-      const all = load();
-      all[keyOf(filePath, diff)] = { ...value, at: Date.now() };
-      const keys = Object.keys(all).sort((a, b) => all[b].at - all[a].at);
-      for (const k of keys.slice(MAX_CACHED)) delete all[k];
-      try {
-        writeJson(file, all, { mode: 0o600 });
-      } catch {
-        /* a cache that cannot be saved still works for this run */
-      }
+      store.update((all) => {
+        all[keyOf(filePath, diff)] = { ...value, at: Date.now() };
+        const keys = Object.keys(all).sort((a, b) => all[b].at - all[a].at);
+        for (const k of keys.slice(MAX_CACHED)) delete all[k];
+      });
     },
   };
 }

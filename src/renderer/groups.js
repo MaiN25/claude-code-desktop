@@ -177,5 +177,79 @@
     return false;
   }
 
-  return { byId, childGroups, inSubtree, groupPath, subgroupsOf, subtreeKeys, groupTargets, normalizeGroups, NO_FOLDER, projectRows, isClaimed };
+  const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  /** Every Claude Desktop group a group of ours mirrors. */
+  const desktopIdsOf = (g) => [...new Set([...(g.desktopIds || []), ...(g.fromDesktop ? [g.fromDesktop] : [])])];
+
+  /**
+   * Fold the groups made in Claude Desktop (`incoming`: `{ id, name,
+   * sessionIds }`) into ours. Purely additive: a chat already in a group is
+   * left where it is. `keyOf` maps a Desktop session id to our session key
+   * (only chats this app can see); `seen` is the Set of Desktop ids met
+   * before, updated in place, so a group deleted here is not recreated.
+   * Group objects are changed in place; returns the new list and counts.
+   */
+  function mergeDesktopGroups(groups, incoming, { keyOf, seen, newId }) {
+    // A Desktop group with the same name as one made here is the same group.
+    // Claude Desktop can itself hold two groups with one name (one per
+    // workspace), so every same-named group at the same level becomes one,
+    // fed by all of its Desktop sources. A group made here is the one kept.
+    let merged = 0;
+    for (const group of [...groups]) {
+      if (!groups.includes(group)) continue;
+      const twins = groups.filter((g) => (g.parentId || null) === (group.parentId || null) && sameName(g.name, group.name));
+      if (twins.length < 2) continue;
+      const keep = twins.find((g) => !g.fromDesktop) || twins[0];
+      const ids = new Set(desktopIdsOf(keep));
+      for (const twin of twins) {
+        if (twin === keep) continue;
+        for (const key of twin.sessions) if (!keep.sessions.includes(key)) keep.sessions.push(key);
+        for (const child of groups) if (child.parentId === twin.id) child.parentId = keep.id;
+        for (const id of desktopIdsOf(twin)) ids.add(id);
+        groups = groups.filter((g) => g !== twin);
+        merged += 1;
+      }
+      keep.desktopIds = [...ids];
+      keep.fromDesktop = keep.desktopIds[0] || null;
+    }
+
+    const taken = new Set(groups.flatMap((g) => g.sessions));
+    let added = 0;
+    let toppedUp = merged;
+    for (const desktop of incoming) {
+      // Only chats this app can currently see can be placed, and the listing
+      // is capped, so a member can be missing on one launch and present on
+      // the next. An imported group is therefore topped up, not finished.
+      const keys = desktop.sessionIds.map((id) => keyOf.get(id)).filter((key) => key && !taken.has(key));
+      let mine = groups.find((g) => desktopIdsOf(g).includes(desktop.id));
+      if (!mine) {
+        mine = groups.find((g) => !g.parentId && sameName(g.name, desktop.name)) || null;
+        if (mine) {
+          mine.desktopIds = [...desktopIdsOf(mine), desktop.id];
+          mine.fromDesktop = mine.desktopIds[0];
+          seen.add(desktop.id);
+          toppedUp += 1; // the link itself is worth saving
+        }
+      }
+
+      if (mine) {
+        const fresh = keys.filter((key) => !mine.sessions.includes(key));
+        if (!fresh.length) continue;
+        mine.sessions.push(...fresh);
+        for (const key of fresh) taken.add(key);
+        toppedUp += fresh.length;
+        continue;
+      }
+      // Seen before but gone: the group was deleted here, so leave it deleted.
+      if (seen.has(desktop.id)) continue;
+      seen.add(desktop.id);
+      if (!keys.length) continue;
+      groups = [...groups, { id: newId(), name: desktop.name, parentId: null, sessions: keys, fromDesktop: desktop.id }];
+      for (const key of keys) taken.add(key);
+      added += 1;
+    }
+    return { groups, added, toppedUp };
+  }
+
+  return { byId, childGroups, inSubtree, groupPath, subgroupsOf, subtreeKeys, groupTargets, normalizeGroups, NO_FOLDER, projectRows, isClaimed, mergeDesktopGroups };
 });

@@ -79,7 +79,16 @@ function existingDir(dir) {
   return at || os.homedir();
 }
 
+/** `v` when it is a string of at most `max` characters, else undefined. '' passes: callers that need text test the result. */
+const str = (v, max = 200) => (typeof v === 'string' && v.length <= max ? v : undefined);
+
+/** True when `v` is absent (undefined or null) or a string of at most `max` characters. */
+const maybeStr = (v, max = 200) => v === undefined || v === null || str(v, max) !== undefined;
+
+/** `v` when it is one of `allowed`, else undefined. */
+const oneOf = (v, allowed) => (allowed.includes(v) ? v : undefined);
+
 /** Keep only the strings of a list the renderer sent. */
 const strings = (list) => (Array.isArray(list) ? list.filter((n) => typeof n === 'string') : []);
 
-module.exports = { fail, guarded, handle, forConversation, onConv, okOr, existingDir, strings, NOT_RUNNING };
+module.exports = { fail, guarded, handle, forConversation, onConv, okOr, existingDir, strings, str, maybeStr, oneOf, NOT_RUNNING };

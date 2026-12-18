@@ -66,9 +66,12 @@ test('a message is an app command only when it is that command alone, with optio
   assert.equal(appCommandFor('/new').name, 'clear');
   assert.equal(appCommandFor(' /MCP ').action, 'connectors');
   assert.equal(appCommandFor('/model opus').args, 'opus');
-  for (const n of ['cost', 'usage', 'stats']) assert.equal(appCommandFor(`/${n}`).action, 'spend');
+  for (const n of ['cost', 'stats']) assert.equal(appCommandFor(`/${n}`).action, 'spend');
+  assert.equal(appCommandFor('/usage').action, 'usage');
   assert.equal(appCommandFor('/context').action, 'context');
   assert.equal(appCommandFor('/login').action, 'providers');
+  assert.equal(appCommandFor('/permissions').action, 'permissions');
+  assert.equal(appCommandFor('/allowed-tools').action, 'permissions');
   assert.equal(appCommandFor('/review 12'), null);
   assert.equal(appCommandFor('hello'), null);
 });

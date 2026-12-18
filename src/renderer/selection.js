@@ -1,7 +1,7 @@
 'use strict';
 /*
  * The toolbar over text selected in a message: Quote it into the composer, or
- * start a side chat, a fork up to that message with the quote in its box.
+ * branch from that message, a copy of the chat up to it with the quote in its box.
  *
  * The quoting and titling at the top have no DOM, so the tests require this
  * file directly; the page gets them as `window.QuoteText`. The toolbar below
@@ -40,7 +40,7 @@
     return { value: next, caret: before.length + lead.length + quote.length };
   }
 
-  /** "Side chat: first six words of it…" */
+  /** "Branch: first six words of it…" */
   function sideChatTitle(text, words = 6) {
     const all = String(text || '')
       .replace(/[>#*_`~]+/g, ' ')
@@ -52,7 +52,7 @@
       head = head.slice(0, 60).replace(/\s+\S*$/, '') || head.slice(0, 60);
       cut = true;
     }
-    return head ? `Side chat: ${head}${cut ? '…' : ''}` : 'Side chat';
+    return head ? `Branch: ${head}${cut ? '…' : ''}` : 'Branch';
   }
 
   return { quoteMarkdown, insertQuote, sideChatTitle };
@@ -85,7 +85,7 @@ function messageSelection() {
   }
   // The × on a queued message is a button, not part of what was said.
   const cancel = bubble.querySelector('.queued-cancel');
-  if (cancel && range.intersectsNode(cancel)) text = text.replace(/×\s*$/, '');
+  if (cancel && range.intersectsNode(cancel)) text = text.replace(/\s*$/, '');
   if (!text.trim()) return null;
   return { text, turn: bubble.closest('.turn'), range };
 }
@@ -111,7 +111,7 @@ function buildSelectionBar() {
   };
   selectionBar.quote = button('Quote', quoteSelection);
   selectionBar.quote.title = 'Quote this in your message';
-  selectionBar.side = button('Start side chat', startSideChat);
+  selectionBar.side = button('Branch and quote', startSideChat);
   root.addEventListener('keydown', (e) => {
     const buttons = [selectionBar.quote, selectionBar.side];
     const i = buttons.indexOf(document.activeElement);

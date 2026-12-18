@@ -17,6 +17,9 @@
    */
   const WEIGHT = { input: 1, cacheWrite: 1.25, cacheRead: 0.1, output: 5 };
 
+  // Format.DAY_MS, kept here because index.html loads format.js after this file.
+  const DAY_MS = 86400000;
+
   const tokensOf = (usage) => ({
     input: usage?.input_tokens || 0,
     cacheRead: usage?.cache_read_input_tokens || 0,
@@ -172,13 +175,22 @@
     seven_day: 'Weekly',
     seven_day_opus: 'Weekly Opus',
     seven_day_sonnet: 'Weekly Sonnet',
+    seven_day_oauth_apps: 'Weekly apps',
     seven_day_overage_included: 'Weekly incl. overage',
     overage: 'Overage',
   };
   const limitLabel = (type) => LIMIT_LABELS[type] || 'Usage';
+  /** A window's own name first: per-model windows carry theirs. */
+  const windowLabel = (limit) => limit?.label || limitLabel(limit?.type);
 
-  /** A reset time in ms; the SDK sends epoch seconds, but take ms too. */
-  const resetMs = (t) => (typeof t === 'number' && t > 0 ? (t < 1e12 ? t * 1000 : t) : null);
+  /** A reset time in ms; the SDK sends epoch seconds, but take ms and ISO text too. */
+  function resetMs(t) {
+    if (typeof t === 'string' && t) {
+      const ms = Date.parse(t);
+      return Number.isFinite(ms) && ms > 0 ? ms : null;
+    }
+    return typeof t === 'number' && t > 0 ? (t < 1e12 ? t * 1000 : t) : null;
+  }
 
   const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -192,7 +204,7 @@
     const today = new Date(now);
     const sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
     if (sameDay) return clock(d);
-    if (ms - now < 6 * 86400000) return `${DAYS[d.getDay()]} ${clock(d)}`;
+    if (ms - now < 6 * DAY_MS) return `${DAYS[d.getDay()]} ${clock(d)}`;
     return `${MONTHS[d.getMonth()]} ${d.getDate()} ${clock(d)}`;
   }
 
@@ -211,7 +223,7 @@
     const bits = [limit.status === 'rejected' ? 'limit reached' : typeof limit.utilization === 'number' ? `${pct(limit.utilization)} used` : limit.status === 'allowed_warning' ? 'nearing the limit' : 'within the limit'];
     const reset = resetText(limit.resetsAt, now);
     if (reset) bits.push(`resets ${reset}`);
-    return `${limitLabel(limit.type)}: ${bits.join(', ')}`;
+    return `${windowLabel(limit)}: ${bits.join(', ')}`;
   }
 
   /**
@@ -230,7 +242,7 @@
     if (level === 'ok' && typeof top.utilization !== 'number') return null;
     const reset = resetText(top.resetsAt, now);
     const what = level === 'bad' ? 'limit reached' : typeof top.utilization === 'number' ? pct(top.utilization) : 'near limit';
-    let text = `${limitLabel(top.type)} ${what}${reset ? ` · resets ${reset}` : ''}`;
+    let text = `${windowLabel(top)} ${what}${reset ? ` · resets ${reset}` : ''}`;
     const overage = all.find((l) => l.usingOverage);
     if (overage) text += ' · using overage';
     const lines = all.map((l) => limitLine(l, now));
@@ -241,5 +253,68 @@
     return { text, level, title: lines.join('\n') };
   }
 
-  return { WEIGHT, splitCost, addToDay, mergeDays, tokensOf, cacheTtlMs, cacheExpired, fromRecords, helpersOnly, contextNumbers, limitLabel, resetText, limitLevel, limitSummary };
+  /* ------------------------------ plan usage ------------------------------ */
+
+  /**
+   * The plan windows of a `/usage` reading (runner.js planUsageOf) as usage
+   * limits, the shape rate-limit events have: utilization as a share (0-1),
+   * the reset in ms. A window at 100% has its limit reached.
+   */
+  function planLimits(usage) {
+    if (!usage?.available || !Array.isArray(usage.windows)) return [];
+    return usage.windows
+      .filter((w) => w && typeof w.utilization === 'number')
+      .map((w) => ({
+        type: w.type,
+        label: w.name ? `Weekly ${w.name}` : null,
+        status: w.utilization >= 100 ? 'rejected' : 'allowed',
+        utilization: Math.round(Math.max(0, w.utilization) * 100) / 10000,
+        resetsAt: resetMs(w.resetsAt),
+      }));
+  }
+
+  /**
+   * A provider's windows (`{ [type]: limit }`) with a plan reading laid over
+   * them. Each window it reads is replaced by its figures; what only a
+   * rate-limit event says (overage) is kept, and windows it does not list stay.
+   */
+  function mergePlanLimits(byType, usage) {
+    const out = { ...(byType || {}) };
+    for (const l of planLimits(usage)) out[l.type] = { ...(out[l.type] || {}), ...l };
+    return out;
+  }
+
+  /** "max" or "Claude Max" → "Max". */
+  function planName(plan) {
+    const s = String(plan || '').replace(/^claude[\s_-]+/i, '').replace(/_/g, ' ').trim();
+    return s ? s[0].toUpperCase() + s.slice(1) : '';
+  }
+
+  const PROVIDER_NAMES = {
+    firstParty: 'Anthropic API',
+    bedrock: 'Amazon Bedrock',
+    vertex: 'Google Vertex AI',
+    foundry: 'Microsoft Foundry',
+    anthropicAws: 'Anthropic on AWS',
+    anthropicGoogleCloud: 'Anthropic on Google Cloud',
+    mantle: 'Mantle',
+    gateway: 'Gateway',
+  };
+  const providerName = (p) => PROVIDER_NAMES[p] || (p ? String(p) : '');
+
+  /**
+   * The info panel's Account row: "Max · you@example.com · Org" on a
+   * subscription, else the API backend ("Amazon Bedrock"), with an email
+   * or organization when that backend has one. Null when nothing is known.
+   */
+  function accountText(account) {
+    if (!account) return null;
+    const plan = planName(account.plan);
+    const who = [account.email, account.organization].filter(Boolean);
+    const lead = plan || (account.provider && account.provider !== 'firstParty' ? providerName(account.provider) : who.length ? '' : providerName(account.provider));
+    const parts = [lead, ...who].filter(Boolean);
+    return parts.length ? parts.join(' · ') : null;
+  }
+
+  return { WEIGHT, splitCost, addToDay, mergeDays, tokensOf, cacheTtlMs, cacheExpired, fromRecords, helpersOnly, contextNumbers, limitLabel, windowLabel, resetText, limitLevel, limitSummary, planLimits, mergePlanLimits, planName, providerName, accountText };
 });

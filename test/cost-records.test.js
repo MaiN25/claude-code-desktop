@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { costDaysOf } = require('../src/main/sessions');
+const { costDaysOf } = require('../src/main/spend-records');
 
 const line = (o) => JSON.stringify(o);
 const rec = (total, opusCost, ts, sessionId = 's1') => [

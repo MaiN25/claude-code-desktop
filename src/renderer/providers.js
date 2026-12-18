@@ -5,12 +5,6 @@
 
 const providerOf = (id) => state.profiles.find((p) => p.id === id) || null;
 const providerLabel = (id) => providerOf(id)?.label || id;
-/** Two-letter badge for a sidebar row: "AI" for a subscription, else the name's start. */
-function providerBadge(id) {
-  const p = providerOf(id);
-  if (p?.type === 'claude-ai') return 'AI';
-  return String(p?.label || id).replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?';
-}
 
 /** Provider ids your saved groups, pins or archive still use but no provider has. */
 function orphanProviderIds() {
@@ -56,9 +50,9 @@ async function openProviders(editId = null) {
   if (!data.ok) return showBanner(data.error || 'Could not read providers.');
   // A reopen replaces the sheet in place, without running its close.
   providersView?.remove();
-  const { backdrop, sheet, sub, close } = openSheet({ title: 'Providers', onClose: () => (providersView = null) });
+  const { backdrop, sheet, sub } = openSheet({ title: 'Providers', onClose: () => (providersView = null) });
   providersView = backdrop;
-  sub.textContent = `Where your chats run. Each provider can keep its own history folder. Secrets are encrypted ${IS_MAC ? 'with your Keychain' : 'for your user account'} and never shown again.`;
+  sub.textContent = `Where your chats run. Each provider can keep its chats in its own folder. Secrets are encrypted ${IS_MAC ? 'with your Keychain' : 'for your user account'} and never shown again.`;
 
   const layout = node('div', 'providers-layout');
   const list = node('div', 'providers-list');
@@ -69,7 +63,7 @@ async function openProviders(editId = null) {
   const health = new Map(data.health.map((p) => [p.id, p]));
   const showForm = (provider) => {
     for (const row of list.querySelectorAll('.provider-row')) row.classList.toggle('active', row.dataset.id === (provider?.id || ''));
-    renderProviderForm(form, provider, data, { onSaved: async (id) => { await reloadProfiles(); openProviders(id); }, onClose: close });
+    renderProviderForm(form, provider, data, { onSaved: async (id) => { await reloadProfiles(); openProviders(id); } });
   };
   for (const p of data.providers) {
     const row = node('button', 'provider-row');
@@ -86,13 +80,13 @@ async function openProviders(editId = null) {
     list.appendChild(row);
   }
   const add = node('button', 'provider-row add');
-  add.textContent = '+ Add provider';
+  add.textContent = 'Add provider';
   add.addEventListener('click', () => showForm(null));
   list.appendChild(add);
   showForm(data.providers.find((p) => p.id === editId) || data.providers[0]);
 }
 
-function renderProviderForm(form, provider, data, { onSaved, onClose }) {
+function renderProviderForm(form, provider, data, { onSaved }) {
   form.innerHTML = '';
   const isNew = !provider;
   const draft = provider
@@ -102,58 +96,90 @@ function renderProviderForm(form, provider, data, { onSaved, onClose }) {
         sync: { mode: 'manual', parts: Object.fromEntries(data.syncParts.map((p) => [p.id, true])), lastSyncedAt: null },
       };
   if (!draft.sync) draft.sync = { mode: 'manual', parts: {}, lastSyncedAt: null };
-  let secret;
-  let clearSecret = false;
+  // The secret typed here stays out of the draft until save.
+  const secret = { value: undefined, clear: false };
 
-  const field = (labelText, input, hint) => {
-    const wrap = node('label', 'pf-field');
-    const l = node('span', 'pf-label');
-    l.textContent = labelText;
-    wrap.append(l, input);
-    if (hint) {
-      const h = node('span', 'pf-hint');
-      h.textContent = hint;
-      wrap.appendChild(h);
-    }
-    form.appendChild(wrap);
-    return input;
-  };
-  const text = (value, placeholder = '', type = 'text') => {
-    const i = node('input', 'input');
-    i.type = type;
-    i.value = value || '';
-    i.placeholder = placeholder;
-    i.spellcheck = false;
-    return i;
-  };
+  const typeBox = node('div', 'pf-type');
+  const renderTypeFields = () => providerTypeFields(typeBox, draft, { isNew, secret, rerender: renderTypeFields });
+  let renderSync = null;
 
-  const name = field('Name', text(draft.label, 'e.g. Work gateway'));
+  providerIdentityFields(form, draft, data, isNew, renderTypeFields);
+  providerFolderField(form, draft, data, () => renderSync());
+  renderSync = providerSyncSection(form, draft, data, provider);
+  form.appendChild(typeBox);
+  renderTypeFields();
+  providerFormActions(form, draft, { isNew, secret, onSaved, rerender: renderTypeFields });
+}
+
+/** An element holding plain text. */
+function pfEl(tag, className, text) {
+  const el = node(tag, className);
+  el.textContent = text;
+  return el;
+}
+
+/** One labelled row of the provider form, added to `container`: label, control, optional hint. Returns the control. */
+function pfField(container, labelText, input, hint) {
+  const wrap = node('label', 'pf-field');
+  wrap.append(pfEl('span', 'pf-label', labelText), input);
+  if (hint) wrap.appendChild(pfEl('span', 'pf-hint', hint));
+  container.appendChild(wrap);
+  return input;
+}
+
+function pfText(value, placeholder = '', type = 'text') {
+  const i = node('input', 'input');
+  i.type = type;
+  i.value = value || '';
+  i.placeholder = placeholder;
+  i.spellcheck = false;
+  return i;
+}
+
+function pfCheckbox(checked, onChange) {
+  const c = node('input');
+  c.type = 'checkbox';
+  c.checked = Boolean(checked);
+  c.addEventListener('change', () => onChange(c.checked));
+  return c;
+}
+
+/** A select of `[value, label]` pairs. */
+function pfSelect(choices, value) {
+  const select = node('select', 'input');
+  for (const [key, label] of choices) {
+    const o = pfEl('option', null, label);
+    o.value = key;
+    select.appendChild(o);
+  }
+  select.value = value;
+  return select;
+}
+
+/** Name, type (fixed once saved) and, for a new provider, its id. */
+function providerIdentityFields(form, draft, data, isNew, onTypeChange) {
+  const name = pfField(form, 'Name', pfText(draft.label, 'e.g. Work gateway'));
   name.addEventListener('input', () => (draft.label = name.value));
 
-  const type = node('select', 'input');
-  for (const [key, t] of Object.entries(data.types)) {
-    const o = node('option');
-    o.value = key;
-    o.textContent = t.label;
-    type.appendChild(o);
-  }
-  type.value = draft.type;
+  const type = pfSelect(Object.entries(data.types).map(([key, t]) => [key, t.label]), draft.type);
   type.disabled = !isNew;
-  field('Type', type, isNew ? null : 'The type is fixed once saved; add a new provider to change it.');
+  pfField(form, 'Type', type, isNew ? null : 'The type is fixed once saved; add a new provider to change it.');
   type.addEventListener('change', () => {
     draft.type = type.value;
-    renderTypeFields();
+    onTypeChange();
   });
 
-  if (isNew) {
-    const orphans = orphanProviderIds();
-    const id = field('ID (optional)', text('', 'made from the name'), orphans.length
-      ? `Your groups and pins still refer to: ${orphans.join(', ')}. Use one of those ids to bring those chats back under this provider.`
-      : 'Chats are filed under this id. Leave empty unless you are re-creating an old provider.');
-    id.addEventListener('input', () => (draft.id = id.value.trim()));
-  }
+  if (!isNew) return;
+  const orphans = orphanProviderIds();
+  const id = pfField(form, 'ID (optional)', pfText('', 'made from the name'), orphans.length
+    ? `Your groups and pins still refer to: ${orphans.join(', ')}. Use one of those ids to bring those chats back under this provider.`
+    : 'Chats are filed under this id. Leave empty unless you are re-creating an old provider.');
+  id.addEventListener('input', () => (draft.id = id.value.trim()));
+}
 
-  const folder = text(draft.configDir, '~/.claude (shared with the CLI)');
+/** The history folder, suggesting folders with history no provider links to. */
+function providerFolderField(form, draft, data, onChange) {
+  const folder = pfText(draft.configDir, '~/.claude (shared with the CLI)');
   const dl = node('datalist');
   dl.id = 'pf-dirs';
   for (const dir of ['~/.claude', ...data.unlinkedDirs.map(tilde)]) {
@@ -163,80 +189,59 @@ function renderProviderForm(form, provider, data, { onSaved, onClose }) {
   }
   folder.setAttribute('list', 'pf-dirs');
   form.appendChild(dl);
-  field('History folder', folder, data.unlinkedDirs.length
+  pfField(form, 'Where chats are stored', folder, data.unlinkedDirs.length
     ? `Found history not linked to a provider: ${data.unlinkedDirs.map(tilde).join(', ')}`
     : 'A separate folder keeps this provider’s chats and login apart.');
   folder.addEventListener('input', () => {
     draft.configDir = folder.value;
-    renderSync();
+    onChange();
   });
+}
 
-  const syncBox = node('fieldset', 'pf-sync');
-  form.appendChild(syncBox);
+/** Your setup from ~/.claude: what to copy into this provider's own folder, and when. Returns its re-render. */
+function providerSyncSection(form, draft, data, provider) {
+  const box = node('fieldset', 'pf-sync');
+  form.appendChild(box);
   // The choices as last saved: Sync now copies with these, not unsaved edits.
   const savedSync = JSON.stringify({ mode: draft.sync.mode, parts: draft.sync.parts });
   let syncNote = null;
 
-  /** Your setup from ~/.claude: what to copy into this provider's own folder, and when. */
-  function renderSync() {
-    syncBox.innerHTML = '';
-    const legend = node('legend', 'pf-label');
-    legend.textContent = 'Your setup from ~/.claude';
-    syncBox.appendChild(legend);
+  const render = () => {
+    box.innerHTML = '';
+    box.appendChild(pfEl('legend', 'pf-label', 'Your setup from ~/.claude'));
     const isDefault = isDefaultConfigDir(draft.configDir);
-    syncBox.disabled = isDefault;
-    syncBox.classList.toggle('disabled', isDefault);
+    box.disabled = isDefault;
+    box.classList.toggle('disabled', isDefault);
     if (isDefault) {
-      const p = node('p', 'pf-hint');
-      p.textContent = 'Uses your default folder: nothing to sync.';
-      syncBox.appendChild(p);
+      box.appendChild(pfEl('p', 'pf-hint', 'Uses your default folder: nothing to sync.'));
       return;
     }
 
-    const mode = node('select', 'input');
-    for (const [value, label] of [['manual', 'Only when I choose Sync'], ['auto', 'Automatically at every chat start']]) {
-      const o = node('option');
-      o.value = value;
-      o.textContent = label;
-      mode.appendChild(o);
-    }
-    mode.value = draft.sync.mode === 'auto' ? 'auto' : 'manual';
+    const mode = pfSelect([['auto', 'Live from ~/.claude at every chat start'], ['manual', 'Only when I choose Sync (a copy)']],
+      draft.sync.mode === 'auto' ? 'auto' : 'manual');
     mode.addEventListener('change', () => (draft.sync.mode = mode.value));
-    const modeWrap = node('label', 'pf-field');
-    const ml = node('span', 'pf-label');
-    ml.textContent = 'Copy it';
-    modeWrap.append(ml, mode);
-    syncBox.appendChild(modeWrap);
+    pfField(box, 'Load it', mode);
 
     const parts = node('div', 'pf-sync-parts');
     for (const part of data.syncParts) {
       const wrap = node('label', 'pf-sync-part');
-      const c = node('input');
-      c.type = 'checkbox';
-      c.checked = Boolean(draft.sync.parts[part.id]);
-      c.addEventListener('change', () => (draft.sync.parts[part.id] = c.checked));
-      const l = node('span');
-      l.textContent = part.label;
-      const h = node('span', 'pf-hint');
-      h.textContent = part.hint;
-      wrap.append(c, l, h);
+      const check = pfCheckbox(draft.sync.parts[part.id], (on) => (draft.sync.parts[part.id] = on));
+      wrap.append(check, pfEl('span', null, part.label), pfEl('span', 'pf-hint', part.hint));
       parts.appendChild(wrap);
     }
-    syncBox.appendChild(parts);
+    box.appendChild(parts);
 
     const row = node('div', 'pf-sync-row');
-    const last = node('span', 'pf-hint');
-    last.textContent = draft.sync.lastSyncedAt ? `Last synced: ${relativeTime(draft.sync.lastSyncedAt)}` : 'Never synced';
+    const last = pfEl('span', 'pf-hint', draft.sync.lastSyncedAt ? `Last synced: ${relativeTime(draft.sync.lastSyncedAt)}` : 'Never synced');
     if (draft.sync.lastSyncedAt) last.title = new Date(draft.sync.lastSyncedAt).toLocaleString();
     row.appendChild(last);
-    if (!isNew) {
-      const now = node('button', 'btn btn-sm');
-      now.textContent = 'Sync now';
+    if (provider) {
+      const now = pfEl('button', 'btn btn-sm', 'Sync now');
       now.title = 'Copy the chosen parts as last saved into this provider’s folder now.';
       // Sync works on the saved folder: while that is still the default, there is nothing to sync yet.
-      if (provider && isDefaultConfigDir(provider.configDir)) {
+      if (isDefaultConfigDir(provider.configDir)) {
         now.disabled = true;
-        now.title = 'Save the new history folder first.';
+        now.title = 'Save the new chat folder first.';
       }
       now.addEventListener('click', async (e) => {
         e.preventDefault();
@@ -246,186 +251,152 @@ function renderProviderForm(form, provider, data, { onSaved, onClose }) {
         const one = r.ok ? r.results?.find((x) => x.id === draft.id) || r.results?.[0] : null;
         const saved = r.ok ? r.providers?.find((p) => p.id === draft.id) : null;
         if (saved?.sync?.lastSyncedAt) draft.sync.lastSyncedAt = saved.sync.lastSyncedAt;
-        const unsaved = JSON.stringify({ mode: draft.sync.mode, parts: draft.sync.parts }) !== savedSync || (provider && draft.configDir !== provider.configDir);
+        const unsaved = JSON.stringify({ mode: draft.sync.mode, parts: draft.sync.parts }) !== savedSync || draft.configDir !== provider.configDir;
         syncNote = {
           ok: Boolean(one?.ok),
           message: r.ok ? one?.message || 'Synced.' : r.error || 'Could not sync.',
           details: [...(one?.warnings || []), ...(one?.skipped || []), ...(unsaved ? ['Synced with the saved choices: save to use your changes.'] : [])],
         };
-        renderSync();
+        render();
       });
       row.appendChild(now);
     }
-    syncBox.appendChild(row);
+    box.appendChild(row);
 
     if (syncNote) {
       const note = node('div', `pf-sync-note${syncNote.ok ? '' : ' bad'}`);
-      const m = node('div');
-      m.textContent = syncNote.message;
-      note.appendChild(m);
+      note.appendChild(pfEl('div', null, syncNote.message));
       if (syncNote.details.length) {
         const ul = node('ul');
-        for (const d of syncNote.details) {
-          const li = node('li');
-          li.textContent = d;
-          ul.appendChild(li);
-        }
+        for (const d of syncNote.details) ul.appendChild(pfEl('li', null, d));
         note.appendChild(ul);
       }
-      syncBox.appendChild(note);
+      box.appendChild(note);
+    }
+  };
+  render();
+  return render;
+}
+
+/** The fields the provider's type needs (connection, secret, options) and its model names. */
+function providerTypeFields(box, draft, { isNew, secret, rerender }) {
+  box.innerHTML = '';
+  if (draft.type === 'claude-ai') providerSignIn(box, draft, isNew);
+  for (const spec of PROVIDER_FIELDS[draft.type] || []) {
+    if (spec.secret) {
+      providerSecretField(box, spec, draft, secret);
+    } else if (spec.check) {
+      pfField(box, spec.label, pfCheckbox(draft.fields[spec.key], (on) => (draft.fields[spec.key] = on)));
+    } else {
+      // A `top` value belongs to the provider itself rather than its fields.
+      const target = spec.top ? draft : draft.fields;
+      const i = spec.area ? node('textarea', 'input') : pfText(target[spec.key], spec.placeholder);
+      if (spec.area) {
+        i.rows = 2;
+        i.placeholder = spec.placeholder;
+        i.value = target[spec.key] || '';
+      }
+      i.addEventListener('input', () => (target[spec.key] = i.value));
+      pfField(box, spec.label, i);
     }
   }
-  renderSync();
+  if (draft.type !== 'claude-ai') providerModelNames(box, draft, rerender);
+}
 
-  const typeBox = node('div', 'pf-type');
-  form.appendChild(typeBox);
+/** A subscription signs in through the CLI's own login, in a terminal. */
+function providerSignIn(box, draft, isNew) {
+  const where = IS_MAC ? 'Terminal' : 'a terminal window';
+  const p = pfEl('p', 'pf-hint', `Uses the Claude Code login stored in the chat folder. Sign in once in ${where}.`);
+  box.appendChild(p);
+  if (isNew) return;
+  const signIn = pfEl('button', 'btn btn-sm', 'Sign in…');
+  signIn.addEventListener('click', async () => {
+    const r = await bridge.providerSignIn({ id: draft.id });
+    if (r.ok) p.textContent = `Opened ${where}: ${r.command}. Come back once it says you are signed in.`;
+  });
+  box.appendChild(signIn);
+}
 
-  function renderTypeFields() {
-    typeBox.innerHTML = '';
-    const into = (labelText, input, hint) => {
-      const wrap = node('label', 'pf-field');
-      const l = node('span', 'pf-label');
-      l.textContent = labelText;
-      wrap.append(l, input);
-      if (hint) {
-        const hh = node('span', 'pf-hint');
-        hh.textContent = hint;
-        wrap.appendChild(hh);
-      }
-      typeBox.appendChild(wrap);
-    };
-    if (draft.type === 'claude-ai') {
-      const p = node('p', 'pf-hint');
-      p.textContent = `Uses the Claude Code login stored in the history folder. Sign in once in ${IS_MAC ? 'Terminal' : 'a terminal window'}.`;
-      typeBox.appendChild(p);
-      if (!isNew) {
-        const signIn = node('button', 'btn btn-sm');
-        signIn.textContent = 'Sign in…';
-        signIn.addEventListener('click', async () => {
-          const r = await bridge.providerSignIn({ id: draft.id });
-          if (r.ok) p.textContent = `Opened ${IS_MAC ? 'Terminal' : 'a terminal window'}: ${r.command}. Come back once it says you are signed in.`;
-        });
-        typeBox.appendChild(signIn);
-      }
+/** An API key or token: never shown, only replaced or removed. */
+function providerSecretField(box, spec, draft, secret) {
+  const i = pfText('', draft.hasStoredSecret ? '•••••• stored — leave empty to keep' : spec.placeholder, 'password');
+  i.autocomplete = 'off';
+  i.addEventListener('input', () => (secret.value = i.value));
+  pfField(box, spec.label, i);
+  if (draft.hasStoredSecret) pfField(box, 'Remove the stored secret', pfCheckbox(false, (on) => (secret.clear = on)));
+}
+
+/** Model names, filled one by one or all at once from a pattern. */
+function providerModelNames(box, draft, rerender) {
+  const models = node('details', 'pf-models');
+  models.appendChild(pfEl('summary', null, 'Model names (optional)'));
+  // Gateways and clouds rename models (a vendor prefix, a version suffix).
+  // A pattern fills all three tiers at once from the current Claude ids.
+  const patternWrap = node('div', 'pf-pattern');
+  const pattern = pfText('', 'e.g. myvendor-{model}  or  {model}-v1');
+  const fill = pfEl('button', 'btn btn-sm', 'Fill');
+  const preview = node('span', 'pf-hint');
+  const show = () => {
+    const p = pattern.value.trim();
+    preview.textContent = p.includes('{model}')
+      ? `Sonnet → ${p.replace('{model}', CURRENT_MODEL_IDS.sonnet)}`
+      : 'Use {model} where the Claude model id goes, e.g. claude-sonnet-5-5.';
+  };
+  pattern.addEventListener('input', show);
+  fill.addEventListener('click', (e) => {
+    e.preventDefault();
+    const p = pattern.value.trim();
+    if (!p.includes('{model}')) return show();
+    for (const tier of ['opus', 'sonnet', 'haiku']) {
+      // Keep a context marker such as [1m] that was on the old name.
+      const marker = /\[[^\]]+\]$/.exec(draft.fields[`${tier}Model`] || '')?.[0] || '';
+      draft.fields[`${tier}Model`] = p.replace('{model}', CURRENT_MODEL_IDS[tier]) + marker;
     }
-    for (const spec of PROVIDER_FIELDS[draft.type] || []) {
-      if (spec.secret) {
-        const i = text('', draft.hasStoredSecret ? '•••••• stored — leave empty to keep' : spec.placeholder, 'password');
-        i.autocomplete = 'off';
-        i.addEventListener('input', () => (secret = i.value));
-        into(spec.label, i);
-        if (draft.hasStoredSecret) {
-          const c = node('input');
-          c.type = 'checkbox';
-          c.addEventListener('change', () => (clearSecret = c.checked));
-          into('Remove the stored secret', c);
-        }
-      } else if (spec.check) {
-        const c = node('input');
-        c.type = 'checkbox';
-        c.checked = Boolean(draft.fields[spec.key]);
-        c.addEventListener('change', () => (draft.fields[spec.key] = c.checked));
-        into(spec.label, c);
-      } else if (spec.top) {
-        const i = text(draft[spec.key], spec.placeholder);
-        i.addEventListener('input', () => (draft[spec.key] = i.value));
-        into(spec.label, i);
-      } else {
-        const i = spec.area ? node('textarea', 'input') : text('', spec.placeholder);
-        if (spec.area) {
-          i.rows = 2;
-          i.placeholder = spec.placeholder;
-        }
-        i.value = draft.fields[spec.key] || '';
-        i.addEventListener('input', () => (draft.fields[spec.key] = i.value));
-        into(spec.label, i);
-      }
-    }
-    if (draft.type !== 'claude-ai') {
-      const models = node('details', 'pf-models');
-      const s = node('summary');
-      s.textContent = 'Model names (optional)';
-      models.appendChild(s);
-      // Gateways and clouds rename models (a vendor prefix, a version suffix).
-      // A pattern fills all three tiers at once from the current Claude ids.
-      const patternWrap = node('div', 'pf-pattern');
-      const pattern = text('', 'e.g. myvendor-{model}  or  {model}-v1');
-      const fill = node('button', 'btn btn-sm');
-      fill.textContent = 'Fill';
-      const preview = node('span', 'pf-hint');
-      const show = () => {
-        const p = pattern.value.trim();
-        preview.textContent = p.includes('{model}')
-          ? `Sonnet → ${p.replace('{model}', CURRENT_MODEL_IDS.sonnet)}`
-          : 'Use {model} where the Claude model id goes, e.g. claude-sonnet-5-5.';
-      };
-      pattern.addEventListener('input', show);
-      fill.addEventListener('click', (e) => {
-        e.preventDefault();
-        const p = pattern.value.trim();
-        if (!p.includes('{model}')) return show();
-        for (const tier of ['opus', 'sonnet', 'haiku']) {
-          // Keep a context marker such as [1m] that was on the old name.
-          const marker = /\[[^\]]+\]$/.exec(draft.fields[`${tier}Model`] || '')?.[0] || '';
-          draft.fields[`${tier}Model`] = p.replace('{model}', CURRENT_MODEL_IDS[tier]) + marker;
-        }
-        if (!draft.fields.model) draft.fields.model = draft.fields.sonnetModel;
-        renderTypeFields();
-      });
-      show();
-      const pl = node('span', 'pf-label');
-      pl.textContent = 'Name pattern';
-      const row = node('div', 'pf-row');
-      row.append(pattern, fill);
-      patternWrap.append(pl, row, preview);
-      models.appendChild(patternWrap);
-      for (const spec of MODEL_FIELDS) {
-        const wrap = node('label', 'pf-field');
-        const l = node('span', 'pf-label');
-        l.textContent = spec.label;
-        const i = text(draft.fields[spec.key], spec.placeholder || '');
-        i.addEventListener('input', () => (draft.fields[spec.key] = i.value));
-        wrap.append(l, i);
-        models.appendChild(wrap);
-      }
-      if (MODEL_FIELDS.some((m) => draft.fields[m.key])) models.open = true;
-      typeBox.appendChild(models);
-    }
+    if (!draft.fields.model) draft.fields.model = draft.fields.sonnetModel;
+    rerender();
+  });
+  show();
+  const row = node('div', 'pf-row');
+  row.append(pattern, fill);
+  patternWrap.append(pfEl('span', 'pf-label', 'Name pattern'), row, preview);
+  models.appendChild(patternWrap);
+  for (const spec of MODEL_FIELDS) {
+    const i = pfField(models, spec.label, pfText(draft.fields[spec.key], spec.placeholder || ''));
+    i.addEventListener('input', () => (draft.fields[spec.key] = i.value));
   }
-  renderTypeFields();
+  if (MODEL_FIELDS.some((m) => draft.fields[m.key])) models.open = true;
+  box.appendChild(models);
+}
 
+/** Import, Delete and Save, with the line that reports their errors. */
+function providerFormActions(form, draft, { isNew, secret, onSaved, rerender }) {
   const error = node('div', 'pf-error');
-  const actions = node('div', 'pf-actions');
-  const importBtn = node('button', 'btn btn-ghost btn-sm');
-  importBtn.textContent = 'Import from env file…';
+  const importBtn = pfEl('button', 'btn btn-ghost btn-sm', 'Import settings from a file…');
   importBtn.title = 'Fill fields from a KEY=VALUE file, such as an existing shell setup. Secrets in it are not read.';
   importBtn.addEventListener('click', async () => {
     const r = await bridge.importProviderEnv();
     if (!r.ok) return;
     Object.assign(draft.fields, r.fields);
     if (r.keychainItem && !draft.keychainItem) draft.keychainItem = r.keychainItem;
-    renderTypeFields();
+    rerender();
     error.textContent = `Filled ${Object.keys(r.fields).length} field(s). Check them, then save.`;
   });
-  const spacer = node('div', 'spacer');
-  const del = node('button', 'btn btn-ghost btn-sm danger');
-  del.textContent = 'Delete';
+  const del = pfEl('button', 'btn btn-ghost btn-sm danger', 'Delete');
   del.hidden = isNew;
   del.addEventListener('click', async () => {
-    const ok = await askConfirm(`Delete ${draft.label}?`, 'Its history folder and chats stay on disk; only this provider entry goes.', 'Delete provider');
+    const ok = await askConfirm(`Delete ${draft.label}?`, 'Its chat folder and chats stay on disk; only this provider entry goes.', 'Delete provider');
     if (!ok) return;
     const r = await bridge.deleteProvider({ id: draft.id });
     if (!r.ok) return (error.textContent = r.error);
     await reloadProfiles();
     openProviders();
   });
-  const save = node('button', 'btn btn-accent btn-sm');
-  save.textContent = isNew ? 'Add provider' : 'Save';
+  const save = pfEl('button', 'btn btn-accent btn-sm', isNew ? 'Add provider' : 'Save');
   save.addEventListener('click', async () => {
     const payload = {
       ...draft,
       sync: { mode: draft.sync.mode, parts: { ...draft.sync.parts } },
-      ...(clearSecret ? { secret: '' } : secret ? { secret } : {}),
+      ...(secret.clear ? { secret: '' } : secret.value ? { secret: secret.value } : {}),
     };
     delete payload.hasStoredSecret;
     delete payload.shareConnectors;
@@ -437,7 +408,8 @@ function renderProviderForm(form, provider, data, { onSaved, onClose }) {
       showResult(r.synced.message, extra || undefined);
     }
   });
-  actions.append(importBtn, spacer, del, save);
+  const actions = node('div', 'pf-actions');
+  actions.append(importBtn, node('div', 'spacer'), del, save);
   form.append(error, actions);
 }
 
@@ -474,26 +446,29 @@ async function reloadProfiles() {
 
 function renderProfileSwitch() {
   dom.profileSwitch.innerHTML = '';
-  for (const profile of state.profiles) {
-    const button = node('button');
-    button.textContent = profile.label;
-    if (profile.id === state.profileId) button.classList.add('active');
-    if (!profile.ok) {
-      button.classList.add('unavailable');
-      button.title = `${profile.reason}${profile.remedy ? '\n' + profile.remedy : ''}`;
-    } else {
-      button.title = `Config: ${tilde(profile.configDir)}`;
-    }
-    button.addEventListener('click', () => selectProfile(profile));
-    dom.profileSwitch.appendChild(button);
-  }
-  const manage = node('button', 'manage-providers');
-  manage.textContent = '⚙︎';
-  manage.title = `Set up providers${shortcutLabel('providers') ? ` (${shortcutLabel('providers')})` : ''}`;
-  manage.setAttribute('aria-label', 'Set up providers');
-  manage.addEventListener('click', () => openProviders(state.profileId));
-  dom.profileSwitch.appendChild(manage);
   const active = state.profiles.find((p) => p.id === state.profileId);
+  // One chip with the current provider; its menu lists every provider, then "Manage providers…".
+  const chip = node('button', 'chip provider-chip');
+  chip.type = 'button';
+  const name = node('span', 'provider-chip-name');
+  name.textContent = active ? active.label : 'No provider';
+  chip.append(name, icon('chevron-down', { size: 12 }));
+  chip.title = 'Provider for new chats';
+  chip.setAttribute('aria-haspopup', 'menu');
+  chip.addEventListener('click', () => {
+    const shortcut = shortcutLabel('providers');
+    openMenu(chip, [
+      { heading: 'Provider' },
+      ...state.profiles.map((profile) => ({
+        label: profile.label,
+        hint: profile.id === state.profileId ? 'Current' : profile.ok ? '' : 'Unavailable',
+        action: () => selectProfile(profile),
+      })),
+      'sep',
+      { label: 'Manage providers…', hint: shortcut || '', action: () => openProviders(state.profileId) },
+    ]);
+  });
+  dom.profileSwitch.appendChild(chip);
   dom.envBackend.textContent = active ? active.label : '';
 }
 

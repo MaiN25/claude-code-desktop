@@ -24,8 +24,9 @@
     { name: 'login', description: 'Sign in, or add or switch a provider', action: 'providers' },
     { name: 'mcp', description: 'Turn connectors on or off for this chat', action: 'connectors' },
     { name: 'model', description: 'Pick the model for this chat', action: 'model' },
+    { name: 'permissions', aliases: ['allowed-tools'], description: 'See and change permission rules', action: 'permissions' },
     { name: 'stats', description: 'Show spend, in the info panel', action: 'spend' },
-    { name: 'usage', description: 'Show spend, in the info panel', action: 'spend' },
+    { name: 'usage', description: 'Show plan usage and spend, in the info panel', action: 'usage' },
   ].map((c) => ({ argumentHint: '', aliases: [], ...c, builtin: true, app: true }));
 
   const lower = (s) => String(s || '').toLowerCase();
@@ -60,6 +61,27 @@
       out.push(c);
     }
     return [...out, ...app];
+  }
+
+  /** A description cut to its first line and sentence, at most `max` characters. */
+  function oneLine(text, max = 90) {
+    const first = String(text || '').replace(/\s+/g, ' ').trim();
+    const sentence = /^.*?[.!?](?=\s|$)/.exec(first)?.[0] || first;
+    return sentence.length > max ? `${sentence.slice(0, max - 1).trimEnd()}…` : sentence;
+  }
+
+  /** Names the popup never offers: internal `__*` workflows and entries Claude Code marks removed. */
+  const hidden = (c) => /^__/.test(c.name) || /^\(removed\)/i.test(c.description || '');
+
+  /**
+   * Matched commands as the popup lists them: internal and removed entries
+   * dropped, descriptions cut to one line, and grouped App, Built-in, Skills
+   * (the match order kept inside each group).
+   */
+  function groupCommands(list) {
+    const rows = (list || []).filter((c) => !hidden(c)).map((c) => ({ ...c, description: oneLine(c.description) }));
+    const of = (c) => (c.app ? 'App' : c.builtin ? 'Built-in' : 'Skills');
+    return ['App', 'Built-in', 'Skills'].map((group) => ({ group, items: rows.filter((c) => of(c) === group) })).filter((g) => g.items.length);
   }
 
   /**
@@ -128,5 +150,5 @@
     return command ? { ...command, args: parsed.args } : null;
   }
 
-  return { APP_COMMANDS, mergeCommands, slashQuery, matchCommands, complete, parseSlash, appCommandFor };
+  return { APP_COMMANDS, oneLine, groupCommands, mergeCommands, slashQuery, matchCommands, complete, parseSlash, appCommandFor };
 });

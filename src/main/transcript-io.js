@@ -61,6 +61,29 @@ async function eachLine(file, fn, { stop } = {}) {
 }
 
 /**
+ * Call `fn` with each JSON entry of a transcript, in order. A line that does
+ * not parse (the last one may be half-written) is skipped. `mustInclude`, a
+ * string or a predicate on the raw line, rejects lines before parsing them,
+ * which is most of the cost when few lines can matter. `stop` is as eachLine's.
+ * @param {string} file
+ * @param {(entry: object) => void} fn
+ * @param {{ mustInclude?: string | ((line: string) => boolean), stop?: () => boolean }} [options]
+ */
+function eachEntry(file, fn, { mustInclude, stop } = {}) {
+  const wanted = typeof mustInclude === 'function' ? mustInclude : mustInclude ? (line) => line.includes(mustInclude) : null;
+  return eachLine(file, (line) => {
+    if (!line || (wanted && !wanted(line))) return;
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (entry && typeof entry === 'object') fn(entry);
+  }, { stop });
+}
+
+/**
  * Every transcript in a config folder: sessionId -> file. Only the top level
  * of each project folder; sub-agent transcripts sit in folders below it.
  * @param {string} configDir
@@ -110,4 +133,4 @@ function transcriptFile(configDir, sessionId) {
   return index.get(sessionId) || null;
 }
 
-module.exports = { blocksOf, toolResultText, eachLine, transcriptIndex, transcriptFile };
+module.exports = { blocksOf, toolResultText, eachLine, eachEntry, transcriptIndex, transcriptFile };

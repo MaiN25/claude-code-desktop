@@ -10,32 +10,24 @@
  */
 
 const path = require('node:path');
-const { readJson, writeJson } = require('./json-file');
+const { cachedJson } = require('./json-file');
 const { dataDir } = require('./platform');
+const Shortcuts = require('../renderer/shortcuts');
 
 const PREFS_FILE = () => path.join(dataDir(), 'prefs.json');
 
-let cache = null;
+const store = cachedJson(PREFS_FILE, () => ({}), {
+  valid: (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v),
+  moveAsideIfBroken: true,
+  indent: 2,
+  onWriteError: (err) => console.error('[prefs] save failed:', err.message),
+});
 
 /** Every pref, read once. */
-function loadPrefs() {
-  if (cache) return cache;
-  const parsed = readJson(PREFS_FILE(), {}, { moveAsideIfBroken: true });
-  cache = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  return cache;
-}
+const loadPrefs = () => store.get();
 
 /** Merge a patch and write the prefs whole. Returns all of them. */
-function savePrefs(patch) {
-  const next = { ...loadPrefs(), ...patch };
-  cache = next;
-  try {
-    writeJson(PREFS_FILE(), next, { indent: 2 });
-  } catch (err) {
-    console.error('[prefs] save failed:', err.message);
-  }
-  return next;
-}
+const savePrefs = (patch) => store.update((all) => ({ ...all, ...patch }));
 
 /**
  * Cost settings, with their defaults. compactAt null keeps Claude Code's own
@@ -59,4 +51,109 @@ function costPrefs(prefs) {
   };
 }
 
-module.exports = { loadPrefs, savePrefs, costPrefs };
+const objectOr = (value, fallback) => (value && typeof value === 'object' ? value : fallback);
+
+/**
+ * The prefs the renderer starts with, each with its default. Anything that
+ * needs more than the prefs themselves (profiles, a folder that must still
+ * exist) is added by the caller.
+ * @param {object} prefs  as loadPrefs returns them
+ */
+function rendererPrefs(prefs) {
+  return {
+    model: prefs.model || null,
+    // Medium unless chosen otherwise: most chat turns do not need deep thinking.
+    effort: 'effort' in prefs ? prefs.effort : 'medium',
+    ...costPrefs(prefs),
+    chatModels: objectOr(prefs.chatModels, {}),
+    chatTools: objectOr(prefs.chatTools, {}),
+    lastProfile: prefs.lastProfile || null,
+    sidebarHidden: Boolean(prefs.sidebarHidden),
+    panelHidden: Boolean(prefs.panelHidden),
+    sidebarMode: prefs.sidebarMode || 'recent',
+    collapsedProjects: prefs.collapsedProjects || [],
+    collapsedParents: prefs.collapsedParents || [],
+    groups: Array.isArray(prefs.groups) ? prefs.groups : [],
+    showArchived: Boolean(prefs.showArchived),
+    openRows: prefs.openRows || [],
+    archived: prefs.archived || [],
+    pinned: prefs.pinned || [],
+    forks: objectOr(prefs.forks, {}),
+    shortcuts: Shortcuts.sanitizeOverrides(prefs.shortcuts),
+    mcpOff: objectOr(prefs.mcpOff, {}),
+    spend: objectOr(prefs.spend, {}),
+    desktopArchiveSeen: prefs.desktopArchiveSeen || [],
+    desktopGroupsSeen: prefs.desktopGroupsSeen || [],
+    archiveDecisions: prefs.archiveDecisions || {},
+    sidebarWidth: prefs.sidebarWidth || null,
+    panelWidth: prefs.panelWidth || null,
+    theme: prefs.theme || 'system',
+    keepAwake: Boolean(prefs.keepAwake),
+  };
+}
+
+const isString = (v) => typeof v === 'string';
+const isStringOrNull = (v) => v === null || isString(v);
+const isBoolean = (v) => typeof v === 'boolean';
+const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
+const isNumberOrNull = (v) => v === null || isNumber(v);
+const isList = Array.isArray;
+const isMap = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+/** The prefs the renderer may write, each with the shape it must have. */
+const RENDERER_PREFS = {
+  model: isStringOrNull,
+  effort: isStringOrNull,
+  compactAt: isNumberOrNull,
+  subagentModel: isString,
+  autoReview: isString,
+  topicCheck: isString,
+  coldCompact: isBoolean,
+  permissionMode: isString,
+  subagentsWait: isBoolean,
+  subagentUse: isString,
+  keepIdle: isString,
+  chatModels: isMap,
+  chatTools: isMap,
+  lastProfile: isString,
+  lastCwd: isString,
+  sidebarHidden: isBoolean,
+  panelHidden: isBoolean,
+  sidebarMode: isString,
+  collapsedProjects: isList,
+  collapsedParents: isList,
+  groups: isList,
+  showArchived: isBoolean,
+  openRows: isList,
+  archived: isList,
+  pinned: isList,
+  forks: isMap,
+  shortcuts: isMap,
+  mcpOff: isMap,
+  spend: isMap,
+  desktopArchiveSeen: isList,
+  desktopGroupsSeen: isList,
+  archiveDecisions: isMap,
+  // null before a pane was ever resized.
+  sidebarWidth: isNumberOrNull,
+  panelWidth: isNumberOrNull,
+  theme: isString,
+  keepAwake: isBoolean,
+};
+
+/**
+ * Why the renderer may not write `patch`, or null when it may: every key must
+ * be one it writes, with a value of the right type.
+ * @param {object} patch
+ * @returns {string|null}
+ */
+function rendererPatchProblem(patch) {
+  for (const [key, value] of Object.entries(patch)) {
+    const check = Object.hasOwn(RENDERER_PREFS, key) ? RENDERER_PREFS[key] : null;
+    if (!check) return `"${key}" is not a setting the app can change.`;
+    if (!check(value)) return `"${key}" has the wrong type of value.`;
+  }
+  return null;
+}
+
+module.exports = { loadPrefs, savePrefs, costPrefs, rendererPrefs, rendererPatchProblem };

@@ -153,3 +153,83 @@ test('isClaimed walks up the parent links to a grouped chat, and survives a loop
   assert.equal(G.isClaimed('x', grouped, parentOf), false);
   assert.equal(G.isClaimed('lone', grouped, parentOf), false);
 });
+
+/* --------------------------- mergeDesktopGroups --------------------------- */
+
+const merge = (groups, incoming, { keys = {}, seen = new Set() } = {}) => {
+  let n = 0;
+  const result = G.mergeDesktopGroups(groups, incoming, {
+    keyOf: new Map(Object.entries(keys)),
+    seen,
+    newId: () => `new${++n}`,
+  });
+  return { ...result, seen };
+};
+
+test('mergeDesktopGroups imports a new Desktop group with the chats it can see', () => {
+  const { groups, added, toppedUp, seen } = merge([], [{ id: 'd1', name: 'Work', sessionIds: ['s1', 's2', 'gone'] }], {
+    keys: { s1: 'p:s1', s2: 'p:s2' },
+  });
+  assert.deepStrictEqual(groups, [{ id: 'new1', name: 'Work', parentId: null, sessions: ['p:s1', 'p:s2'], fromDesktop: 'd1' }]);
+  assert.strictEqual(added, 1);
+  assert.strictEqual(toppedUp, 0);
+  assert.deepStrictEqual([...seen], ['d1']);
+});
+
+test('mergeDesktopGroups leaves chats already filed where they are', () => {
+  const mine = g('a', 'Mine', null, ['p:s1']);
+  const { groups } = merge([mine], [{ id: 'd1', name: 'Work', sessionIds: ['s1', 's2'] }], { keys: { s1: 'p:s1', s2: 'p:s2' } });
+  assert.deepStrictEqual(mine.sessions, ['p:s1']);
+  assert.deepStrictEqual(groups[1].sessions, ['p:s2']);
+});
+
+test('mergeDesktopGroups does not recreate a group deleted here', () => {
+  const { groups, added } = merge([], [{ id: 'd1', name: 'Work', sessionIds: ['s1'] }], {
+    keys: { s1: 'p:s1' },
+    seen: new Set(['d1']),
+  });
+  assert.deepStrictEqual(groups, []);
+  assert.strictEqual(added, 0);
+});
+
+test('mergeDesktopGroups marks an empty group seen without creating it', () => {
+  const { groups, seen } = merge([], [{ id: 'd1', name: 'Work', sessionIds: ['nowhere'] }]);
+  assert.deepStrictEqual(groups, []);
+  assert.ok(seen.has('d1'));
+});
+
+test('mergeDesktopGroups tops up an imported group with newly visible chats', () => {
+  const imported = { ...g('a', 'Work', null, ['p:s1']), fromDesktop: 'd1' };
+  const { groups, added, toppedUp } = merge([imported], [{ id: 'd1', name: 'Work', sessionIds: ['s1', 's2'] }], {
+    keys: { s1: 'p:s1', s2: 'p:s2' },
+    seen: new Set(['d1']),
+  });
+  assert.strictEqual(groups.length, 1);
+  assert.deepStrictEqual(imported.sessions, ['p:s1', 'p:s2']);
+  assert.strictEqual(added, 0);
+  assert.strictEqual(toppedUp, 1);
+});
+
+test('mergeDesktopGroups links a same-named top-level group made here', () => {
+  const mine = g('a', ' work ', null, []);
+  const { groups, toppedUp, seen } = merge([mine], [{ id: 'd1', name: 'Work', sessionIds: ['s1'] }], { keys: { s1: 'p:s1' } });
+  assert.strictEqual(groups.length, 1);
+  assert.deepStrictEqual(mine.desktopIds, ['d1']);
+  assert.strictEqual(mine.fromDesktop, 'd1');
+  assert.deepStrictEqual(mine.sessions, ['p:s1']);
+  assert.strictEqual(toppedUp, 2, 'the link and the chat');
+  assert.ok(seen.has('d1'));
+});
+
+test('mergeDesktopGroups folds same-named siblings into the one made here', () => {
+  const imported = { ...g('b', 'Work', null, ['p:s2']), fromDesktop: 'd2' };
+  const mine = g('a', 'work', null, ['p:s1']);
+  const child = g('c', 'Sub', 'b');
+  const { groups, toppedUp } = merge([imported, mine, child], []);
+  assert.deepStrictEqual(groups.map((x) => x.id), ['a', 'c']);
+  assert.deepStrictEqual(mine.sessions, ['p:s1', 'p:s2']);
+  assert.deepStrictEqual(mine.desktopIds, ['d2']);
+  assert.strictEqual(mine.fromDesktop, 'd2');
+  assert.strictEqual(child.parentId, 'a');
+  assert.strictEqual(toppedUp, 1);
+});

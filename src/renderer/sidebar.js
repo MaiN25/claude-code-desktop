@@ -37,12 +37,14 @@ const inSubtree = (maybe, group) => Groups.inSubtree(state.groups, maybe, group)
 /** Chats filed into a group or anywhere beneath it. */
 const subtreeKeys = (group) => Groups.subtreeKeys(state.groups, group);
 
+const newGroupId = () => `g_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
 async function createGroup({ parentId = null, withKey = null } = {}) {
   const parent = parentId ? groupById(parentId) : null;
   const name = await askName(parent ? `New subgroup in "${parent.name}"` : 'New group', '', 'Create');
   if (!name) return;
   const group = {
-    id: `g_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    id: newGroupId(),
     name,
     parentId: parent ? parent.id : null,
     sessions: withKey ? [withKey] : [],
@@ -122,7 +124,7 @@ async function groupFromProject(project) {
   if (!name) return;
   const keys = project.sessions.map(sessionKey);
   const group = {
-    id: `g_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    id: newGroupId(),
     name,
     parentId: null,
     sessions: keys,
@@ -147,80 +149,13 @@ async function importDesktopGroups() {
   const result = await bridge.desktopGroups();
   if (!result?.ok || !result.groups.length) return;
 
-  const byId = new Map();
-  for (const session of state.sessions) byId.set(session.sessionId, sessionKey(session));
-
-  // A Desktop group with the same name as one made here is the same group:
-  // fold the imported copy into it instead of showing the name twice.
-  const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
-  // Claude Desktop can itself hold two groups with one name (one per
-  // workspace), so every same-named group at the same level becomes one here,
-  // fed by all of its Desktop sources. A group made here is the one kept.
-  const desktopIdsOf = (g) => [...new Set([...(g.desktopIds || []), ...(g.fromDesktop ? [g.fromDesktop] : [])])];
-  let merged = 0;
-  for (const group of [...state.groups]) {
-    if (!state.groups.includes(group)) continue;
-    const twins = state.groups.filter((g) => (g.parentId || null) === (group.parentId || null) && sameName(g.name, group.name));
-    if (twins.length < 2) continue;
-    const keep = twins.find((g) => !g.fromDesktop) || twins[0];
-    const ids = new Set(desktopIdsOf(keep));
-    for (const twin of twins) {
-      if (twin === keep) continue;
-      for (const key of twin.sessions) if (!keep.sessions.includes(key)) keep.sessions.push(key);
-      for (const child of state.groups) if (child.parentId === twin.id) child.parentId = keep.id;
-      for (const id of desktopIdsOf(twin)) ids.add(id);
-      state.groups = state.groups.filter((g) => g !== twin);
-      merged += 1;
-    }
-    keep.desktopIds = [...ids];
-    keep.fromDesktop = keep.desktopIds[0] || null;
-  }
-
-  const taken = new Set(state.groups.flatMap((g) => g.sessions));
-
-  let added = 0;
-  let toppedUp = merged;
-  for (const incoming of result.groups) {
-    // Only chats this app can currently see can be placed, and the listing is
-    // capped, so a member can be missing on one launch and present on the
-    // next. An already-imported group is therefore topped up rather than
-    // treated as finished.
-    const keys = incoming.sessionIds
-      .map((id) => byId.get(id))
-      .filter((key) => key && !taken.has(key));
-    let mine = state.groups.find((g) => desktopIdsOf(g).includes(incoming.id));
-    if (!mine) {
-      mine = state.groups.find((g) => !g.parentId && sameName(g.name, incoming.name)) || null;
-      if (mine) {
-        mine.desktopIds = [...desktopIdsOf(mine), incoming.id];
-        mine.fromDesktop = mine.desktopIds[0];
-        state.desktopGroupsSeen.add(incoming.id);
-        toppedUp += 1; // the link itself is worth saving
-      }
-    }
-
-    if (mine) {
-      const fresh = keys.filter((key) => !mine.sessions.includes(key));
-      if (!fresh.length) continue;
-      mine.sessions.push(...fresh);
-      for (const key of fresh) taken.add(key);
-      toppedUp += fresh.length;
-      continue;
-    }
-    // Seen before but gone: the group was deleted here, so leave it deleted.
-    if (state.desktopGroupsSeen.has(incoming.id)) continue;
-    state.desktopGroupsSeen.add(incoming.id);
-    if (!keys.length) continue;
-    state.groups.push({
-      id: `g_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
-      name: incoming.name,
-      parentId: null,
-      sessions: keys,
-      fromDesktop: incoming.id,
-    });
-    for (const key of keys) taken.add(key);
-    added += 1;
-  }
+  const keyOf = new Map(state.sessions.map((session) => [session.sessionId, sessionKey(session)]));
+  const { groups, added, toppedUp } = Groups.mergeDesktopGroups(state.groups, result.groups, {
+    keyOf,
+    seen: state.desktopGroupsSeen,
+    newId: newGroupId,
+  });
+  state.groups = groups;
 
   await bridge.setPrefs({ desktopGroupsSeen: [...state.desktopGroupsSeen] });
   if (!added && !toppedUp) return;
@@ -279,6 +214,29 @@ async function ungroup(key) {
 
 /* ------------------------------ rendering ------------------------------ */
 
+/** "1 branch", "3 branches": copies of a chat up to a message, listed under it. */
+const branchesLabel = (n) => `${n} ${n === 1 ? 'branch' : 'branches'}`;
+
+/** Initials of the provider's name, for the row badge (the full name is its tooltip). */
+const rowBadge = (id) => String(providerLabel(id)).replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?';
+
+let sidebarChromeDone = false;
+/** One-time icons for the sidebar's fixed buttons, drawn from the shared set. */
+function setupSidebarChrome() {
+  if (sidebarChromeDone) return;
+  sidebarChromeDone = true;
+  const put = (id, name, size) => {
+    const target = el(id);
+    if (target) target.replaceChildren(icon(name, { size }));
+  };
+  put('new-group', 'folder-plus', 15);
+  put('refresh-sessions', 'refresh', 14);
+  const plus = document.querySelector('#new-chat .nav-glyph');
+  if (plus) plus.replaceChildren(icon('plus', { size: 16 }));
+  const search = document.querySelector('.search-row .nav-glyph');
+  if (search) search.replaceChildren(icon('search', { size: 15 }));
+}
+
 function sessionItem(session, { showProject = true, childCount = 0 } = {}) {
   const item = node('button', 'session-item');
   item.dataset.sessionKey = sessionKey(session);
@@ -290,9 +248,14 @@ function sessionItem(session, { showProject = true, childCount = 0 } = {}) {
   title.textContent = session.title;
 
   const meta = node('span', 'session-meta');
-  const pill = node('span', `pill ${session.profileId}`);
-  pill.textContent = providerBadge(session.profileId);
-  meta.appendChild(pill);
+  // With one provider the badge says nothing, so it is only drawn for two or more.
+  if (state.profiles.length > 1) {
+    const pill = node('span', 'pill');
+    pill.dataset.provider = session.profileId;
+    pill.textContent = rowBadge(session.profileId);
+    pill.title = `Provider: ${providerLabel(session.profileId)}`;
+    meta.appendChild(pill);
+  }
 
   const status = state.liveStatus.get(sessionKey(session));
   if (status) {
@@ -318,14 +281,14 @@ function sessionItem(session, { showProject = true, childCount = 0 } = {}) {
   if (session.legs > 1) {
     const badge = node('span', 'leg-count');
     badge.textContent = `${session.legs}×`;
-    badge.title = `One chat across ${session.legs} sessions (compacted or resumed)`;
+    badge.title = `Continued ${session.legs} times (compacted or resumed)`;
     meta.appendChild(badge);
   }
 
   if (childCount) {
     const badge = node('span', 'child-count');
     badge.textContent = String(childCount);
-    badge.title = `${plural(childCount, 'session')} started from this one`;
+    badge.title = `${branchesLabel(childCount)} of this chat`;
     meta.appendChild(badge);
   }
 
@@ -341,10 +304,10 @@ function sessionItem(session, { showProject = true, childCount = 0 } = {}) {
     session.title,
     tilde(session.cwd),
     providerLabel(session.profileId),
-    group ? `group: ${group.name}` : null,
+    group ? `Group: ${group.name}` : null,
     session.aiSummary || null,
-    session.legs > 1 ? `one chat across ${session.legs} sessions` : null,
-    childCount ? plural(childCount, 'linked session') : null,
+    session.legs > 1 ? `Continued ${session.legs} times (compacted or resumed)` : null,
+    childCount ? branchesLabel(childCount) : null,
   ]
     .filter(Boolean)
     .join('\n');
@@ -388,7 +351,7 @@ function sessionMenuItems(session) {
     action: () => setArchived([key], !archived),
   });
   items.push({
-    label: 'Done (archive and compress)…',
+    label: 'Archive and compress…',
     action: () => markDone([session]),
   });
   items.push({
@@ -419,10 +382,14 @@ function sessionMenuItems(session) {
     },
   });
   items.push({
-    label: 'Delete chat',
+    label: 'Delete chat…',
     danger: true,
     action: async () => {
-      const ok = await askConfirm('Delete this chat?', session.title, 'Delete chat');
+      const ok = await askConfirm(
+        'Delete this chat?',
+        `"${session.title}" and its history are deleted from this computer. This cannot be undone. To keep it but hide it, use Archive chat instead.`,
+        'Delete chat',
+      );
       if (!ok) return;
       // A parked copy (running in the background, or kept idle) would keep its
       // CLI writing to the transcript being deleted: close it first.
@@ -458,9 +425,15 @@ function renderSessionNode(session, container, { showProject = true, nest = true
   const collapsed = state.collapsedParents.has(key);
 
   const row = node('div', 'session-row');
-  const caret = node('button', `session-caret${children.length ? '' : ' leaf'}`);
-  caret.textContent = children.length ? (collapsed ? '▸' : '▾') : '·';
-  if (children.length) caret.title = collapsed ? 'Show linked sessions' : 'Hide linked sessions';
+  const caret = node('button', `session-caret${children.length ? '' : ' leaf'}${children.length && !collapsed ? ' open' : ''}`, children.length ? CARET_SVG : '');
+  if (children.length) {
+    caret.title = collapsed ? 'Show branches' : 'Hide branches';
+    caret.setAttribute('aria-label', caret.title);
+    caret.setAttribute('aria-expanded', String(!collapsed));
+  } else {
+    caret.tabIndex = -1;
+    caret.setAttribute('aria-hidden', 'true');
+  }
 
   const menuBtn = attachMenu(row, () => sessionMenuItems(session), 'Chat options');
   row.append(caret, sessionItem(session, { showProject, childCount: children.length }), menuBtn);
@@ -477,8 +450,10 @@ function renderSessionNode(session, container, { showProject = true, nest = true
     e.stopPropagation();
     const nowCollapsed = !kids.hidden;
     kids.hidden = nowCollapsed;
-    caret.textContent = nowCollapsed ? '▸' : '▾';
-    caret.title = nowCollapsed ? 'Show linked sessions' : 'Hide linked sessions';
+    caret.classList.toggle('open', !nowCollapsed);
+    caret.title = nowCollapsed ? 'Show branches' : 'Hide branches';
+    caret.setAttribute('aria-label', caret.title);
+    caret.setAttribute('aria-expanded', String(!nowCollapsed));
     if (nowCollapsed) state.collapsedParents.add(key);
     else state.collapsedParents.delete(key);
     bridge.setPrefs({ collapsedParents: [...state.collapsedParents] });
@@ -516,10 +491,8 @@ async function setPinned(key, pinned) {
 }
 
 /**
- * The default sidebar, laid out the way Claude Desktop's is: Pinned first, then
- * your groups as sections that open in place, then everything else by day.
- * Groups and pins live in this app's own prefs, so this works on any machine,
- * with or without Claude Desktop installed.
+ * The Recent view: Pinned first, then every chat by day. Groups and folders
+ * have their own views, so they are not drawn here as well.
  */
 function renderSessionsByDate(list, { flat = false } = {}) {
   if (!flat) {
@@ -529,35 +502,7 @@ function renderSessionsByDate(list, { flat = false } = {}) {
       for (const session of pinned) renderSessionNode(session, dom.sessionList, { nest: false });
     }
 
-    const roots = childGroups(null);
-    const filed = new Set();
-    let sectioned = false;
-    for (const group of roots) {
-      const keys = new Set(subtreeKeys(group));
-      const members = list.filter((s) => keys.has(sessionKey(s)) && !isPinned(s)).sort(byRecent);
-      for (const s of members) filed.add(sessionKey(s));
-      if (!sectioned) {
-        sectionHeader('Groups');
-        sectioned = true;
-      }
-      const { row } = treeRow(dom.sessionList, {
-        label: group.name,
-        count: members.length,
-        when: latestOf(members),
-        openKey: `g:${group.id}`,
-        onMenu: () => groupMenuItems(group),
-        renderBody: (body) => {
-          if (!members.length) {
-            const empty = node('div', 'tree-empty muted small');
-            empty.textContent = 'Drag chats here';
-            body.appendChild(empty);
-          }
-          renderLimited(body, members, (session, target) => renderSessionNode(session, target, { nest: false }));
-        },
-      });
-      dropTarget(row, { onSession: (key) => addToGroup(group, key) });
-    }
-    list = list.filter((s) => !isPinned(s) && !filed.has(sessionKey(s)));
+    list = list.filter((s) => !isPinned(s));
   }
 
   let group = null;
@@ -574,53 +519,33 @@ function renderSessionsByDate(list, { flat = false } = {}) {
 }
 
 function renderSessionsByProject(list, { flat = false } = {}) {
-  const groups = new Map();
-  for (const session of list) {
-    const key = projectRootOf(session.cwd) || Groups.NO_FOLDER;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(session);
-  }
-  const ordered = [...groups.entries()].sort(
-    (a, b) => Math.max(...b[1].map((s) => s.lastModified)) - Math.max(...a[1].map((s) => s.lastModified)),
-  );
-
-  for (const [root, sessions] of ordered) {
-    const collapsed = state.collapsedProjects.has(root);
-    const wrap = node('div', 'project-group');
-
-    const head = node('button', 'project-head');
-    const caret = node('span', 'project-caret');
-    caret.textContent = collapsed ? '▸' : '▾';
-    const name = node('span', 'project-name');
-    name.textContent = root === Groups.NO_FOLDER ? root : baseName(root) || root;
-    const count = node('span', 'project-count');
-    count.textContent = String(sessions.length);
-    head.append(caret, name, count);
-    head.title = tilde(root);
-
-
-    const body = node('div', 'project-body');
-    body.hidden = collapsed;
-    const path = node('div', 'project-path');
-    path.textContent = tilde(root);
-    body.appendChild(path);
-    const roots = flat ? sessions : rootsWithin(sessions);
-    const within = new Set(sessions.map(sessionKey));
-    for (const session of roots.sort((a, b) => b.lastModified - a.lastModified)) {
-      renderSessionNode(session, body, { showProject: false, nest: !flat, within });
+  // The same row as a group: chevron, name, last activity, count, menu. Pinned
+  // chats stay in their own section above, as in the other views.
+  if (!flat) {
+    const pinned = list.filter(isPinned).sort(byRecent);
+    if (pinned.length) {
+      sectionHeader('Pinned');
+      for (const session of pinned) renderSessionNode(session, dom.sessionList, { nest: false });
+      list = list.filter((s) => !isPinned(s));
     }
-
-    head.addEventListener('click', () => {
-      const nowCollapsed = !body.hidden;
-      body.hidden = nowCollapsed;
-      caret.textContent = nowCollapsed ? '▸' : '▾';
-      if (nowCollapsed) state.collapsedProjects.add(root);
-      else state.collapsedProjects.delete(root);
-      bridge.setPrefs({ collapsedProjects: [...state.collapsedProjects] });
+  }
+  for (const project of foldersByLatest(list)) {
+    treeRow(dom.sessionList, {
+      label: project.name,
+      suffix: project.suffix,
+      count: project.sessions.length,
+      when: latestOf(project.sessions),
+      openKey: `p:${project.id}`,
+      title: project.id === Groups.NO_FOLDER ? null : tilde(project.id),
+      onMenu: () => projectMenuItems(project),
+      renderBody: (into) => {
+        const roots = flat ? project.sessions : rootsWithin(project.sessions);
+        const within = new Set(project.sessions.map(sessionKey));
+        renderLimited(into, roots.sort(byRecent), (session, target) =>
+          renderSessionNode(session, target, { showProject: false, nest: !flat, within }),
+        );
+      },
     });
-
-    wrap.append(head, body);
-    dom.sessionList.appendChild(wrap);
   }
 }
 
@@ -630,8 +555,9 @@ function renderSessionsByProject(list, { flat = false } = {}) {
  */
 function attachMenu(row, getItems, title = 'Options') {
   const button = node('button', 'row-menu');
-  button.textContent = '⋯';
+  button.appendChild(icon('more', { size: 16 }));
   button.title = title;
+  button.setAttribute('aria-label', title);
   button.addEventListener('click', (e) => {
     e.stopPropagation();
     openMenu(button, getItems());
@@ -788,7 +714,7 @@ function wireResizer(handle, which) {
 
 /** A chat untouched for this long is offered for archiving. */
 const STALE_DAYS = 7;
-const STALE_MS = STALE_DAYS * 24 * 60 * 60 * 1000;
+const STALE_MS = STALE_DAYS * Format.DAY_MS;
 
 
 const isArchived = (session) => state.archived.has(sessionKey(session));
@@ -835,7 +761,7 @@ function renderTidyLink() {
   if (!link) return;
   const n = staleSessions().length + desktopArchivedPending().length;
   link.hidden = !n;
-  link.textContent = `${n} idle · Tidy up`;
+  link.textContent = `Tidy up ${n} idle ${n === 1 ? 'chat' : 'chats'}`;
 }
 
 const TIDY_BUCKETS = [
@@ -846,7 +772,7 @@ const TIDY_BUCKETS = [
 
 /**
  * Review idle chats in one place, when you choose to: each can be kept,
- * archived (hidden, nothing deleted) or marked Done (archived, compressed,
+ * archived (hidden, nothing deleted) or archived and compressed (compressed,
  * and its worktree offered for removal when that is safe). Nothing happens
  * until Apply.
  */
@@ -855,7 +781,7 @@ function openTidyUp() {
   const fromDesktop = desktopArchivedPending();
   const { sheet, sub, close } = openSheet({ title: 'Tidy up idle chats', className: 'worktrees-sheet' });
   sub.textContent = stale.length || fromDesktop.length
-    ? 'Archive hides a chat (nothing deleted). Done also compresses it to about a third and offers to remove its worktree when nothing in it would be lost. Pinned chats never show here.'
+    ? 'Archive hides a chat (nothing deleted). Archive and compress also shrinks it to about a third and offers to remove its worktree when nothing in it would be lost. Pinned chats never show here.'
     : `No chat has been idle for ${STALE_DAYS} days. Nothing to tidy.`;
 
   const choice = new Map(); // key -> 'keep' | 'archive' | 'done'
@@ -867,7 +793,7 @@ function openTidyUp() {
     const name = node('span', 'session-group');
     name.textContent = `${label} · ${sessions.length}`;
     const all = node('select', 'meta-select');
-    for (const [v, t] of [['', 'Set all…'], ['keep', 'Keep all'], ['archive', 'Archive all'], ['done', 'Done all']]) {
+    for (const [v, t] of [['', 'Set all…'], ['keep', 'Keep all'], ['archive', 'Archive all'], ['done', 'Archive and compress all']]) {
       const o = node('option');
       o.value = v;
       o.textContent = t;
@@ -888,7 +814,7 @@ function openTidyUp() {
         .filter(Boolean)
         .join(' · ');
       const pick = node('select', 'meta-select');
-      for (const [v, t] of [['keep', 'Keep'], ['archive', 'Archive'], ['done', 'Done']]) {
+      for (const [v, t] of [['keep', 'Keep'], ['archive', 'Archive'], ['done', 'Archive and compress']]) {
         const o = node('option');
         o.value = v;
         o.textContent = t;
@@ -919,7 +845,7 @@ function openTidyUp() {
   for (const bucket of TIDY_BUCKETS) {
     const upper = TIDY_BUCKETS[TIDY_BUCKETS.indexOf(bucket) - 1]?.min ?? Infinity;
     section(bucket.label, stale.filter((s) => {
-      const days = (now - s.lastModified) / 86400000;
+      const days = (now - s.lastModified) / Format.DAY_MS;
       return days >= bucket.min && days < upper;
     }), 'keep');
   }
@@ -928,14 +854,14 @@ function openTidyUp() {
   const actions = node('div', 'pf-actions');
   const snooze = node('button', 'btn btn-ghost btn-sm');
   snooze.textContent = 'Not now';
-  snooze.title = 'Hide the Tidy up link for these until another week passes';
+  snooze.title = 'Hide the Tidy up link for these chats until another week passes';
   const spacer = node('div', 'spacer');
   const apply = node('button', 'btn btn-accent btn-sm');
   const update = () => {
     const counts = { archive: 0, done: 0 };
     for (const v of choice.values()) if (v in counts) counts[v] += 1;
     apply.disabled = !counts.archive && !counts.done;
-    apply.textContent = apply.disabled ? 'Apply' : `Apply · ${counts.archive} archive, ${counts.done} done`;
+    apply.textContent = apply.disabled ? 'Apply' : `Apply · ${counts.archive} to archive, ${counts.done} to compress`;
   };
   update();
   snooze.addEventListener('click', async () => {
@@ -965,7 +891,7 @@ function openTidyUp() {
 }
 
 /**
- * Done with a chat: archive it, compress its transcripts, and offer to remove
+ * Archive and compress a chat: archive it, compress its transcripts, and offer to remove
  * the worktree it ran in when nothing there would be lost.
  */
 async function markDone(sessions, { confirm = true } = {}) {
@@ -1092,6 +1018,10 @@ function renderLimited(into, sessions, draw) {
 
 const latestOf = (sessions) => sessions.reduce((t, s) => Math.max(t, s.lastModified || 0), 0) || null;
 
+/** Folder rows by latest activity: the one worked in today comes first, not whichever name sorts first. */
+const foldersByLatest = (sessions) =>
+  Groups.projectRows(sessions).sort((a, b) => (latestOf(b.sessions) || 0) - (latestOf(a.sessions) || 0));
+
 /** Close every open row in the sidebar: groups, folders, Archived, linked chats. */
 function collapseSidebar() {
   state.openRows.clear();
@@ -1176,9 +1106,7 @@ function renderGroupsTree(list, { flat }) {
     return body;
   };
 
-  // Pinned first, then your groups, then folders: three kinds of row that
-  // used to sit in one undifferentiated list, so a group and a folder looked
-  // the same.
+  // The Groups view: Pinned, then your groups, then chats that are in none.
   const pinned = list.filter(isPinned).sort(byRecent);
   if (pinned.length && !flat) {
     sectionHeader('Pinned');
@@ -1189,8 +1117,7 @@ function renderGroupsTree(list, { flat }) {
   for (const group of roots) groupNode(dom.sessionList, group);
 
   // A chat filed in a group is shown under that group — together with any
-  // chats linked beneath it — so the folder rows below list only what is
-  // still loose. `groupedKeys` was written for this pruning and never
+  // chats linked beneath it — so the list below holds only what is still loose. `groupedKeys` was written for this pruning and never
   // applied, so every grouped chat appeared twice in this view: once under
   // its group and again under its folder. The link chain has to be walked
   // too, or a chat whose parent is grouped shows under the group nested and
@@ -1198,27 +1125,15 @@ function renderGroupsTree(list, { flat }) {
   const parentOf = (key) => state.parentByChild.get(key);
   const loose = list.filter((session) => !Groups.isClaimed(sessionKey(session), grouped, parentOf) && !(pinned.length && !flat && isPinned(session)));
 
-  // Folders by latest activity: the one you worked in today comes first, not
-  // whichever name sorts first.
-  const folders = Groups.projectRows(loose).sort((a, b) => (latestOf(b.sessions) || 0) - (latestOf(a.sessions) || 0));
-  if (folders.length) sectionHeader('Folders');
-  for (const project of folders) {
-    treeRow(dom.sessionList, {
-      label: project.name,
-      suffix: project.suffix,
-      count: project.sessions.length,
-      when: latestOf(project.sessions),
-      openKey: `p:${project.id}`,
-      title: project.id === Groups.NO_FOLDER ? null : tilde(project.id),
-      onMenu: () => projectMenuItems(project),
-      renderBody: (into) => {
-        const roots = flat ? project.sessions : rootsWithin(project.sessions);
-        const within = new Set(project.sessions.map(sessionKey));
-        renderLimited(into, roots.sort(byRecent), (session, target) =>
-          renderSessionNode(session, target, { showProject: false, nest: !flat, within }),
-        );
-      },
-    });
+  // Folders have their own view. Chats in no group are listed flat so none
+  // can go missing from this one.
+  const loosePinned = (session) => !flat && isPinned(session);
+  const ungrouped = rootsWithin(loose.filter((s) => !loosePinned(s))).sort(byRecent);
+  if (ungrouped.length) {
+    if (roots.length) sectionHeader('Not in a group');
+    renderLimited(dom.sessionList, ungrouped, (session, target) =>
+      renderSessionNode(session, target, { nest: !flat, within: new Set(loose.map(sessionKey)) }),
+    );
   }
 
   if (state.showArchived && state.archived.size) {
@@ -1354,22 +1269,22 @@ function renderSessions() {
   dom.sessionList.innerHTML = '';
   if (!flat) renderBackgroundChats();
   if (!flat && state.showArchived) renderCompressed();
-  dom.sessionList.classList.toggle('browsing', state.sidebarMode === 'group');
-  // Searching inside a drilled-in level would hide matches elsewhere, so a
-  // search always lands back on a flat result list.
+  setupSidebarChrome();
+  dom.sessionList.classList.toggle('browsing', state.sidebarMode === 'group' || state.sidebarMode === 'project');
+  // Searching inside a closed folder or group would hide matches, so a
+  // search always lands on a flat result list.
   if (state.sidebarMode === 'group' && !flat) renderGroupsTree(list, { flat });
-  else if (state.sidebarMode === 'project') renderSessionsByProject(list, { flat });
+  else if (state.sidebarMode === 'project' && !flat) renderSessionsByProject(list, { flat });
   else renderSessionsByDate(list, { flat });
 
-  const counts = [plural(list.length, 'chat')];
-  if (state.archived.size) counts.push(`${state.archived.size} archived`);
-  if (state.sidebarMode === 'group' && !flat) {
-    const roots = childGroups(null).length;
-    if (roots) counts.push(plural(roots, 'group'));
-  } else if (state.parentByChild.size && !flat) {
-    counts.push(`${state.parentByChild.size} linked`);
-  }
-  dom.sessionCount.textContent = counts.join(' · ');
+  // The footer says "N chats"; what else is in the list is in its tooltip.
+  const breakdown = [];
+  if (state.archived.size) breakdown.push(`${state.archived.size} archived`);
+  if (state.parentByChild.size) breakdown.push(branchesLabel(state.parentByChild.size));
+  const groupRoots = childGroups(null).length;
+  if (groupRoots) breakdown.push(plural(groupRoots, 'group'));
+  dom.sessionCount.textContent = plural(list.length, 'chat');
+  dom.sessionCount.title = breakdown.length ? `${plural(list.length, 'chat')} shown. Also: ${breakdown.join(', ')}.` : '';
   renderTidyLink();
 
   for (const button of dom.sidebarModes.querySelectorAll('button')) {

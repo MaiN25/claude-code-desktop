@@ -8,26 +8,25 @@
  * and read the wrong profile's history.
  */
 
-const { parseTaskNotification } = require('./task-notes');
 const fs = require('node:fs');
 
 const profiles = require('./profiles');
 const chats = require('./chats');
 const { loadSdk, serial } = require('./sdk');
-const { blocksOf, toolResultText, eachLine, transcriptIndex, transcriptFile } = require('./transcript-io');
-
-/** A provider's config folder, where its history lives. */
-const configDirFor = (profileId) => {
-  const provider = profiles.getProvider(profileId);
-  return provider ? profiles.configDirOf(provider) : null;
-};
+const { blocksOf, eachEntry, transcriptFile } = require('./transcript-io');
+const { assistantBlockEvents, userBlockEvents, hasTaskNotification, peerMessageOf, failureNotice, storedSystemEvents } = require('./messages');
 
 const oneAtATime = serial();
 
 /** Run `fn` with CLAUDE_CONFIG_DIR pointed at one profile, one call at a time. */
 function withProfile(profileId, fn) {
-  const dir = configDirFor(profileId);
+  const dir = profiles.configDirFor(profileId);
   if (!dir) return Promise.reject(new Error(`Unknown provider "${profileId}".`));
+  return withConfigDir(dir, fn);
+}
+
+/** Run `fn(sdk)` with CLAUDE_CONFIG_DIR pointed at `dir`, in the same one-at-a-time queue. */
+function withConfigDir(dir, fn) {
   return oneAtATime(async () => {
     const previous = process.env.CLAUDE_CONFIG_DIR;
     process.env.CLAUDE_CONFIG_DIR = dir;
@@ -213,7 +212,28 @@ function userParts(blocks) {
   return parts;
 }
 
-/** Turn stored SessionMessages into the same turn shape the live stream emits. */
+/** The replay role of each live event kind that a stored message can hold. */
+const ROLE_OF = {
+  'assistant-text': 'assistant',
+  'assistant-thinking': 'thinking',
+  'tool-use': 'tool-use',
+  'tool-result': 'tool-result',
+  'task-result': 'task-result',
+  // Drawn by the live renderers: the command-output card, addNotice, and
+  // the finished compaction card.
+  'command-output': 'command-output',
+  notice: 'notice',
+  compact: 'compact',
+};
+
+/** A live event as a replayed turn: its kind becomes a role, and the lane goes (replay has its own). */
+const turnOf = ({ kind, lane, ...rest }) => ({ role: ROLE_OF[kind], ...rest });
+
+/**
+ * Turn stored SessionMessages into the same turn shape the live stream emits.
+ * Blocks are read by the same helpers the live chat uses (messages.js), so a
+ * replayed chat shows what the live one did.
+ */
 function normalize(messages, { mainThreadOnly = false } = {}) {
   const out = [];
   for (const entry of messages) {
@@ -221,25 +241,19 @@ function normalize(messages, { mainThreadOnly = false } = {}) {
     // keeps everything it was given.
     if (mainThreadOnly && (entry.parent_tool_use_id || entry.parent_agent_id)) continue;
     const content = entry.message?.content;
+    const at = { uuid: entry.uuid || null, leg: entry.sessionId || null };
 
     if (entry.type === 'user') {
-      const blocks = blocksOf(content);
-      const note = blocks.filter((b) => b.type === 'text').map((b) => parseTaskNotification(b.text)).find(Boolean);
-      if (note && (note.toolId || note.summary)) {
-        out.push({ role: 'task-result', ...note });
+      // Another session's message: its words in a card, as live, not the
+      // CLI's lead-in line as yours. `text` stays empty: none of it is yours.
+      const peer = peerMessageOf(entry);
+      if (peer) {
+        out.push({ role: 'user', text: '', parts: [{ kind: 'peer', text: peer.text, name: peer.name }], ...at, parentUuid: entry.parentUuid || null });
         continue;
       }
-      if (note) continue;
-      const parts = userParts(blocks);
-      const toolResults = blocks.filter((b) => b.type === 'tool_result');
-      for (const r of toolResults) {
-        out.push({
-          role: 'tool-result',
-          toolId: r.tool_use_id,
-          isError: Boolean(r.is_error),
-          text: toolResultText(r.content),
-        });
-      }
+      for (const event of userBlockEvents(content)) out.push(turnOf(event));
+      if (hasTaskNotification(content)) continue;
+      const parts = userParts(blocksOf(content));
       // Skip tool-result-only envelopes, reminders, and CLI plumbing. `text`
       // stays the user's own words so anything reading a turn's text — search,
       // titles — is unaffected by the split.
@@ -254,28 +268,56 @@ function normalize(messages, { mainThreadOnly = false } = {}) {
           text: parts.filter((p) => p.kind === 'text').map((p) => p.text).join('\n'),
           parts,
           // Where this message sits, for fork, rewind and edit.
-          uuid: entry.uuid || null,
+          uuid: at.uuid,
           parentUuid: entry.parentUuid || null,
-          leg: entry.sessionId || null,
+          leg: at.leg,
         });
       }
     } else if (entry.type === 'assistant') {
-      for (const block of Array.isArray(content) ? content : []) {
-        if (block.type === 'text' && block.text.trim()) {
-          out.push({ role: 'assistant', text: block.text, uuid: entry.uuid || null, leg: entry.sessionId || null });
-        }
-        else if (block.type === 'thinking') out.push({ role: 'thinking', text: block.thinking });
-        else if (block.type === 'tool_use') {
-          out.push({ role: 'tool-use', toolId: block.id, name: block.name, input: block.input });
+      for (const event of assistantBlockEvents(content, { uuid: at.uuid })) {
+        // Live shows an empty text block as nothing; a stored one would be an empty bubble.
+        if (event.kind === 'assistant-text') {
+          if (event.text.trim()) out.push({ ...turnOf(event), leg: at.leg });
+        } else {
+          out.push(turnOf(event));
         }
       }
+      // A failed API call: the stored text is Claude Code's own wording; live
+      // also said what it means and what to do.
+      const failure = failureNotice(entry.error);
+      if (failure) out.push(turnOf(failure));
+    } else if (entry.type === 'system') {
+      // Command output and finished compactions, as the live stream showed them.
+      for (const event of storedSystemEvents(entry)) out.push(turnOf(event));
     }
   }
   return out;
 }
 
 /** The transcript file for a session, or null. */
-const transcriptPath = (profileId, sessionId) => transcriptFile(configDirFor(profileId), sessionId);
+const transcriptPath = (profileId, sessionId) => transcriptFile(profiles.configDirFor(profileId), sessionId);
+
+/** Each leg of a chat that has a transcript file, oldest first: [{ leg, file }]. */
+function legFiles(profileId, sessionId) {
+  // With no desktop store, legOf is empty and the chat is just this session.
+  const { legOf } = chats.readChats();
+  const out = [];
+  for (const leg of chats.chainLegs(sessionId, legOf)) {
+    const file = transcriptPath(profileId, leg);
+    if (file) out.push({ leg, file });
+  }
+  return out;
+}
+
+/** The `system` entries replay shows: what a local command printed, and a compaction. */
+const REPLAYED_SYSTEM = new Set(['local_command', 'compact_boundary']);
+
+/** A main-thread conversation entry: not a sidechain, a subagent frame or bookkeeping. */
+const isConversationEntry = (entry) =>
+  !entry.isSidechain
+  && (entry.type === 'user' || entry.type === 'assistant' || (entry.type === 'system' && REPLAYED_SYSTEM.has(entry.subtype)))
+  // Subagent frames are their own lane, under either spelling.
+  && !entry.parentToolUseId && !entry.parent_tool_use_id;
 
 /**
  * The last `limit` conversation entries straight from the transcript file.
@@ -306,11 +348,7 @@ function parseTranscript(text, { limit }) {
     } catch {
       continue; // A half-written line costs that line, not the transcript.
     }
-    if (entry.isSidechain) continue;
-    if (entry.type !== 'user' && entry.type !== 'assistant') continue;
-    // Subagent frames are their own lane, under either spelling.
-    if (entry.parentToolUseId || entry.parent_tool_use_id) continue;
-    entries.push(entry);
+    if (isConversationEntry(entry)) entries.push(entry);
   }
   return limit && entries.length > limit ? entries.slice(-limit) : entries;
 }
@@ -334,14 +372,9 @@ function parseTranscript(text, { limit }) {
  * history, not a view setting.
  */
 async function transcript(profileId, sessionId, { limit = 6000 } = {}) {
-  const { legOf } = chats.readChats();
-  const legs = chats.chainLegs(sessionId, legOf);
-
   const merged = [];
   const seen = new Set();
-  for (const leg of legs) {
-    const file = transcriptPath(profileId, leg);
-    if (!file) continue;
+  for (const { file } of legFiles(profileId, sessionId)) {
     for (const entry of await readTranscriptFile(file, { limit: 0 })) {
       const id = entry.uuid;
       if (id) {
@@ -433,13 +466,7 @@ async function openingExcerpt(profileId, sessionId, { maxChars = 2500 } = {}) {
   if (!file) return '';
   const lines = [];
   let size = 0;
-  const read = (raw) => {
-    let entry;
-    try {
-      entry = JSON.parse(raw);
-    } catch {
-      return;
-    }
+  const read = (entry) => {
     if (entry.isSidechain || (entry.type !== 'user' && entry.type !== 'assistant')) return;
     for (const turn of normalize([entry], { mainThreadOnly: true })) {
       if (turn.role !== 'user' && turn.role !== 'assistant') continue;
@@ -449,7 +476,7 @@ async function openingExcerpt(profileId, sessionId, { maxChars = 2500 } = {}) {
       size += text.length;
     }
   };
-  await eachLine(file, read, { stop: () => size >= maxChars || lines.length >= 6 });
+  await eachEntry(file, read, { stop: () => size >= maxChars || lines.length >= 6 });
   return lines.join('\n');
 }
 
@@ -467,14 +494,7 @@ async function searchText(sessions, term, { perChat = 2, signal } = {}) {
     if (!file) continue;
     const snippets = [];
     let count = 0;
-    await eachLine(file, (raw) => {
-      if (!raw.toLowerCase().includes(needle)) return;
-      let entry;
-      try {
-        entry = JSON.parse(raw);
-      } catch {
-        return;
-      }
+    await eachEntry(file, (entry) => {
       if (entry.type !== 'user' && entry.type !== 'assistant') return;
       for (const turn of normalize([entry])) {
         if (turn.role !== 'user' && turn.role !== 'assistant') continue;
@@ -486,7 +506,7 @@ async function searchText(sessions, term, { perChat = 2, signal } = {}) {
           snippets.push((start ? '…' : '') + turn.text.slice(start, at + needle.length + 80).replace(/\s+/g, ' ').trim() + '…');
         }
       }
-    });
+    }, { mustInclude: (raw) => raw.toLowerCase().includes(needle) });
     if (count) hits.push({ profileId: session.profileId, sessionId: session.sessionId, title: session.title, count, snippets });
   }
   return hits.sort((a, b) => b.count - a.count);
@@ -500,18 +520,38 @@ async function searchText(sessions, term, { perChat = 2, signal } = {}) {
 async function locate(profileId, sessionId, { role, text }) {
   const want = String(text || '').trim();
   if (!want) return null;
-  const { legOf } = chats.readChats();
-  let found = null;
-  for (const leg of chats.chainLegs(sessionId, legOf)) {
-    const file = transcriptPath(profileId, leg);
-    if (!file) continue;
-    for (const entry of await readTranscriptFile(file, { limit: 0 })) {
+  const lastIn = async ({ leg, file }, mustInclude) => {
+    let found = null;
+    await eachEntry(file, (entry) => {
+      if (!isConversationEntry(entry)) return;
       for (const turn of normalize([entry], { mainThreadOnly: true })) {
         if (turn.role === role && turn.text.trim() === want) found = { uuid: turn.uuid, parentUuid: turn.parentUuid || null, leg: turn.leg || leg };
       }
+    }, { mustInclude });
+    return found;
+  };
+  // The last match wins, so legs are read newest first and the first leg
+  // with a match settles it. The first pass parses only lines holding a
+  // piece of the text as it is stored; a full pass is the fallback.
+  const legs = legFiles(profileId, sessionId).reverse();
+  const piece = storedPiece(want);
+  for (const mustInclude of piece ? [piece, null] : [null]) {
+    for (const leg of legs) {
+      const found = await lastIn(leg, mustInclude);
+      if (found) return found;
     }
   }
-  return found;
+  return null;
+}
+
+/**
+ * The longest line of a turn's text, JSON-escaped as the transcript stores
+ * it, so a raw line without it cannot hold the turn. Image markers are cut
+ * out: the shown text shortens them.
+ */
+function storedPiece(text) {
+  const longest = text.split(/\n|\[Image:[^\]]*\]/).reduce((a, b) => (b.length > a.length ? b : a), '');
+  return JSON.stringify(longest).slice(1, -1);
 }
 
 /** A new chat holding this one's history up to (and including) `upTo`. */
@@ -519,165 +559,7 @@ function fork(profileId, sessionId, { upTo, title } = {}) {
   return withProfile(profileId, ({ forkSession }) => forkSession(sessionId, { ...(upTo ? { upToMessageId: upTo } : {}), ...(title ? { title } : {}) }));
 }
 
-/**
- * The running cost total Claude Code saved in a chat's history file. A
- * resumed chat's totals start from it, so the app subtracts it to get what
- * this run spent; without that, the first turn after reopening a chat was
- * counted as costing everything the chat ever cost.
- */
-async function savedCostTotal(profileId, sessionId) {
-  const file = transcriptPath(profileId, sessionId);
-  if (!file) return 0;
-  try {
-    const text = await fs.promises.readFile(file, 'utf8');
-    const at = text.lastIndexOf('"type":"cost-state"');
-    if (at < 0) return 0;
-    const start = text.lastIndexOf('\n', at) + 1;
-    const end = text.indexOf('\n', at);
-    const record = JSON.parse(text.slice(start, end < 0 ? undefined : end));
-    return Number(record.totalCostUSD) || 0;
-  } catch {
-    return 0;
-  }
-}
-
-const MODEL_FIELDS = { input: 'inputTokens', cacheRead: 'cacheReadInputTokens', cacheWrite: 'cacheCreationInputTokens', output: 'outputTokens' };
-
-const localDay = (iso) => {
-  const d = iso ? new Date(iso) : new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-
-const emptyTokens = () => ({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
-const emptyModelTokens = () => ({ ...emptyTokens(), usd: 0 });
-/** Spend for a day, or a sum of days: dollars, dollars per model, tokens, tokens and dollars per model. */
-const emptyDay = () => ({ usd: 0, models: {}, tok: emptyTokens(), modelTok: {} });
-
-/** Add one day's spend into a sum (made by emptyDay). Returns the sum. */
-function addDay(sum, day) {
-  sum.usd += day.usd;
-  for (const [m, v] of Object.entries(day.models)) sum.models[m] = (sum.models[m] || 0) + v;
-  for (const k of Object.keys(sum.tok)) sum.tok[k] += day.tok[k];
-  for (const [m, t] of Object.entries(day.modelTok)) {
-    const o = (sum.modelTok[m] ||= emptyModelTokens());
-    for (const k of Object.keys(o)) o[k] += t[k];
-  }
-  return sum;
-}
-
-/**
- * The cost records in one history file, as spend per day. Claude Code writes
- * a cumulative record (total, and per model its tokens and cost) at points
- * such as a process exiting; the growth between two records is charged to
- * the day of the later one. Records copied in from another chat (a fork
- * carries its parent's) are skipped by their session id.
- */
-function costDaysOf(text, sessionId) {
-  const days = {};
-  let prev = { total: 0, models: {} };
-  let at = 0;
-  for (;;) {
-    at = text.indexOf('"type":"cost-state"', at);
-    if (at < 0) break;
-    const start = text.lastIndexOf('\n', at) + 1;
-    let end = text.indexOf('\n', at);
-    if (end < 0) end = text.length;
-    const tsAt = text.lastIndexOf('"timestamp":"', start);
-    const ts = tsAt >= 0 ? text.slice(tsAt + 13, text.indexOf('"', tsAt + 13)) : null;
-    at = end;
-    let rec;
-    try {
-      rec = JSON.parse(text.slice(start, end));
-    } catch {
-      continue;
-    }
-    if (rec.sessionId && rec.sessionId !== sessionId) continue;
-    const total = Number(rec.totalCostUSD) || 0;
-    // A /clear starts the totals over: the record is then all new.
-    const reset = total < prev.total;
-    const base = reset ? { total: 0, models: {} } : prev;
-    const usd = total - base.total;
-    if (usd > 0.000001) {
-      const day = (days[localDay(ts)] ||= emptyDay());
-      day.usd += usd;
-      for (const [model, m] of Object.entries(rec.modelUsage || {})) {
-        const was = base.models[model] || {};
-        const cost = (Number(m.costUSD) || 0) - (Number(was.costUSD) || 0);
-        if (cost > 0) day.models[model] = (day.models[model] || 0) + cost;
-        const mt = (day.modelTok[model] ||= emptyModelTokens());
-        mt.usd += Math.max(0, cost);
-        for (const [k, f] of Object.entries(MODEL_FIELDS)) {
-          const n = Math.max(0, (Number(m[f]) || 0) - (Number(was[f]) || 0));
-          day.tok[k] += n;
-          mt[k] += n;
-        }
-      }
-    }
-    prev = { total, models: rec.modelUsage || {} };
-  }
-  return days;
-}
-
-/** The last cost record of a chat, for "This chat" before a turn has run: { total, models }. */
-async function savedCostState(profileId, sessionId) {
-  const file = transcriptPath(profileId, sessionId);
-  if (!file) return null;
-  try {
-    const days = costDaysOf(await fs.promises.readFile(file, 'utf8'), sessionId);
-    return Object.values(days).reduce(addDay, emptyDay());
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Spend per day over the last `days` days, for every chat of the given
- * providers, from Claude Code's own cost records. `cache` (path -> { size,
- * mtimeMs, sessionId, days }) is reused for unchanged files and updated.
- */
-async function spendHistory(profileIds, { days = 30, cache = {} } = {}) {
-  const since = Date.now() - days * 86400000;
-  const result = {};
-  const seen = new Set();
-  // Providers sharing one config folder share one history: count it once.
-  for (const profileId of profiles.uniqueByConfigDir(profileIds)) {
-    for (const [sessionId, file] of transcriptIndex(configDirFor(profileId))) {
-      let st;
-      try {
-        st = await fs.promises.stat(file);
-      } catch {
-        continue;
-      }
-      if (st.mtimeMs < since) continue;
-      seen.add(file);
-      let entry = cache[file];
-      if (!entry || entry.size !== st.size || entry.mtimeMs !== st.mtimeMs) {
-        let text = '';
-        try {
-          text = await fs.promises.readFile(file, 'utf8');
-        } catch {
-          continue;
-        }
-        entry = { size: st.size, mtimeMs: st.mtimeMs, days: costDaysOf(text, sessionId) };
-        cache[file] = entry;
-      }
-      const key = `${profileId}:${sessionId}`;
-      for (const [day, d] of Object.entries(entry.days)) {
-        const out = (result[day] ||= { ...emptyDay(), chats: {} });
-        addDay(out, d);
-        out.chats[key] = (out.chats[key] || 0) + d.usd;
-      }
-    }
-  }
-  for (const file of Object.keys(cache)) if (!seen.has(file)) delete cache[file];
-  return result;
-}
-
 module.exports = {
-  costDaysOf,
-  savedCostState,
-  spendHistory,
-  savedCostTotal,
   locate,
   fork,
   openingExcerpt,
@@ -689,7 +571,8 @@ module.exports = {
   subagentIndex,
   subagentTranscript,
   rename,
-  transcriptPath,
+  legFiles,
   readTranscriptFile,
   remove,
+  withConfigDir,
 };
