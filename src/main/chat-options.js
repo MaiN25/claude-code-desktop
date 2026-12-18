@@ -70,6 +70,16 @@ const SUBAGENT_POLICY = {
   off: ' Subagents are turned off in this app: do every part of the work yourself, one step after another.',
 };
 
+/**
+ * "Subagents run: Wait for results". Subagents run in the background by
+ * default, so Claude ended its turn before their findings came back and each
+ * one woke the chat again as it finished. Asked here rather than set by a
+ * PreToolUse hook: auto mode refuses any call a hook rewrites after its review,
+ * so every Agent call failed once before running.
+ */
+const SUBAGENT_WAIT = ' Agent tool: always pass run_in_background: false, so you wait for subagents and answer '
+  + 'after their results come back. Several started in one message still run side by side.';
+
 /** Asked of every subagent, because its whole report stays in the chat's context. */
 const SUBAGENT_BRIEF = 'Your final report is added to the parent chat and stays in its context for the rest '
   + 'of the chat. Keep it under about 400 words: conclusions first, with file:line references. Do not paste '
@@ -142,26 +152,12 @@ function capMcpReply(input, chat, emit) {
 }
 
 /**
- * PreToolUse on the Agent tool. Subagents run in the background by default,
- * so Claude ended its turn with an answer before their findings came back,
- * and each one woke the chat again as it finished. Made to wait, several
- * started together still run side by side and the answer comes after all.
- * A model the call names is left as it is.
- */
-function waitForSubagent(input, chat) {
-  const tool = input?.tool_input || {};
-  if (!chat.subagentsWait || tool.run_in_background === false) return { continue: true };
-  return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...tool, run_in_background: false } } };
-}
-
-/**
  * The query's hooks. `chat` is read at each call, since its context reading
  * and model change as it runs; `emit` sends the hooks' notices to the chat.
  */
 function chatHooks(chat, emit) {
   return {
     PostToolUse: [{ matcher: '^mcp__', hooks: [async (input) => capMcpReply(input, chat, emit)] }],
-    PreToolUse: [{ matcher: '^(Task|Agent)$', hooks: [async (input) => waitForSubagent(input, chat)] }],
     SubagentStart: [{
       hooks: [async () => ({
         continue: true,
@@ -169,6 +165,12 @@ function chatHooks(chat, emit) {
       })],
     }],
   };
+}
+
+/** What the chat adds to Claude Code's system prompt; fixed for the chat's life. */
+function systemAppend(chat) {
+  const wait = chat.subagentsWait && chat.subagentUse !== 'off' ? SUBAGENT_WAIT : '';
+  return CHAT_STYLE + SUBAGENT_POLICY[chat.subagentUse] + wait + subChats.GUIDANCE;
 }
 
 /**
@@ -205,7 +207,7 @@ function queryOptions(chat, { env, extraArgs, settings, mcpServers, plugins }, {
     ...(chat.model ? { model: chat.model } : {}),
     ...(chat.effort ? { effort: chat.effort } : {}),
     includePartialMessages: true,
-    systemPrompt: { type: 'preset', preset: 'claude_code', append: CHAT_STYLE + SUBAGENT_POLICY[chat.subagentUse] + subChats.GUIDANCE },
+    systemPrompt: { type: 'preset', preset: 'claude_code', append: systemAppend(chat) },
     // A provider's own folder gets your MCP servers and plugins from ~/.claude here (see setup-sync.js).
     mcpServers,
     ...(plugins?.length ? { plugins } : {}),
@@ -241,5 +243,6 @@ module.exports = {
   dialogExpiryMs,
   applyChatEnv,
   chatHooks,
+  systemAppend,
   queryOptions,
 };

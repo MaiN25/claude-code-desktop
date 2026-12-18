@@ -5,15 +5,31 @@ const { subagentModelFor, normalizeSubagentModel } = require('../src/main/subage
 const { costPrefs } = require('../src/main/prefs');
 const { chatHooks } = require('../src/main/chat-options');
 
-const preToolUse = (chat, tool_input) => chatHooks(chat, () => {}).PreToolUse[0].hooks[0]({ tool_input });
+const { systemAppend } = require('../src/main/chat-options');
 
-test('a model the call names is left untouched', async () => {
-  const r = await preToolUse({ subagentsWait: true, subagentModel: 'haiku' }, { prompt: 'x', model: 'opus', run_in_background: false });
-  assert.deepEqual(r, { continue: true });
-  const w = await preToolUse({ subagentsWait: true }, { prompt: 'x', model: 'opus' });
-  assert.equal(w.hookSpecificOutput.updatedInput.model, 'opus');
-  const none = await preToolUse({ subagentsWait: true }, { prompt: 'Find files' });
-  assert.equal(none.hookSpecificOutput.updatedInput.model, undefined, 'no model is chosen for it');
+// Auto mode refuses a call a hook rewrote after its review, so no hook may
+// change an Agent or Task call's input.
+test('no PreToolUse hook rewrites an Agent or Task call', async () => {
+  for (const subagentsWait of [true, false]) {
+    const hooks = chatHooks({ subagentsWait, subagentUse: 'needed' }, () => {});
+    for (const { matcher, hooks: fns } of hooks.PreToolUse || []) {
+      for (const tool_name of ['Agent', 'Task']) {
+        if (!new RegExp(matcher).test(tool_name)) continue;
+        for (const fn of fns) {
+          const r = await fn({ tool_name, tool_input: { prompt: 'x', model: 'opus' } });
+          assert.equal(r?.hookSpecificOutput?.updatedInput, undefined);
+        }
+      }
+    }
+  }
+});
+
+test('"Wait for results" asks for foreground subagents in the system prompt', () => {
+  const ask = 'run_in_background: false';
+  assert.ok(systemAppend({ subagentsWait: true, subagentUse: 'needed' }).includes(ask));
+  assert.ok(systemAppend({ subagentsWait: true, subagentUse: 'free' }).includes(ask));
+  assert.ok(!systemAppend({ subagentsWait: false, subagentUse: 'needed' }).includes(ask));
+  assert.ok(!systemAppend({ subagentsWait: true, subagentUse: 'off' }).includes(ask), 'no Agent tool to ask about');
 });
 
 test('inherit sets no override', () => {

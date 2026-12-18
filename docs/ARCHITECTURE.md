@@ -205,9 +205,11 @@ That is the rule that keeps the renderer testable without a browser.
 7. **Hooks** (`chatHooks` in `chat-options.js`) run inside the CLI's loop:
    - `PostToolUse` on `mcp__*`: compress a large reply (`reply-cap.js`,
      `compress.js`, `tool-store.js`).
-   - `PreToolUse` on `Agent`/`Task`: make sub-agents wait. Their model
-     comes from the *Subagent model* setting (`subagent-tier.js`) or the call itself.
    - `SubagentStart`: add a short brief asking for a compact report.
+   - No hook changes a tool's input: auto mode refuses a call whose input
+     a hook changed after its review. *Subagents run: Wait for results*
+     is a line in the system prompt instead (`systemAppend`), asking for
+     `run_in_background: false` on Agent calls.
 8. **Turn end.** The renderer adds the turn's cost footer and updates
    the sidebar row, spend and context use. A message you queued during the
    turn starts the next one. With automatic review on, changed files are
