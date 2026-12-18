@@ -307,8 +307,11 @@ async function refreshSessions() {
     if (!result.ok) return showBanner(result.error, result.remedy);
     // Most refreshes find nothing new. Rebuilding the list anyway is what made
     // it flicker and drop hover state, so only redraw when a row changed.
-    const sig = result.sessions.map((s) => `${sessionKey(s)}|${s.lastModified}|${s.title}|${s.legs || 1}|${s.archivedInCli ? 1 : 0}`).join('\n');
-    state.sessions = result.sessions;
+    // A chat just sent has no file yet: keep its row until the listing has it.
+    const merged = PendingChats.merge(result.sessions, state.pendingChats, Date.now());
+    state.pendingChats = merged.pending;
+    const sig = merged.sessions.map((s) => `${sessionKey(s)}|${s.lastModified}|${s.title}|${s.legs || 1}|${s.archivedInCli ? 1 : 0}`).join('\n');
+    state.sessions = merged.sessions;
     state.sessionsByKey = new Map(state.sessions.map((s) => [sessionKey(s), s]));
     syncArchivedFromListing();
     if (sig !== state.sidebarSig) {

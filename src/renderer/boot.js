@@ -21,6 +21,8 @@ const CONVERSATION_EVENTS = {
     // reopened chat already has its own, and must not take a leftover.
     const wasNew = !state.activeSessionId;
     state.activeSessionId = event.sessionId;
+    // The row added at send time now has its real id; the file's listing replaces it.
+    PendingChats.adoptSessionId(state.pendingChats, event.conversationId, event.sessionId);
     // A fresh start after a failure: the old run's output is already shown.
     if (cliOutput.failed) resetCliOutput();
     if (wasNew && state.mcpOff.pending) {
