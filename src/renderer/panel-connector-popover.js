@@ -124,7 +124,7 @@ function fillConnectorPopover() {
   placeConnectorPopover();
 }
 
-/** Sign in (and Cancel while a browser sign-in is under way), and the /mcp hint when no sign-in page came. */
+/** Sign in (and Stop sign-in while a browser sign-in is under way), and the /mcp hint when no sign-in page came. */
 function appendPopoverSignIn(pop, server) {
   const hint = node('div', 'connector-pop-hint connector-sign-in');
   const waiting = signInWait?.name === server.name && signInWait.polling;
@@ -138,7 +138,7 @@ function appendPopoverSignIn(pop, server) {
     const cancel = node('button', 'btn btn-sm');
     cancel.type = 'button';
     cancel.dataset.key = 'sign-in-cancel';
-    cancel.textContent = 'Cancel';
+    cancel.textContent = 'Stop sign-in';
     cancel.addEventListener('click', () => cancelConnectorSignIn());
     hint.append(signIn, cancel, node('span', 'muted small', ' Finish signing in in your browser…'));
   } else {

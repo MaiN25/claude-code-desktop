@@ -89,6 +89,8 @@ const state = {
   showArchived: false,
   /** Session keys the user has archived out of the lists. */
   archived: new Set(),
+  // Chats unarchived by sending a message here (key -> time), held until a listing agrees.
+  unarchivedLocally: new Map(),
   /** Session keys pinned to the top of the sidebar. */
   pinned: new Set(),
   /** Model and effort picked in the composer; null leaves it to the CLI's settings. */

@@ -192,7 +192,7 @@ function editMessage(turn, meta) {
   area.rows = Math.min(10, Math.max(2, meta.text.split('\n').length));
   const actions = node('div', 'edit-actions');
   const cancel = node('button', 'btn btn-ghost btn-sm');
-  cancel.textContent = 'Cancel';
+  cancel.textContent = 'Discard edit';
   const save = node('button', 'btn btn-accent btn-sm');
   save.textContent = 'Send as branch';
   actions.append(cancel, save);
