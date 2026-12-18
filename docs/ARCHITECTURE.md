@@ -128,27 +128,49 @@ framework. Each file adds functions to the shared page scope, and only
 
 | File | Role |
 |---|---|
-| `markdown.js`, `groups.js`, `steps.js`, `paths.js`, `diff.js`, `spend.js`, `format.js`, `shortcuts.js`, `commands.js`, `views.js` | Pure logic, no DOM. `views.js` decides what an event does to a background chat's status (`chat.js` `bufferEvent` applies it). `shortcuts.js` is also `require`d by `menu.js`, which builds the menu's labels and accelerators from it (`menuLabel`). `format.js` `money` is the one money formatter (two decimals, thousands separators). Loaded as `window.X` in the page and `require`d directly by the tests. |
+| `markdown.js`, `groups.js`, `steps.js`, `paths.js`, `diff.js`, `spend.js`, `format.js`, `shortcuts.js`, `commands.js`, `views.js` | Pure logic, no DOM. `views.js` decides what an event does to a background chat's status (`chat-background.js` `bufferEvent` applies it). `shortcuts.js` is also `require`d by `menu.js`, which builds the menu's labels and accelerators from it (`menuLabel`). `format.js` `money` is the one money formatter (two decimals, thousands separators). Loaded as `window.X` in the page and `require`d directly by the tests. |
 | `icons.js` | The shared SVG icon set: `icon(name, { size, label })` returns an inline stroked `<svg>`, `iconHtml(name)` the same as a string. Unknown names throw. Loaded before `core.js`; the path table is plain data, so the tests `require` it. |
 | `core.js` | The single `state` object, DOM handles, shared utilities, transcript lanes. Chat keys: `currentProfileId`, `sessionKey` (`profile:session`, the key a chat is filed under everywhere), `chatKey` (the open chat's) and `parseKey`. |
-| `transcript.js` | Messages, tool cards, diffs, fork/rewind/edit, sub-agent lanes, turn folding. |
+| `transcript.js` | Messages, streaming, the card shell (`makeCard`), step groups and the turn outline. The `transcript-*.js` files after it hold the rest of the transcript: |
+| `transcript-turns.js` | Turn groups folding into the "Worked" row, the turn footer, fold/unfold all, rendering stored turns. |
+| `transcript-branch.js` | Queued messages; Edit, Rewind and Branch from here. |
+| `transcript-tools.js` | Tool use and result cards, the diff view, reviews. |
+| `transcript-agents.js` | Sub-agent lanes (subsessions, orphan cards) and sub-agent task cards: not-final marker, stop, outcome. |
+| `transcript-cards.js` | Question, plan and permission cards, notices and known-error banners, nudges, compaction cards. |
+| `transcript-connectors.js` | Connector requests (elicitation) and held peer messages. |
 | `dialogs.js` | Prompt and confirm dialogs (Electron has no `window.prompt`), floating menus, and `openSheet`, the titled sheet every full-window dialog is built on. |
-| `sidebar.js` | Chat list, groups, folders, archive, Tidy up, search. |
-| `providers.js` | Provider switch, provider editor, working folder. |
-| `panel.js` | Info panel: model and effort, context use, connectors, spend, status line, theme. |
+| `sidebar.js` | The chat list: Recent, folder and Groups views, Pinned, search inside chats, collapse and Archived toggles. |
+| `sidebar-rows.js` | What every view draws with: chat rows and their branches, Show more, the `⋯` button, drop targets. |
+| `sidebar-groups.js` | Groups (create, rename, move, delete, file a chat), the Claude Desktop group import, the Groups view. |
+| `sidebar-menus.js` | Chat, folder and group menus and the actions only they start (summarize, rename, delete, Generate artifact). |
+| `sidebar-tidy.js` | Archive, the stale-chat rules, the Tidy up sheet, `markDone`. |
+| `sidebar-resize.js` | Pane widths and the resizers between panes. |
+| `providers.js` | The Providers sheet and list, provider switch, working folder. |
+| `providers-form.js` | The provider editor: name, type, folder, setup sync, connection and model fields, Import, Delete, Save. |
+| `panel.js` | Info panel: model and effort, context use and the compact nudge, background tasks, output files, status line, theme. |
+| `panel-connectors.js` | Connector rows (status, Sign in, switch), per-chat switches, Refresh and reconnect, the Connectors sheet (`/mcp`). |
+| `panel-connector-popover.js` | One connector's details popover: Reconnect and Sign in. |
+| `panel-spend.js` | Spend records and breakdowns, week bars, account and plan usage, rate limits, the status bar's usage segment. |
 | `permissions.js` | The Permissions sheet (menu, `/permissions`, or Rules… beside the mode picker): Allow, Ask and Deny, each rule a plain description with its syntax as a hint, and a scope badge, Remove and Add rule for user and folder-local rules, the default permission mode. |
-| `manage.js` | The Connectors and plugins sheet (menu, or Add or remove connectors… under the connectors): add and remove connectors, install, switch and uninstall plugins, add and remove marketplaces, per provider. |
-| `slash.js` | The `/` popup above the composer (commands per provider, matched and grouped App, Built-in, Skills by `commands.js`; `__*` and removed entries hidden), and output of local slash commands. Commands that open a terminal screen (`/mcp`, `/model`, `/login`…) are answered with the app's own UI in `chat.js` `send()`. |
-| `chat.js` | Starting, opening, sending, background chats, drafts, attachments, archive and worktree dialogs. |
+| `manage.js` | The Connectors and plugins sheet (menu, or Add or remove connectors… under the connectors): the sheet, provider picker and tabs. |
+| `manage-servers.js` | Its Connectors tab: list, health check, remove, add a connector. |
+| `manage-plugins.js` | Its Plugins tab: install, switch and uninstall plugins, add and remove marketplaces. |
+| `slash.js` | The `/` popup above the composer (commands per provider, matched and grouped App, Built-in, Skills by `commands.js`; `__*` and removed entries hidden), and output of local slash commands. Commands that open a terminal screen (`/mcp`, `/model`, `/login`…) are answered with the app's own UI in `chat-send.js` `send()`. |
+| `chat.js` | Starting and opening chats, the banner and busy state, sub-chats. |
+| `chat-send.js` | `send()`, the slash commands the app answers itself, the cold-cache and new-topic offer cards, drafts, attachments. |
+| `chat-background.js` | Parked and kept idle chats, `bufferEvent` and `routeConversationEvent`, the "In the background" rows, badge, notifications. |
+| `chat-archive.js` | Compressing and restoring chats, the Clean up worktrees sheet. |
 | `keymap.js` | The Keyboard shortcuts sheet, and the hints (`data-shortcut`, `data-shortcut-title`) that show the keys in effect. While it records, main takes the menu down so a press is recorded, not run. |
-| `boot.js` | Event wiring: conversation events (`CONVERSATION_EVENTS`, one handler per kind, checked against the main process by `test/event-kinds.test.js`), menu commands, keyboard, start-up. |
+| `styles.css`, `styles-*.css` | The stylesheet in seven files, linked in cascade order (the order matters): tokens, themes, base and sidebar; chat and shared controls; panel; dialogs; the desktop-look layer that restyles the earlier files (`styles-polish.css`); feature areas; sheets. |
+| `boot-cli-output.js`, `boot-commands.js`, `boot-wiring.js` | Loaded just before `boot.js`, definitions only: keyed notices and the Claude Code output card; the menu command table and pane toggles; the `wire*` listener groups and select settings. |
+| `boot.js` | Conversation events (`CONVERSATION_EVENTS`, one handler per kind, checked against the main process by `test/event-kinds.test.js`) and the code that runs at load: bridge hookups, the `wire*` calls, start-up (`init`). |
 
 Logic that can be tested without a DOM goes into one of the pure files.
 That is the rule that keeps the renderer testable without a browser.
 
 ## A chat turn, end to end
 
-1. **Send.** Before sending, `chat.js` may stop with a card: in a large
+1. **Send.** Before sending, `chat-send.js` may stop with a card: in a large
    chat whose prompt cache has expired it offers to compact first, and when
    the message looks like a new task it offers a new chat (a cheap
    `subagents.js` check). Then `send()` calls `api.startConversation` when
@@ -167,7 +189,7 @@ That is the rule that keeps the renderer testable without a browser.
    (`delta`, `assistant-text`, `tool-use`, `tool-result`, `turn-end`, …),
    each tagged with `conversationId` and a `lane` (the main thread, or the
    tool call of a sub-agent). `ipc/conv.js` forwards them on `conv:event`.
-5. **Route.** `chat.js` `routeConversationEvent` sends an event to the
+5. **Route.** `chat-background.js` `routeConversationEvent` sends an event to the
    chat on screen, or buffers it in that chat's background view, which
    replays it when you switch back.
    Leaving an idle chat parks it too, as a view with status `idle` and an
@@ -218,8 +240,8 @@ own text instead of stacking), `stderr` (what the CLI printed: kept in the
 console, and shown as a collapsed "Claude Code output" card when a line looks
 like an error or the turn fails), `error`, `turn-end` (its `text` for a failed
 turn comes from `resultErrorText`), `closed`, `compact` (a compaction's progress card,
-`handleCompactEvent` in `transcript.js`), `rate-limit` (a subscription's
-usage window, in the status bar through `handleRateLimit` in `panel.js`).
+`handleCompactEvent` in `transcript-cards.js`), `rate-limit` (a subscription's
+usage window, in the status bar through `handleRateLimit` in `panel-spend.js`).
 
 They are produced in `messages.js` (`translate`, applied by `runner.js`) and handled in `boot.js`
 (`handleConversationEvent`). Add a new kind in both places. Failure codes

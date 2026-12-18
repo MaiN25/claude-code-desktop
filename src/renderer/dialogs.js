@@ -9,38 +9,7 @@
  */
 function openDialog({ title, body = '', value = null, okLabel = 'Save', danger = false, items = null, extraLabel = null }) {
   const wantsInput = value !== null;
-  dom.dialogTitle.textContent = title;
-  dom.dialogBody.textContent = body;
-  dom.dialogBody.hidden = !body;
-  dom.dialogInput.hidden = !wantsInput;
-  dom.dialogInput.value = wantsInput ? value : '';
-  dom.dialogListWrap.hidden = !items;
-  dom.dialogList.innerHTML = '';
-  if (items) {
-    for (const item of items) {
-      const row = node('label', 'dialog-item');
-      const box = node('input');
-      box.type = 'checkbox';
-      box.checked = item.checked !== false;
-      box.value = item.key;
-      const text = node('span', 'dialog-item-text');
-      const label = node('span', 'dialog-item-label');
-      label.textContent = item.label;
-      text.appendChild(label);
-      if (item.sub) {
-        const sub = node('span', 'dialog-item-sub');
-        sub.textContent = item.sub;
-        text.appendChild(sub);
-      }
-      row.append(box, text);
-      dom.dialogList.appendChild(row);
-    }
-  }
-  dom.dialogExtra.hidden = !extraLabel;
-  dom.dialogExtra.textContent = extraLabel || '';
-  dom.dialogOk.textContent = okLabel;
-  dom.dialogOk.classList.toggle('btn-danger', danger);
-  dom.dialogOk.classList.toggle('btn-accent', !danger);
+  fillDialog({ title, body, value, okLabel, danger, items, extraLabel });
   dom.dialog.hidden = false;
   if (wantsInput) {
     dom.dialogInput.focus();
@@ -106,6 +75,43 @@ function openDialog({ title, body = '', value = null, okLabel = 'Save', danger =
     dom.dialog.addEventListener('mousedown', onBackdrop);
     document.addEventListener('keydown', onKey, true);
   });
+}
+
+/** Set the dialog's texts, input, checklist and buttons (it is shown by the caller). */
+function fillDialog({ title, body, value, okLabel, danger, items, extraLabel }) {
+  const wantsInput = value !== null;
+  dom.dialogTitle.textContent = title;
+  dom.dialogBody.textContent = body;
+  dom.dialogBody.hidden = !body;
+  dom.dialogInput.hidden = !wantsInput;
+  dom.dialogInput.value = wantsInput ? value : '';
+  dom.dialogListWrap.hidden = !items;
+  dom.dialogList.innerHTML = '';
+  for (const item of items || []) dom.dialogList.appendChild(dialogItemRow(item));
+  dom.dialogExtra.hidden = !extraLabel;
+  dom.dialogExtra.textContent = extraLabel || '';
+  dom.dialogOk.textContent = okLabel;
+  dom.dialogOk.classList.toggle('btn-danger', danger);
+  dom.dialogOk.classList.toggle('btn-accent', !danger);
+}
+
+function dialogItemRow(item) {
+  const row = node('label', 'dialog-item');
+  const box = node('input');
+  box.type = 'checkbox';
+  box.checked = item.checked !== false;
+  box.value = item.key;
+  const text = node('span', 'dialog-item-text');
+  const label = node('span', 'dialog-item-label');
+  label.textContent = item.label;
+  text.appendChild(label);
+  if (item.sub) {
+    const sub = node('span', 'dialog-item-sub');
+    sub.textContent = item.sub;
+    text.appendChild(sub);
+  }
+  row.append(box, text);
+  return row;
 }
 
 const askName = (title, value, okLabel = 'Save') => openDialog({ title, value, okLabel });

@@ -1,0 +1,387 @@
+/*
+ * Sidebar group rows and row menus, the context menu, the browse (drill-down)
+ * list, the pane resizers, and the modal dialog with its list and buttons.
+ * Loaded after styles-panel.css.
+ */
+
+/* ------------------------- groups, menu, dialog ------------------------- */
+
+.sidebar-modes-row {
+  display: flex;
+  align-items: center;
+  padding: 0 8px 8px;
+  gap: 2px;
+}
+.sidebar-modes-row .sidebar-modes {
+  flex: 1;
+  padding: 0;
+}
+#new-group {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  line-height: 1;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+}
+
+/* The row holds the caret, the chat, and a menu button that appears on hover. */
+.row-menu {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 90ms ease;
+}
+.session-row:hover .row-menu,
+.row-menu:focus-visible {
+  opacity: 1;
+}
+.row-menu:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+.session-item.dragging {
+  opacity: 0.45;
+}
+
+.group-empty {
+  padding: 8px 10px 10px 26px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.group-empty.standalone {
+  padding: 14px 12px;
+  text-align: center;
+}
+
+/* Context menu */
+.menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 190px;
+  max-width: 260px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+  border-radius: var(--radius);
+}
+.menu-heading {
+  padding: 5px 9px 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.menu-item:hover {
+  background: var(--panel-2);
+}
+.menu-item.danger {
+  color: var(--danger);
+}
+.menu-item.danger:hover {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+}
+.menu-hint {
+  color: var(--muted);
+  font-size: 11px;
+}
+.menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+/* ------------------------ browse (drill-down) ------------------------ */
+
+.session-list.browsing {
+  padding: 4px 0 10px;
+}
+.browse-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
+}
+.browse-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font-size: 13px;
+  gap: 6px;
+  padding: 6px 8px;
+}
+.browse-main:hover {
+  color: var(--text);
+  background: var(--panel-2);
+}
+.browse-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.browse-suffix {
+  flex: 0 0 auto;
+  color: var(--faint);
+  font-size: 12px;
+}
+.browse-count {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.browse-row.drag-over .browse-main {
+  outline: 1px dashed var(--accent);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+/* ------------------------------ resizing ------------------------------ */
+
+/* A thin seam between panes. The hit area is wider than the line so it is
+   actually grabbable, which is why the handle is padded rather than bordered. */
+.resizer {
+  flex: 0 0 5px;
+  position: relative;
+  z-index: 5;
+  background: transparent;
+  cursor: col-resize;
+}
+.resizer::after {
+  content: '';
+  position: absolute;
+  inset: 0 2px;
+  background: transparent;
+  transition: background 110ms ease;
+}
+.resizer:hover::after,
+.resizer:focus-visible::after,
+.resizer.dragging::after {
+  background: var(--accent);
+}
+.resizer:focus-visible {
+  outline: none;
+}
+.app.sidebar-hidden #sidebar-resizer,
+.app.panel-hidden #panel-resizer {
+  display: none;
+}
+/* While dragging, stop the panes from swallowing the pointer or selecting text. */
+body.resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+body.resizing iframe,
+body.resizing .messages {
+  pointer-events: none;
+}
+
+/* ------------------------------- modal ------------------------------- */
+
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  background: rgb(0 0 0 / 0.5);
+  backdrop-filter: blur(3px);
+}
+.dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(460px, 100%);
+  max-height: min(620px, 100%);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--raised);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.46), 0 0 0 1px rgb(0 0 0 / 0.2);
+  border-radius: var(--radius-xl);
+}
+.dialog-head {
+  flex: 0 0 auto;
+  padding: 18px 20px 0;
+}
+.dialog-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.dialog-body {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.dialog-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 20px 0;
+}
+.dialog-content .input {
+  width: 100%;
+  padding: 9px 11px;
+  font-size: 13px;
+}
+.dialog-listwrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dialog-listbar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 2px 7px;
+}
+.dialog-selected {
+  color: var(--faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.link-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.link-btn:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+.dialog-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: var(--radius);
+  /* Hint that the list continues past the fold. */
+  position: relative;
+  background-image: linear-gradient(to top, var(--panel), transparent 24px);
+  background-attachment: local, scroll;
+}
+.dialog-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border-soft);
+  cursor: pointer;
+}
+.dialog-item:last-child {
+  border-bottom: 0;
+}
+.dialog-item:hover {
+  background: var(--panel-2);
+}
+.dialog-item input {
+  flex: 0 0 auto;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+.dialog-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.dialog-item-label {
+  font-size: 13px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  /* A pasted prompt can become a very long chat title; two lines is enough. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.dialog-item-sub {
+  color: var(--faint);
+  font-size: 11px;
+}
+.dialog-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 20px 18px;
+}
+.dialog-actions .spacer {
+  flex: 1;
+}
+.dialog-actions .btn {
+  padding: 7px 14px;
+  font-size: 13px;
+  white-space: nowrap;
+  min-width: 78px;
+}
+.dialog-actions .btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.btn-danger {
+  border-color: transparent;
+  background: var(--danger);
+  color: var(--accent-ink);
+}
+.btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 88%, black);
+  filter: none;
+}
+
+/* Row-level Remove: quiet until you point at it, then red. Only the final
+   button of a confirmation is a filled red one. */
+.btn-remove { background: none; border-color: transparent; color: var(--muted); }
+.btn-remove:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }

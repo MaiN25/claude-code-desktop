@@ -34,20 +34,70 @@
       .replace(/\[([^\]]+)\]\([^\s)]*\)/g, '$1');
   }
 
-  function renderMarkdown(src) {
+  // A row is a table row only if the line under it is the delimiter, so the
+  // block loop needs one line of lookahead.
+  function isDelimiter(line) {
+    return typeof line === 'string'
+      && /\|/.test(line)
+      && /^\s*\|?(\s*:?-{1,}:?\s*\|)*\s*:?-{1,}:?\s*\|?\s*$/.test(line);
+  }
+
+  function cellsOf(line) {
+    return line
+      .trim()
+      .replace(/^\||\|$/g, '')
+      .split('|')
+      .map((c) => c.trim());
+  }
+
+  // Alignment goes on a class, not a style attribute: the renderer's CSP
+  // allows `style-src 'self'` only, which blocks inline styles outright.
+  function alignOf(cell) {
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    if (left && right) return ' class="ta-c"';
+    if (right) return ' class="ta-r"';
+    return '';
+  }
+
+  /** The table whose header is `lines[i]`; `next` is the first line after it. */
+  function renderTable(lines, i) {
+    const aligns = cellsOf(lines[i + 1]).map(alignOf);
+    const head = cellsOf(lines[i])
+      .map((c, n) => `<th${aligns[n] || ''}>${inlineMarkdown(c)}</th>`)
+      .join('');
+    const body = [];
+    let next = i + 2;
+    for (; next < lines.length; next += 1) {
+      const row = lines[next].trim();
+      if (!row || !row.includes('|')) break;
+      body.push(
+        `<tr>${cellsOf(row)
+          .map((c, n) => `<td${aligns[n] || ''}>${inlineMarkdown(c)}</td>`)
+          .join('')}</tr>`,
+      );
+    }
+    return { html: `<table><thead><tr>${head}</tr></thead><tbody>${body.join('')}</tbody></table>`, next };
+  }
+
+  /** Lift fenced and inline code out as placeholders; the rest is escaped. */
+  function liftCode(src) {
     const fences = [];
     let text = String(src ?? '').replace(/```[ \t]*([\w+-]*)\n?([\s\S]*?)```/g, (_m, _lang, code) => {
       fences.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`);
       return `\u0000F${fences.length - 1}\u0000`;
     });
-
     text = escapeHtml(text);
-
     const codes = [];
     text = text.replace(/`([^`\n]+)`/g, (_m, code) => {
       codes.push(`<code>${code}</code>`);
       return `\u0000C${codes.length - 1}\u0000`;
     });
+    return { text, fences, codes };
+  }
+
+  function renderMarkdown(src) {
+    const { text, fences, codes } = liftCode(src);
 
     const out = [];
     let paragraph = [];
@@ -65,26 +115,9 @@
       }
     };
 
-    // A row is a table row only if the line under it is the delimiter, so the
-    // block loop needs one line of lookahead.
-    const isDelimiter = (line) =>
-      typeof line === 'string'
-      && /\|/.test(line)
-      && /^\s*\|?(\s*:?-{1,}:?\s*\|)*\s*:?-{1,}:?\s*\|?\s*$/.test(line);
-    const cellsOf = (line) =>
-      line
-        .trim()
-        .replace(/^\||\|$/g, '')
-        .split('|')
-        .map((c) => c.trim());
-    // Alignment goes on a class, not a style attribute: the renderer's CSP
-    // allows `style-src 'self'` only, which blocks inline styles outright.
-    const alignOf = (cell) => {
-      const left = cell.startsWith(':');
-      const right = cell.endsWith(':');
-      if (left && right) return ' class="ta-c"';
-      if (right) return ' class="ta-r"';
-      return '';
+    const endBlock = () => {
+      flushParagraph();
+      closeList();
     };
 
     const lines = text.split('\n');
@@ -93,57 +126,37 @@
       const line = raw.trimEnd();
 
       if (line.includes('|') && isDelimiter(lines[i + 1])) {
-        flushParagraph();
-        closeList();
-        const aligns = cellsOf(lines[i + 1]).map(alignOf);
-        const head = cellsOf(line)
-          .map((c, n) => `<th${aligns[n] || ''}>${inlineMarkdown(c)}</th>`)
-          .join('');
-        const body = [];
-        i += 2;
-        for (; i < lines.length; i += 1) {
-          const row = lines[i].trim();
-          if (!row || !row.includes('|')) break;
-          body.push(
-            `<tr>${cellsOf(row)
-              .map((c, n) => `<td${aligns[n] || ''}>${inlineMarkdown(c)}</td>`)
-              .join('')}</tr>`,
-          );
-        }
-        i -= 1;
-        out.push(`<table><thead><tr>${head}</tr></thead><tbody>${body.join('')}</tbody></table>`);
+        endBlock();
+        const table = renderTable(lines, i);
+        out.push(table.html);
+        i = table.next - 1;
         continue;
       }
 
       if (/^\u0000F\d+\u0000$/.test(line.trim())) {
-        flushParagraph();
-        closeList();
+        endBlock();
         out.push(line.trim());
         continue;
       }
       if (!line.trim()) {
-        flushParagraph();
-        closeList();
+        endBlock();
         continue;
       }
       const heading = /^(#{1,4})\s+(.*)$/.exec(line);
       if (heading) {
-        flushParagraph();
-        closeList();
+        endBlock();
         const level = Math.min(heading[1].length, 3);
         out.push(`<h${level}>${inlineMarkdown(heading[2])}</h${level}>`);
         continue;
       }
       if (/^(---+|\*\*\*+)$/.test(line.trim())) {
-        flushParagraph();
-        closeList();
+        endBlock();
         out.push('<hr />');
         continue;
       }
       const quote = /^&gt;\s?(.*)$/.exec(line);
       if (quote) {
-        flushParagraph();
-        closeList();
+        endBlock();
         out.push(`<blockquote>${inlineMarkdown(quote[1])}</blockquote>`);
         continue;
       }
