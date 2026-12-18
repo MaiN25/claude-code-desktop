@@ -175,4 +175,4 @@ function register({ conversations }) {
   }));
 }
 
-module.exports = { register, targetOf, sharesSettingsLive };
+module.exports = { register, targetOf };

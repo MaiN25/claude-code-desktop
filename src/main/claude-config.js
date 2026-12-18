@@ -562,7 +562,6 @@ function liveParts(provider) {
 
 module.exports = {
   create,
-  runBinary,
   refreshChat,
   reaches,
   liveParts,
@@ -571,14 +570,10 @@ module.exports = {
   checkPluginId,
   checkName,
   readServers,
-  describeServer,
   parseMcpList,
-  describePlugin,
-  scrub,
   bareUrl,
   ConfigError,
   SCOPES,
-  TRANSPORTS,
   DEFAULT_TARGET,
   DEFAULT_CONFIG_DIR,
 };

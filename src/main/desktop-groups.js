@@ -101,4 +101,4 @@ function readDesktopGroups({ configs = null, legOf = null } = {}) {
   return out;
 }
 
-module.exports = { readDesktopGroups, configFiles };
+module.exports = { readDesktopGroups };

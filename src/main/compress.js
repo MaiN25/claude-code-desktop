@@ -392,4 +392,4 @@ function tidyText(input) {
   return { text: lines.join('\n'), kind: kindOf(lines) };
 }
 
-module.exports = { compressText, tidyText, searchableCopy, NOTE_ROOM, _internal: { clean, collapseRepeats, headTail, asTable, kindOf, template, compressLog, compressSearch, compressTable, compressJson } };
+module.exports = { compressText, tidyText, searchableCopy, NOTE_ROOM, _internal: { clean, collapseRepeats, asTable, kindOf, template, compressJson } };

@@ -357,7 +357,6 @@ module.exports = {
   rateLimitOf,
   peerMessageOf,
   peerHoldOf,
-  compactDoneEvent,
   failureNotice,
   storedSystemEvents,
 };
