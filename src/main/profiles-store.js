@@ -19,6 +19,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { cachedJson } = require('./json-file');
 const setupSync = require('./setup-sync');
+const { UserError } = require('./user-error');
 const { dataDir, pathKey, samePath, keychainPassword } = require('./platform');
 
 const HOME = os.homedir();
@@ -41,13 +42,7 @@ const TYPES = {
   gateway: { label: 'Custom gateway', secret: true },
 };
 
-class ProfileError extends Error {
-  constructor(message, { remedy } = {}) {
-    super(message);
-    this.name = 'ProfileError';
-    this.remedy = remedy;
-  }
-}
+class ProfileError extends UserError {}
 
 /* ------------------------------- storage ------------------------------- */
 

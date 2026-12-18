@@ -13,6 +13,7 @@ const { randomUUID } = require('node:crypto');
 const { resolveProfile } = require('./profiles');
 const { DEFAULT_WINDOW } = require('./reply-cap');
 const procs = require('./procs');
+const { withTimeout } = require('./timeout');
 const { savedCostTotal } = require('./spend-records');
 const { subagentModelFor } = require('./subagent-tier');
 const subChats = require('./sub-chats');
@@ -189,10 +190,8 @@ class Conversation {
   /** Switch this.mcpOff off quietly: a name this provider does not load is not an error. */
   async #switchOff() {
     if (!this.mcpOff.length) return;
-    let timer;
     const all = Promise.all(this.mcpOff.map((name) => this.query.toggleMcpServer(name, false).catch(() => {})));
-    await Promise.race([all, new Promise((resolve) => (timer = setTimeout(resolve, 8000)))]);
-    clearTimeout(timer);
+    await withTimeout(all, 8000, 'Switching connectors off took too long.').catch(() => {});
   }
 
   /** Start a turn with a message from the person, after any start-up connector switches. */

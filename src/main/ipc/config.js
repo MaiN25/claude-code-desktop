@@ -44,9 +44,6 @@ function targetOf(id) {
   return { id, label: provider.label, configDir: profiles.configDirOf(provider), env };
 }
 
-/** The handler for one channel: a target, the call, and `ok: true` on the answer. A throw is answered by `handle`. */
-const withTarget = (fn) => async (payload) => ({ ok: true, ...(await fn(targetOf(payload.profileId), payload)) });
-
 /**
  * Bring every running chat the change reaches up to date. Returns notes for
  * chats that could not take it now.
@@ -83,45 +80,51 @@ function register({ conversations }) {
     ],
   }));
 
-  handle('config:servers', withTarget((target, { cwd }) => ({ servers: mcp.listServers(target, { cwd }) })));
+  handle('config:servers', (payload) => ({ ok: true, servers: mcp.listServers(targetOf(payload.profileId), { cwd: payload.cwd }) }));
 
-  handle('config:check-servers', withTarget(async (target, { cwd }) => ({ health: await mcp.checkServers(call, target, { cwd }) })));
+  handle('config:check-servers', async (payload) => ({ ok: true, health: await mcp.checkServers(call, targetOf(payload.profileId), { cwd: payload.cwd }) }));
 
-  handle('config:add-server', withTarget(async (target, form) => {
+  handle('config:add-server', async (form) => {
+    const target = targetOf(form.profileId);
     const added = await mcp.addServer(call, target, form);
     // Main keeps the config (with any secret) only long enough to hand it to running chats.
     const config = mcp.serverConfigOf(form);
     const refresh = await refreshChats(conversations, target, {
       cwd: form.cwd, scope: added.scope, part: 'mcp', change: { kind: 'server-added', name: added.name, config },
     });
-    return { ...added, ...refresh };
-  }));
+    return { ok: true, ...added, ...refresh };
+  });
 
-  handle('config:remove-server', withTarget(async (target, payload) => {
+  handle('config:remove-server', async (payload) => {
+    const target = targetOf(payload.profileId);
     const removed = await mcp.removeServer(call, target, payload);
     const refresh = await refreshChats(conversations, target, {
       cwd: payload.cwd, scope: payload.scope || 'user', part: 'mcp', change: { kind: 'server-removed', name: removed.name },
     });
-    return { ...removed, ...refresh };
-  }));
+    return { ok: true, ...removed, ...refresh };
+  });
 
-  handle('config:plugins', withTarget((target, { cwd }) => plugins.listPlugins(call, target, { cwd })));
+  handle('config:plugins', async (payload) => ({ ok: true, ...(await plugins.listPlugins(call, targetOf(payload.profileId), { cwd: payload.cwd })) }));
 
-  handle('config:available-plugins', withTarget(async (target, { cwd }) => ({ available: await plugins.availablePlugins(call, target, { cwd }) })));
+  handle('config:available-plugins', async (payload) => ({ ok: true, available: await plugins.availablePlugins(call, targetOf(payload.profileId), { cwd: payload.cwd }) }));
 
   /** Each plugin change: run it, then reload plugins in the chats it reaches. */
-  const pluginChange = (fn) => withTarget(async (target, payload) => {
+  const pluginChange = (fn) => async (payload) => {
+    const target = targetOf(payload.profileId);
     const result = await fn(target, payload);
     const refresh = await refreshChats(conversations, target, {
       cwd: payload.cwd, scope: payload.scope || 'user', part: 'plugins', change: { kind: 'plugins' },
     });
-    return { ...result, ...refresh };
-  });
+    return { ok: true, ...result, ...refresh };
+  };
 
   handle('config:install-plugin', pluginChange((t, p) => plugins.installPlugin(call, t, p)));
   handle('config:uninstall-plugin', pluginChange((t, p) => plugins.uninstallPlugin(call, t, p)));
   handle('config:plugin-enabled', pluginChange((t, p) => plugins.setPluginEnabled(call, t, p)));
-  handle('config:add-marketplace', withTarget((t, p) => plugins.addMarketplace(call, t, p)));
+  handle('config:add-marketplace', async (payload) => {
+    const target = targetOf(payload.profileId);
+    return { ok: true, ...(await plugins.addMarketplace(call, target, payload)) };
+  });
   handle('config:remove-marketplace', pluginChange((t, p) => plugins.removeMarketplace(call, t, p)));
 }
 

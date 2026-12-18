@@ -37,6 +37,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { dataDir } = require('./platform');
+const { UserError } = require('./user-error');
 const { readJson, writeJson, writeText } = require('./json-file');
 
 /** The three rule lists, in the order Claude Code applies them: deny wins over ask, ask over allow. */
@@ -57,7 +58,7 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 /** Characters that do not show, or reorder text, escaped wherever a rule is displayed. */
 const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
 
-class PermissionsError extends Error {}
+class PermissionsError extends UserError {}
 
 const plainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 

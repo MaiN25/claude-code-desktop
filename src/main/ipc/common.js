@@ -14,11 +14,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const profiles = require('../profiles-store');
+const { UserError } = require('../user-error');
 
 /** The failure answer for an error: its message, and its remedy when it has one (ProfileError, ConfigError). */
 function fail(err) {
   const payload = { ok: false, error: err?.message || String(err) };
-  if (err?.remedy) payload.remedy = err.remedy;
+  if (err instanceof UserError && err.remedy) payload.remedy = err.remedy;
   return payload;
 }
 

@@ -18,6 +18,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { UserError } = require('./user-error');
 
 const HOME = os.homedir();
 
@@ -29,7 +30,7 @@ const TIMEOUTS = { read: 30_000, write: 60_000, network: 180_000 };
 const IN_SESSION = /inside a Claude Code session/i;
 
 /** A message for the person; `remedy` says what to do about it. */
-class ConfigError extends Error {}
+class ConfigError extends UserError {}
 
 const bad = (message) => {
   throw new ConfigError(message);

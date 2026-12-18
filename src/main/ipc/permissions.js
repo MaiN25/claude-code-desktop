@@ -22,6 +22,7 @@ const setupSync = require('../setup-sync');
 const sessions = require('../sessions');
 const perms = require('../permissions');
 const { samePath } = require('../platform');
+const { withTimeout } = require('../timeout');
 const { handle, providerOfTarget } = require('./common');
 
 const DEFAULT_TARGET = '~';
@@ -81,17 +82,11 @@ async function liveRules(conversations, conversationId, target, cwd) {
   const provider = profiles.getProvider(conversation.profileId);
   if (!provider || !samePath(profiles.configDirOf(provider), target.configDir)) return null;
   if (!cwd || !samePath(conversation.cwd, cwd)) return null;
-  let timer;
   try {
-    const answer = await Promise.race([
-      query.listPermissionRules(),
-      new Promise((resolve) => (timer = setTimeout(() => resolve(null), LIVE_TIMEOUT_MS))),
-    ]);
+    const answer = await withTimeout(query.listPermissionRules(), LIVE_TIMEOUT_MS, 'The chat did not answer in time.');
     return answer?.state || null;
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -181,13 +176,10 @@ async function settingsListing({ profileId, cwd: rawCwd }) {
   };
 }
 
-/** A handler whose answer is `ok: true` and its result. A throw is answered by `handle`. */
-const answered = (fn) => async (payload) => ({ ok: true, ...(await fn(payload)) });
-
 function register({ conversations }) {
-  handle('permissions:list', answered((payload) => listing(conversations, payload)));
+  handle('permissions:list', async (payload) => ({ ok: true, ...(await listing(conversations, payload)) }));
 
-  handle('permissions:change', answered(async (payload) => {
+  handle('permissions:change', async (payload) => {
     const target = targetOf(payload.profileId);
     const scope = perms.checkScope(payload.scope);
     const cwd = folderOf(payload.cwd);
@@ -197,13 +189,13 @@ function register({ conversations }) {
     const p = written.permissions;
     const refresh = await refreshChats(conversations, target, scope, cwd, { permissions: Object.keys(p).length ? p : null });
     const fresh = await listing(conversations, payload);
-    return { ...fresh, ...refresh };
-  }));
+    return { ok: true, ...fresh, ...refresh };
+  });
 
-  handle('claude-settings:list', answered((payload) => settingsListing(payload)));
+  handle('claude-settings:list', async (payload) => ({ ok: true, ...(await settingsListing(payload)) }));
 
   // User settings only; the key and value are checked in permissions.js, never trusted as sent.
-  handle('claude-settings:set', answered(async (payload) => {
+  handle('claude-settings:set', async (payload) => {
     const target = targetOf(payload.profileId);
     const file = perms.settingsPath('user', target);
     const { key } = perms.checkSetting(payload.key, payload.value);
@@ -211,8 +203,8 @@ function register({ conversations }) {
     const value = key in written.settings ? written.settings[key] : null;
     const refresh = await refreshChats(conversations, target, 'user', null, { [key]: value });
     const fresh = await settingsListing(payload);
-    return { ...fresh, ...refresh };
-  }));
+    return { ok: true, ...fresh, ...refresh };
+  });
 }
 
 module.exports = { register, targetOf };
