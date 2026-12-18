@@ -13,6 +13,7 @@
 
 let claudeSettingsView = null;
 
+const CS_CUSTOM = '__custom__';
 const CS_BOOL = [['', 'Not set'], ['true', 'On'], ['false', 'Off']];
 
 /** The editable settings, in the order the sheet shows them: [key, label, hint, kind, extra]. */
@@ -23,12 +24,12 @@ const CS_FIELDS = [
     ['effortLevel', 'Effort', 'How hard Claude thinks by default. Lower effort uses fewer tokens.', 'select', [['', 'Not set'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high']]],
   ]],
   ['Model', [
-    ['model', 'Model', 'The model Claude Code starts with, such as opus, sonnet or a full model ID.', 'text', { list: ['default', 'opus', 'sonnet', 'haiku'], placeholder: 'Model name or alias' }],
+    ['model', 'Model', 'The model Claude Code starts with, such as opus, sonnet or a full model ID.', 'choice', { choices: 'models', placeholder: 'Model name or alias' }],
     ['fallbackModel', 'Fallback models', 'Tried in order when the main model is overloaded. Separate names with commas.', 'list', { placeholder: 'sonnet, haiku' }],
     ['fastMode', 'Fast mode', 'Faster output on models that offer it.', 'bool'],
   ]],
   ['Replies', [
-    ['outputStyle', 'Output style', 'How Claude writes its replies: a built-in style or one of yours.', 'text', { list: ['default', 'Explanatory', 'Learning'], placeholder: 'Style name' }],
+    ['outputStyle', 'Output style', 'How Claude writes its replies: a built-in style or one of yours.', 'choice', { choices: 'styles', placeholder: 'Style name' }],
     ['language', 'Language', 'The language Claude replies in, such as japanese or spanish.', 'text', { placeholder: 'Language' }],
   ]],
   ['Memory and history', [
@@ -53,6 +54,7 @@ async function openClaudeSettings(targetId) {
   const targets = data.targets;
   let target = initialPermTarget(targets, targetId);
   let current = null;
+  let choices = null;
 
   sub.textContent = 'Changes go to the provider\'s user settings.json; nothing else in the file changes. Chats pick them up when they start, and most open chats on their own.';
 
@@ -82,8 +84,13 @@ async function openClaudeSettings(targetId) {
     body.innerHTML = '';
     body.textContent = 'Reading settings…';
     say(message);
-    const res = await bridge.claudeSettingsList({ profileId: target.id, cwd });
+    const [res, picks] = await Promise.all([
+      bridge.claudeSettingsList({ profileId: target.id, cwd }),
+      bridge.claudeSettingsChoices({ profileId: target.id }),
+    ]);
     if (showing !== target || !body.isConnected) return;
+    // Without the lists the selects still offer Not set, the current value and Custom…
+    choices = picks?.ok ? picks : null;
     if (!res.ok) {
       body.textContent = '';
       return say(res.error, true);
@@ -117,7 +124,7 @@ async function openClaudeSettings(targetId) {
       warn.textContent = `${tilde(res.file.path)}: ${res.file.error}`;
       body.appendChild(warn);
     }
-    for (const [title, fields] of CS_FIELDS) body.appendChild(csGroup(title, fields, res.values || {}, save));
+    for (const [title, fields] of CS_FIELDS) body.appendChild(csGroup(title, fields, res.values || {}, save, choices));
     body.appendChild(csEffective(res, say));
   }
 
@@ -125,17 +132,17 @@ async function openClaudeSettings(targetId) {
 }
 
 /** One titled group of settings. */
-function csGroup(title, fields, values, save) {
+function csGroup(title, fields, values, save, choices) {
   const form = node('div', 'manage-form cs-group');
   const h = node('h3');
   h.textContent = title;
   form.appendChild(h);
-  for (const field of fields) form.appendChild(csField(field, values, save));
+  for (const field of fields) form.appendChild(csField(field, values, save, choices));
   return form;
 }
 
 /** A label, its hint and its control for one setting. */
-function csField([key, label, hint, kind, extra], values, save) {
+function csField([key, label, hint, kind, extra], values, save, choices) {
   const row = node('div', 'cs-field');
   const name = node('label', 'cs-label');
   name.textContent = label;
@@ -156,6 +163,8 @@ function csField([key, label, hint, kind, extra], values, save) {
       save(key, v, label, s);
     });
     control.appendChild(s);
+  } else if (kind === 'choice') {
+    control.appendChild(csChoice(id, key, value, extra, choices, label, save));
   } else if (kind === 'attribution') {
     control.appendChild(csAttribution(id, value, label, save));
   } else {
@@ -197,6 +206,75 @@ function csField([key, label, hint, kind, extra], values, save) {
     control.append(input, button);
   }
   return row;
+}
+
+/** The options a `choice` setting offers: [value, label, group], from the lists main sent. */
+function csChoiceOptions(which, choices) {
+  if (which === 'models') return (choices?.models || []).map((m) => [m.value, m.label, m.group]);
+  const styles = choices?.styles || { builtIn: ['default', 'Explanatory', 'Learning'], user: [] };
+  return [...styles.builtIn.map((n) => [n, n, 'Built in']), ...styles.user.map((n) => [n, n, 'Yours'])];
+}
+
+/**
+ * A select of known values with Not set and Custom…. A saved value that is
+ * not listed stays as its own option, so opening the sheet never loses it.
+ * Custom… shows a text box and a Save button for any other value.
+ */
+function csChoice(id, key, value, extra, choices, label, save) {
+  const wrap = node('div', 'cs-choice');
+  const have = value === undefined || value === null ? '' : String(value);
+  const s = node('select', 'input');
+  s.id = id;
+  const add = (parent, v, text) => {
+    const o = node('option');
+    o.value = v;
+    o.textContent = text;
+    parent.appendChild(o);
+  };
+  add(s, '', 'Not set');
+  const known = new Set(['']);
+  const groups = new Map();
+  for (const [v, text, group] of csChoiceOptions(extra.choices, choices)) {
+    if (known.has(v)) continue;
+    known.add(v);
+    if (!groups.has(group)) {
+      const g = node('optgroup');
+      g.label = group;
+      groups.set(group, g);
+      s.appendChild(g);
+    }
+    add(groups.get(group), v, text);
+  }
+  if (have && !known.has(have)) add(s, have, `${have} (current)`);
+  add(s, CS_CUSTOM, 'Custom…');
+  s.value = have;
+
+  const custom = node('div', 'pf-row cs-choice-custom');
+  const input = node('input', 'input cs-input');
+  input.type = 'text';
+  input.spellcheck = false;
+  input.placeholder = extra.placeholder || '';
+  input.setAttribute('aria-label', `${label}, custom value`);
+  input.value = have && !known.has(have) ? have : '';
+  const button = node('button', 'btn btn-sm');
+  button.type = 'button';
+  button.textContent = 'Save';
+  custom.append(input, button);
+  custom.hidden = true;
+  const submit = () => save(key, input.value.trim() || null, label, button);
+  button.addEventListener('click', submit);
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    submit();
+  });
+  s.addEventListener('change', () => {
+    custom.hidden = s.value !== CS_CUSTOM;
+    if (s.value === CS_CUSTOM) return input.focus();
+    save(key, s.value === '' ? null : s.value, label, s);
+  });
+  wrap.append(s, custom);
+  return wrap;
 }
 
 /** Attribution: Claude Code's default, hidden, or custom commit and pull request text. */

@@ -31,7 +31,7 @@ function isWebUrl(url) {
 }
 
 /** The items for the app's own screens, which macOS keeps in the app menu and the rest in File. */
-const screenItems = (item) => ['providers', 'permissions', 'sync-setup', 'manage-config', 'shortcuts'].map((id) => item(id));
+const screenItems = (item) => ['providers', 'permissions', 'claude-settings', 'sync-setup', 'manage-config', 'shortcuts'].map((id) => item(id));
 
 function viewMenu(item) {
   return [

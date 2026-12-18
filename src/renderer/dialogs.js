@@ -257,16 +257,39 @@ function openSheet({ title, className = '', onClose = null }) {
   };
   const close = () => {
     document.removeEventListener('keydown', onKey);
+    stopWatching();
     backdrop.remove();
     restoreFocus(opener);
     onClose?.();
   };
-  // Callers fill the sheet after this returns, so look for the first control a tick later.
-  setTimeout(() => {
-    if (backdrop.isConnected && !sheet.contains(document.activeElement)) {
-      (focusablesIn(sheet).find((el) => !el.classList.contains('icon-btn')) || focusablesIn(sheet)[0] || sheet).focus();
-    }
-  }, 0);
+  // Callers fill the sheet after this returns, and some fill it again after an
+  // await, so focus the first control a tick later and keep looking while the
+  // sheet changes. Stop for good once the person moves focus or acts inside it.
+  const firstControl = () => focusablesIn(sheet).find((el) => !el.classList.contains('icon-btn'));
+  let autoFocused = null;
+  let watcher = null;
+  const stopWatching = () => {
+    watcher?.disconnect();
+    watcher = null;
+    clearTimeout(giveUp);
+  };
+  const autoFocus = () => {
+    if (!backdrop.isConnected) return stopWatching();
+    const at = document.activeElement;
+    // Focus the person (or an earlier pass) put somewhere in the sheet stays.
+    if (sheet.contains(at) && at !== sheet && at !== autoFocused) return stopWatching();
+    const target = firstControl() || (autoFocused ? null : focusablesIn(sheet)[0] || sheet);
+    if (!target || target === at) return;
+    autoFocused = target;
+    target.focus();
+    if (firstControl() === target) stopWatching();
+  };
+  const giveUp = setTimeout(stopWatching, 3000);
+  setTimeout(autoFocus, 0);
+  watcher = new MutationObserver(autoFocus);
+  watcher.observe(sheet, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'disabled'] });
+  sheet.addEventListener('mousedown', stopWatching);
+  sheet.addEventListener('keydown', stopWatching);
   document.addEventListener('keydown', onKey);
   backdrop.addEventListener('mousedown', (e) => e.target === backdrop && close());
 

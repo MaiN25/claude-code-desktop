@@ -169,6 +169,7 @@ for (const area of [
   require('./ipc/housekeeping'),
   require('./ipc/config'),
   require('./ipc/permissions'),
+  require('./ipc/claude-settings'),
 ]) {
   area.register(context);
 }

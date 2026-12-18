@@ -84,6 +84,7 @@ contextBridge.exposeInMainWorld('api', {
   permissionsChange: invoke('permissions:change'),
   claudeSettingsList: invoke('claude-settings:list'),
   claudeSettingsSet: invoke('claude-settings:set'),
+  claudeSettingsChoices: invoke('claude-settings:choices'),
   spendHistory: invoke('spend:history'),
   chatCost: invoke('spend:chat'),
 
@@ -144,6 +145,7 @@ contextBridge.exposeInMainWorld('api', {
       'menu:sync-setup',
       'menu:manage-config',
       'menu:permissions',
+      'menu:claude-settings',
       'menu:compress-archived',
       'menu:worktrees',
       'menu:collapse-sidebar',
