@@ -40,22 +40,7 @@ async function openPermissions(targetId) {
 
   sub.textContent = 'Rules decide which tools run without asking, which always ask, and which never run. The app changes only the permissions in your user settings and this folder\'s local settings.';
 
-  const top = node('div', 'manage-top');
-  const pick = node('select', 'input');
-  for (const t of targets) {
-    const o = node('option');
-    o.value = t.id;
-    o.textContent = t.isDefault && t.id !== '~' ? `${t.label} (uses ~/.claude)` : t.label;
-    pick.appendChild(o);
-  }
-  pick.value = target.id;
-  const reload = node('button', 'btn btn-sm');
-  reload.type = 'button';
-  reload.classList.add('btn-ghost', 'icon-only');
-  reload.appendChild(icon('refresh'));
-  reload.title = 'Refresh';
-  reload.setAttribute('aria-label', 'Refresh rules');
-  top.append(pick, reload);
+  const { top, pick, reload } = permTargetBar(targets, target);
   const note = node('div', 'manage-note small');
   const body = node('div', 'manage-body');
   const status = node('div', 'manage-status small');
@@ -109,13 +94,7 @@ async function openPermissions(targetId) {
   }
 
   function drawNote(res) {
-    note.innerHTML = '';
-    const bits = [];
-    if (res.cwd) bits.push(`Folder: ${tilde(res.cwd)}.`);
-    else bits.push('Open a folder to see and change its rules.');
-    if (res.target.shared) bits.push(`${res.target.label} also loads your rules from ~/.claude${res.target.sharesLive ? '' : ' (as of its last sync)'}.`);
-    for (const n of res.notes || []) bits.push(n);
-    note.textContent = bits.join(' ');
+    permFillNote(note, res);
     if (res.target.shared) {
       const go = node('button', 'link-btn');
       go.textContent = 'Show ~/.claude';
@@ -132,28 +111,9 @@ async function openPermissions(targetId) {
     current = res;
     drawNote(res);
     body.innerHTML = '';
-    for (const [list, label, hint] of PERM_LISTS) {
-      const section = node('div', 'perm-section');
-      const head = node('div', 'perm-head');
-      const h = node('h3');
-      h.textContent = label;
-      const help = node('span', 'muted small');
-      help.textContent = hint;
-      head.append(h, help);
-      section.appendChild(head);
-      const rows = res.rules.filter((r) => r.list === list);
-      const listEl = node('div', 'manage-list');
-      if (!rows.length) {
-        const empty = node('div', 'muted small perm-empty');
-        empty.textContent = 'No rules.';
-        listEl.appendChild(empty);
-      }
-      for (const r of rows) listEl.appendChild(ruleRow(r, label));
-      section.appendChild(listEl);
-      body.appendChild(section);
-    }
-    body.appendChild(addForm(res));
-    body.appendChild(modeForm(res));
+    for (const [list, label, hint] of PERM_LISTS) body.appendChild(permSection(res, list, label, hint, change));
+    body.appendChild(permAddForm(res, change, say));
+    body.appendChild(permModeForm(res, change));
     for (const scope of ['user', 'local']) {
       const f = res.files[scope];
       if (f?.error) {
@@ -164,124 +124,177 @@ async function openPermissions(targetId) {
     }
   }
 
-  function ruleRow(r, listLabel) {
-    const row = node('div', 'manage-row');
-    // Plain description first; the rule's own syntax is a hint underneath.
-    const d = r.description;
-    const plain = d ? `${d.prefix}${d.emphasis}${d.suffix}`.trim() : '';
-    const name = node(plain ? 'span' : 'code', 'manage-name perm-rule');
-    name.textContent = plain || r.display;
-    name.title = r.display;
-    const badge = node('span', `perm-badge perm-${r.scope}`);
-    badge.textContent = r.scopeLabel;
-    if (r.path) badge.title = tilde(r.path);
-    row.append(name, badge);
-    if (r.editable) {
-      const remove = node('button', 'btn btn-ghost btn-sm btn-remove');
-      remove.textContent = 'Remove';
-      remove.addEventListener('click', async () => {
-        const file = r.scope === 'user' ? 'your user settings' : 'this folder\'s local settings';
-        const yes = await openDialog({
-          title: `Remove ${r.display}?`,
-          body: `It comes out of the ${listLabel} list in ${file} (${tilde(r.path)}). Nothing else in the file changes.`,
-          okLabel: 'Remove',
-          danger: true,
-        });
-        if (!yes) return;
-        await change({ scope: r.scope, op: 'remove', list: r.list, rule: r.rule }, `Removed ${r.display}.`, remove);
-      });
-      row.appendChild(remove);
-    } else {
-      const ro = node('span', 'muted small perm-ro');
-      ro.textContent = 'read only';
-      ro.title = r.readOnly || '';
-      row.appendChild(ro);
-    }
-    const meta = node('span', 'manage-meta muted small');
-    const bits = [];
-    if (plain) {
-      const syntax = node('code', 'perm-syntax');
-      syntax.textContent = r.display;
-      meta.append(syntax);
-    }
-    if (r.notInEffect) bits.push('Not applied: your organization allows only its own rules.');
-    if (!r.editable && r.readOnly) bits.push(r.readOnly);
-    if (bits.length) meta.append(`${plain ? ' · ' : ''}${bits.join(' · ')}`);
-    if (bits.length || plain) row.appendChild(meta);
-    return row;
-  }
-
-  const select = (options, value) => {
-    const s = node('select', 'input');
-    for (const [v, label] of options) {
-      const o = node('option');
-      o.value = v;
-      o.textContent = label;
-      s.appendChild(o);
-    }
-    s.value = value;
-    return s;
-  };
-
-  const scopeOptions = (res) => [['user', `User (${tilde(res.files.user?.path || '')})`], ...(res.cwd ? [['local', 'Folder (local): .claude/settings.local.json']] : [])];
-
-  function addForm(res) {
-    const form = node('div', 'manage-form perm-add');
-    const title = node('h3');
-    title.textContent = 'Add a rule';
-    const row = node('div', 'pf-row');
-    const list = select(PERM_LISTS.map(([v, l]) => [v, l]), 'allow');
-    const scope = select(scopeOptions(res), res.cwd ? 'local' : 'user');
-    const text = node('input', 'input perm-input');
-    text.type = 'text';
-    text.placeholder = 'Rule, such as Bash(npm test:*)';
-    text.spellcheck = false;
-    const add = node('button', 'btn btn-accent btn-sm');
-    add.textContent = 'Add';
-    row.append(list, scope, text, add);
-    const hint = node('span', 'pf-hint');
-    hint.textContent = 'Rule syntax: a tool name, or a tool with a pattern in brackets. Examples: Bash(npm test:*), Read(~/notes/**), WebFetch(domain:example.com), mcp__server__tool.';
-    const submit = async () => {
-      const rule = text.value.trim();
-      if (!rule) return say('Type a rule first.', true);
-      const label = PERM_LISTS.find(([v]) => v === list.value)[1];
-      await change({ scope: scope.value, op: 'add', list: list.value, rule }, `Added ${rule} to ${label}.`, add);
-    };
-    add.addEventListener('click', submit);
-    text.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        submit();
-      }
-    });
-    form.append(title, row, hint);
-    return form;
-  }
-
-  function modeForm(res) {
-    const form = node('div', 'manage-form perm-mode');
-    const title = node('h3');
-    title.textContent = 'Default permission mode';
-    const row = node('div', 'pf-row');
-    const scope = select(scopeOptions(res), 'user');
-    const modes = [['', 'Not set'], ...res.modeChoices.map((m) => [m, MODE_LABELS[m] || m])];
-    const mode = select(modes, res.modes.user || '');
-    const save = node('button', 'btn btn-sm');
-    save.textContent = 'Save';
-    scope.addEventListener('change', () => (mode.value = res.modes[scope.value] || ''));
-    save.addEventListener('click', () => {
-      const label = mode.value ? MODE_LABELS[mode.value] || mode.value : 'not set';
-      change({ scope: scope.value, op: 'mode', mode: mode.value || null }, `Default mode: ${label}.`, save);
-    });
-    row.append(scope, mode, save);
-    const where = [['user', 'user'], ['local', 'folder (local)'], ['project', 'project'], ['shared', 'from ~/.claude'], ['managed', 'managed']]
-      .filter(([k]) => res.modes[k])
-      .map(([k, l]) => `${l}: ${MODE_LABELS[res.modes[k]] || res.modes[k]}`);
-    const hint = node('span', 'pf-hint');
-    hint.textContent = `${where.length ? `Set now: ${where.join(', ')}. ` : ''}This is the mode Claude Code starts in, in the terminal and other tools. Chats in this app start in the mode picked below the message box.`;
-    form.append(title, row, hint);
-    return form;
-  }
-
   load();
+}
+
+/** The provider picker and the refresh button. */
+function permTargetBar(targets, target) {
+  const top = node('div', 'manage-top');
+  const pick = node('select', 'input');
+  for (const t of targets) {
+    const o = node('option');
+    o.value = t.id;
+    o.textContent = t.isDefault && t.id !== '~' ? `${t.label} (uses ~/.claude)` : t.label;
+    pick.appendChild(o);
+  }
+  pick.value = target.id;
+  const reload = node('button', 'btn btn-sm');
+  reload.type = 'button';
+  reload.classList.add('btn-ghost', 'icon-only');
+  reload.appendChild(icon('refresh'));
+  reload.title = 'Refresh';
+  reload.setAttribute('aria-label', 'Refresh rules');
+  top.append(pick, reload);
+  return { top, pick, reload };
+}
+
+function permFillNote(note, res) {
+  note.innerHTML = '';
+  const bits = [];
+  if (res.cwd) bits.push(`Folder: ${tilde(res.cwd)}.`);
+  else bits.push('Open a folder to see and change its rules.');
+  if (res.target.shared) bits.push(`${res.target.label} also loads your rules from ~/.claude${res.target.sharesLive ? '' : ' (as of its last sync)'}.`);
+  for (const n of res.notes || []) bits.push(n);
+  note.textContent = bits.join(' ');
+}
+
+/** One list (allow, ask or deny) with its rules. */
+function permSection(res, list, label, hint, change) {
+  const section = node('div', 'perm-section');
+  const head = node('div', 'perm-head');
+  const h = node('h3');
+  h.textContent = label;
+  const help = node('span', 'muted small');
+  help.textContent = hint;
+  head.append(h, help);
+  section.appendChild(head);
+  const rows = res.rules.filter((r) => r.list === list);
+  const listEl = node('div', 'manage-list');
+  if (!rows.length) {
+    const empty = node('div', 'muted small perm-empty');
+    empty.textContent = 'No rules.';
+    listEl.appendChild(empty);
+  }
+  for (const r of rows) listEl.appendChild(permRuleRow(r, label, change));
+  section.appendChild(listEl);
+  return section;
+}
+
+function permRuleRow(r, listLabel, change) {
+  const row = node('div', 'manage-row');
+  // Plain description first; the rule's own syntax is a hint underneath.
+  const d = r.description;
+  const plain = d ? `${d.prefix}${d.emphasis}${d.suffix}`.trim() : '';
+  const name = node(plain ? 'span' : 'code', 'manage-name perm-rule');
+  name.textContent = plain || r.display;
+  name.title = r.display;
+  const badge = node('span', `perm-badge perm-${r.scope}`);
+  badge.textContent = r.scopeLabel;
+  if (r.path) badge.title = tilde(r.path);
+  row.append(name, badge);
+  if (r.editable) {
+    const remove = node('button', 'btn btn-ghost btn-sm btn-remove');
+    remove.textContent = 'Remove';
+    remove.addEventListener('click', async () => {
+      const file = r.scope === 'user' ? 'your user settings' : 'this folder\'s local settings';
+      const yes = await openDialog({
+        title: `Remove ${r.display}?`,
+        body: `It comes out of the ${listLabel} list in ${file} (${tilde(r.path)}). Nothing else in the file changes.`,
+        okLabel: 'Remove',
+        danger: true,
+      });
+      if (!yes) return;
+      await change({ scope: r.scope, op: 'remove', list: r.list, rule: r.rule }, `Removed ${r.display}.`, remove);
+    });
+    row.appendChild(remove);
+  } else {
+    const ro = node('span', 'muted small perm-ro');
+    ro.textContent = 'read only';
+    ro.title = r.readOnly || '';
+    row.appendChild(ro);
+  }
+  const meta = node('span', 'manage-meta muted small');
+  const bits = [];
+  if (plain) {
+    const syntax = node('code', 'perm-syntax');
+    syntax.textContent = r.display;
+    meta.append(syntax);
+  }
+  if (r.notInEffect) bits.push('Not applied: your organization allows only its own rules.');
+  if (!r.editable && r.readOnly) bits.push(r.readOnly);
+  if (bits.length) meta.append(`${plain ? ' · ' : ''}${bits.join(' · ')}`);
+  if (bits.length || plain) row.appendChild(meta);
+  return row;
+}
+
+function permSelect(options, value) {
+  const s = node('select', 'input');
+  for (const [v, label] of options) {
+    const o = node('option');
+    o.value = v;
+    o.textContent = label;
+    s.appendChild(o);
+  }
+  s.value = value;
+  return s;
+}
+
+const permScopeOptions = (res) => [['user', `User (${tilde(res.files.user?.path || '')})`], ...(res.cwd ? [['local', 'Folder (local): .claude/settings.local.json']] : [])];
+
+function permAddForm(res, change, say) {
+  const form = node('div', 'manage-form perm-add');
+  const title = node('h3');
+  title.textContent = 'Add a rule';
+  const row = node('div', 'pf-row');
+  const list = permSelect(PERM_LISTS.map(([v, l]) => [v, l]), 'allow');
+  const scope = permSelect(permScopeOptions(res), res.cwd ? 'local' : 'user');
+  const text = node('input', 'input perm-input');
+  text.type = 'text';
+  text.placeholder = 'Rule, such as Bash(npm test:*)';
+  text.spellcheck = false;
+  const add = node('button', 'btn btn-accent btn-sm');
+  add.textContent = 'Add';
+  row.append(list, scope, text, add);
+  const hint = node('span', 'pf-hint');
+  hint.textContent = 'Rule syntax: a tool name, or a tool with a pattern in brackets. Examples: Bash(npm test:*), Read(~/notes/**), WebFetch(domain:example.com), mcp__server__tool.';
+  const submit = async () => {
+    const rule = text.value.trim();
+    if (!rule) return say('Type a rule first.', true);
+    const label = PERM_LISTS.find(([v]) => v === list.value)[1];
+    await change({ scope: scope.value, op: 'add', list: list.value, rule }, `Added ${rule} to ${label}.`, add);
+  };
+  add.addEventListener('click', submit);
+  text.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submit();
+    }
+  });
+  form.append(title, row, hint);
+  return form;
+}
+
+function permModeForm(res, change) {
+  const form = node('div', 'manage-form perm-mode');
+  const title = node('h3');
+  title.textContent = 'Default permission mode';
+  const row = node('div', 'pf-row');
+  const scope = permSelect(permScopeOptions(res), 'user');
+  const modes = [['', 'Not set'], ...res.modeChoices.map((m) => [m, MODE_LABELS[m] || m])];
+  const mode = permSelect(modes, res.modes.user || '');
+  const save = node('button', 'btn btn-sm');
+  save.textContent = 'Save';
+  scope.addEventListener('change', () => (mode.value = res.modes[scope.value] || ''));
+  save.addEventListener('click', () => {
+    const label = mode.value ? MODE_LABELS[mode.value] || mode.value : 'not set';
+    change({ scope: scope.value, op: 'mode', mode: mode.value || null }, `Default mode: ${label}.`, save);
+  });
+  row.append(scope, mode, save);
+  const where = [['user', 'user'], ['local', 'folder (local)'], ['project', 'project'], ['shared', 'from ~/.claude'], ['managed', 'managed']]
+    .filter(([k]) => res.modes[k])
+    .map(([k, l]) => `${l}: ${MODE_LABELS[res.modes[k]] || res.modes[k]}`);
+  const hint = node('span', 'pf-hint');
+  hint.textContent = `${where.length ? `Set now: ${where.join(', ')}. ` : ''}This is the mode Claude Code starts in, in the terminal and other tools. Chats in this app start in the mode picked below the message box.`;
+  form.append(title, row, hint);
+  return form;
 }
