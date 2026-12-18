@@ -17,6 +17,13 @@ test('a finding line is read with severity, file, line and text', () => {
   assert.equal(r.complete, true);
 });
 
+test('a path with a hyphen is not cut at the hyphen', () => {
+  const r = P.parseFindings(reply('[blocker] src/main/reply-cap.js:27 — min became max', '[nit] `ci/forbidden-paths.txt:23-30` - dup of rm -rf', '[fyi] tool-store.js — mode loosened'), 'A');
+  assert.deepEqual(r.findings.map((f) => [f.path, f.line]), [['src/main/reply-cap.js', 27], ['ci/forbidden-paths.txt', 23], ['tool-store.js', null]]);
+  assert.equal(r.findings[0].text, 'min became max');
+  assert.equal(r.findings[2].text, 'mode loosened');
+});
+
 test('a reply without the closing line is marked cut short', () => {
   const r = P.parseFindings('[fyi] src/a.js:1 — note', 'Fresh eyes');
   assert.equal(r.findings.length, 1);

@@ -75,7 +75,7 @@ async function collectResult(q) {
   return { text, costUsd, partial };
 }
 
-async function runNow({ prompt, system, model = 'haiku', tools = [], cwd, profileId = 'ai', maxTurns = 2, timeoutMs = 120_000 }) {
+async function runNow({ prompt, system, model = 'haiku', tools = [], cwd, profileId = 'ai', maxTurns = 2, timeoutMs = 120_000, effort = 'low' }) {
   // Helpers load no setup (settingSources: []), so nothing is copied for them.
   const { env } = resolveProfile(profileId, { sync: false });
   const { query } = await loadSdk();
@@ -93,7 +93,7 @@ async function runNow({ prompt, system, model = 'haiku', tools = [], cwd, profil
         ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
         // The provider's own name for the tier, e.g. a gateway's prefixed id.
         model: modelFor(profileId, model),
-        effort: 'low',
+        effort,
         systemPrompt: system,
         tools,
         allowedTools: tools,
@@ -176,7 +176,8 @@ function reviewPass({ profileId, cwd, pass, prompt }) {
     cwd,
     model: pass.model,
     tools: ['Read', 'Grep', 'Glob'],
-    maxTurns: 5,
+    maxTurns: pass.maxTurns || 5,
+    effort: pass.effort,
     timeoutMs: 180_000,
     queue: false,
     system: pass.system,

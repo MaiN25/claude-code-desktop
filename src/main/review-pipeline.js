@@ -113,7 +113,7 @@ function estimateCost(chars) {
 
 /* ------------------------------- the parse ------------------------------- */
 
-const LINE = /^\s*(?:[-*]\s*)?\[(blocker|nit|fyi)\]\s*(?:\([^)]*\)\s*)?`?([^\s:`]+?)(?::(\d+)(?:-\d+)?)?`?\s*[—–-]{1,2}\s*(.+?)\s*$/i;
+const LINE = /^\s*(?:[-*]\s*)?\[(blocker|nit|fyi)\]\s*(?:\([^)]*\)\s*)?`?([^\s:`]+?)(?::(\d+)(?:-\d+)?)?`?\s+[—–-]{1,2}\s+(.+?)\s*$/i;
 
 /**
  * One pass's reply as findings. `complete` is false when the closing line is
@@ -222,9 +222,9 @@ function renderReport({ groups, passes, source, files, truncated }) {
  * returns `{ text, costUsd, partial }`; it is injected so tests need no model.
  * One pass failing does not stop the others.
  */
-async function runPipeline({ diff, files, source, truncated, runPass, onProgress = () => {} }) {
+async function runPipeline({ diff, files, source, truncated, runPass, onProgress = () => {}, passes = PASSES }) {
   const prompt = `Files changed: ${files.join(', ')}\n\nUnified diff:\n${diff}`;
-  const results = await Promise.all(PASSES.map(async (pass) => {
+  const results = await Promise.all(passes.map(async (pass) => {
     const started = Date.now();
     const tell = (state, extra) => { try { onProgress({ id: pass.id, name: pass.name, state, ms: Date.now() - started, ...extra }); } catch { /* a bad listener must not stop the review */ } };
     tell('running');
