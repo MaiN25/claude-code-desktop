@@ -251,6 +251,7 @@ function renderSessions() {
   if (state.textSearch && state.textSearch.term === state.filter.trim()) {
     dom.sessionList.innerHTML = '';
     renderTextSearch();
+    resetListStops(dom.sessionList);
     return;
   }
   closeMenu();
@@ -286,6 +287,7 @@ function renderSessions() {
     button.classList.toggle('active', button.dataset.mode === state.sidebarMode);
   }
   dom.sessionList.scrollTop = scrollWas;
+  resetListStops(dom.sessionList);
 }
 
 let refreshInFlight = false;
