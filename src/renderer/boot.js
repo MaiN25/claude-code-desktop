@@ -269,7 +269,9 @@ function showSetupBanner(boot) {
   renderChatPanels();
   refreshCompressed();
   await refreshSessions();
-  dom.input.focus();
+  // Only when nothing else has focus: the awaits above can outlast a click or a
+  // sheet the person already opened, and this must not pull focus from them.
+  if (!document.activeElement || document.activeElement === document.body) dom.input.focus();
   // No pop-ups at launch: idle chats and Desktop archives wait behind the
   // sidebar's Tidy up link until you choose to look. Desktop's groups are
   // imported once the list is on screen, never before.
