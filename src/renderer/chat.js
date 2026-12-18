@@ -48,8 +48,8 @@ function setBusy(busy) {
   dom.sendBtn.hidden = busy;
   dom.stopBtn.hidden = !busy;
   dom.statusHint.textContent = busy
-    ? `Working… Enter queues a message · ${shortcutLabel('interrupt') ? `${shortcutLabel('interrupt')} to stop` : 'Stop button to stop'}`
-    : 'Enter to send · Shift+Enter for a new line';
+    ? `Working… Enter queues · ${shortcutLabel('interrupt') ? `${shortcutLabel('interrupt')} stops` : 'Stop button stops'}`
+    : 'Enter to send · ⇧Enter new line';
   if (!busy) state.queuedCount = 0;
   renderStatusLine();
   // A background chat brought on screen leaves "In the background" once it goes idle.
@@ -67,6 +67,22 @@ function resetChatState() {
   Object.assign(state, chatDefaults());
 }
 
+/** Redraw the panels that show the open chat's own state. */
+function renderChatPanels() {
+  renderOutputs();
+  renderBackgroundTasks();
+  renderConnectors();
+  renderContextUsage();
+  renderStatusLine();
+  renderSpend();
+}
+
+/** Forget the connector and model choices made for a chat that has no id yet. */
+function dropPendingChoices() {
+  delete state.mcpOff.pending;
+  delete state.chatModels.pending;
+}
+
 async function newChat({ keepFolder = true, notice } = {}) {
   // The switch is made before the first await, so nothing that asks for the
   // chat meanwhile is given (or starts a process for) the one being left.
@@ -76,18 +92,12 @@ async function newChat({ keepFolder = true, notice } = {}) {
   state.activeSessionId = null;
   state.activeProfileId = null;
   resetChatState();
-  delete state.mcpOff.pending;
-  delete state.chatModels.pending;
+  dropPendingChoices();
   useChatModel();
   const folder = keepFolder ? null : setCwd(state.home);
   clearMessages();
   setBusy(false);
-  renderOutputs();
-  renderBackgroundTasks();
-  renderConnectors();
-  renderContextUsage();
-  renderStatusLine();
-  renderSpend();
+  renderChatPanels();
   renderSessions();
   if (notice) addNotice(notice);
   restoreDraft();
@@ -135,14 +145,10 @@ async function openSession(session) {
   const leaving = leaveCurrent();
   const epoch = chatEpoch;
   resetChatState();
-  renderSpend();
-  renderBackgroundTasks();
-  renderConnectors();
-  renderContextUsage();
   clearMessages();
   clearBanner();
   setBusy(false);
-  renderOutputs();
+  renderChatPanels();
 
   state.profileId = session.profileId;
   state.activeProfileId = session.profileId;
@@ -150,8 +156,7 @@ async function openSession(session) {
   state.pendingResume = session.sessionId;
   state.lastActivity = session.lastModified || null;
   loadChatCost(session.profileId, session.sessionId);
-  delete state.mcpOff.pending;
-  delete state.chatModels.pending;
+  dropPendingChoices();
   useChatModel();
   restoreDraft();
   // setCwd sets state.cwd before it awaits anything.
@@ -177,7 +182,7 @@ async function openSession(session) {
 
   const subCount = state.agentIndex.length;
   addNotice(
-    `End of saved history${subCount ? ` · ${plural(subCount, 'subsession')}` : ''} — send a message to continue.`,
+    `End of saved history${subCount ? ` · ${plural(subCount, 'subagent')}` : ''} — send a message to continue.`,
   );
   autoScroll(true);
   pinToBottom();
@@ -285,7 +290,7 @@ async function sendAfterColdCheck(text) {
   nudgeCard('cold-nudge', `This chat was idle ${idle >= 120 ? `${Math.round(idle / 60)} hours` : `${idle} minutes`}, so its cache has expired: `
     + `your next message re-writes all ${formatTokens(used)} tokens of it anyway. Compacting first costs about the same once, and every turn after is cheaper.`, [
     {
-      label: 'Compact, then send',
+      label: 'Compact chat, then send',
       accent: true,
       run: async () => {
         if (!(await ensureConversation())) return;
@@ -373,7 +378,7 @@ function offerNewChat(text, used, message) {
       },
     },
     {
-      label: 'Keep it here',
+      label: 'Keep here',
       run: () => {
         state.skipTopicCheck = true;
         dom.input.value = text;
@@ -415,7 +420,7 @@ function addSubChatProposal(event) {
   start.textContent = 'Start sub-chat';
   const here = node('button', 'btn btn-sm');
   here.textContent = 'Keep here';
-  actions.append(start, here);
+  actions.append(here, start);
   card.append(head, title, brief, hint, actions);
 
   const answer = async (choice) => {
@@ -546,8 +551,16 @@ async function runAppCommand({ action, args }) {
     case 'spend':
       revealPanelSection(dom.spend);
       return renderSpend();
+    case 'usage':
+      // Plan usage first; spend sits just below it in the panel.
+      revealPanelSection(document.getElementById('plan-usage'));
+      renderSpend();
+      if (!state.conversationId && !(await ensureConversation())) return renderPlanPanel();
+      return refreshPlan({ force: true });
     case 'providers':
       return openProviders(state.profileId);
+    case 'permissions':
+      return openPermissions();
     default:
       return undefined;
   }
@@ -678,8 +691,7 @@ function parkCurrentChat() {
   // A chat sent before its id arrived keeps its unsaved choices with it,
   // for its init event to file under the right key when it is replayed.
   view.pendingChoices = { off: state.mcpOff.pending, model: state.chatModels.pending };
-  delete state.mcpOff.pending;
-  delete state.chatModels.pending;
+  dropPendingChoices();
   // Held messages still waiting on screen go on waiting in the background (see bufferEvent).
   const waitingHolds = [...dom.messages.querySelectorAll('.peer-hold-card:not(.resolved)')].map((c) => c.dataset.holdId);
   if (waitingHolds.length) view.holds = new Set(waitingHolds);
@@ -801,8 +813,7 @@ async function resumeParked(view) {
   for (const n of view.nodes) dom.messages.appendChild(n);
   for (const field of VIEW_FIELDS) state[field] = view.saved[field];
   state.views.delete(view.saved.conversationId);
-  delete state.mcpOff.pending;
-  delete state.chatModels.pending;
+  dropPendingChoices();
   if (view.pendingChoices?.off) state.mcpOff.pending = view.pendingChoices.off;
   if (view.pendingChoices?.model) state.chatModels.pending = view.pendingChoices.model;
   dom.permissionMode.value = state.permissionMode;
@@ -822,12 +833,7 @@ async function resumeParked(view) {
   if (epoch !== chatEpoch) return;
   state.onScreenBg = { conversationId: state.conversationId, title: view.title, since: view.since };
   if (!onScreenBgRunning()) state.onScreenBg = null;
-  renderOutputs();
-  renderBackgroundTasks();
-  renderConnectors();
-  renderContextUsage();
-  renderStatusLine();
-  renderSpend();
+  renderChatPanels();
   renderModelPicker();
   renderProfileSwitch();
   restoreDraft();
@@ -837,15 +843,12 @@ async function resumeParked(view) {
   pinToBottom(600);
 }
 
-/** An event for a chat that is not on screen: keep it, and say if it needs you. */
+/** An event for a chat that is not on screen: keep it, and say if it needs you (the rules are Views.nextViewState). */
 function bufferEvent(view, event) {
   // Stamp the arrival time so replay (e.g. a compaction card's timer) measures from now, not from the switch back.
   if (event.at == null) event.at = Date.now();
   view.buffered.push(event);
   const s = view.saved;
-  // While another session's message is held, the chat shows 'needs-you' over
-  // its own status (view.underHold): the logic below runs on that own status.
-  if (view.holds?.size) view.status = view.underHold ?? view.status;
   // Apply usage limits now; handleRateLimit marks the event so the replay skips it.
   if (event.kind === 'rate-limit') handleRateLimit(event, currentProfileId(s));
   if (event.kind === 'init') {
@@ -856,68 +859,26 @@ function bufferEvent(view, event) {
     s.activeSessionId = event.sessionId;
   }
   // Kept now so an idle chat's countdown knows; the replay sets the same list again.
-  if (event.kind === 'background-tasks') {
-    s.bgTasks = event.tasks || [];
-    // Parked only for its background tasks, and they ended with no turn
-    // running: it is not working any more, so it leaves "Working…".
-    if (!s.bgTasks.length && !s.busy && view.status === 'working') {
-      view.status = 'done';
-      armFinishedExpiry(view);
-      notify('Background tasks finished', view.title, view);
-    }
-  }
-  if (event.kind === 'closed' && view.status === 'idle') {
-    // A kept chat's CLI ended on its own: nothing left to keep.
+  if (event.kind === 'background-tasks') s.bgTasks = event.tasks || [];
+  const next = Views.nextViewState(view, event);
+  if (next.drop) {
     dropIdleView(view);
     updateBadge();
     renderSessions();
     return;
   }
-  if (event.kind === 'turn-start' || event.kind === 'peer-message') {
-    // Another session messaged it: it works in the background now. Busy stays
-    // as it was, so the replay's peer-message opens the turn on screen.
-    if (view.status !== 'needs-you') view.status = 'working';
+  if (event.kind === 'turn-end') applyTurnCost(s, event, view.title);
+  view.status = next.status;
+  view.underHold = next.underHold;
+  view.holds = next.holds;
+  s.busy = next.busy;
+  s.queuedCount = next.queuedCount;
+  if (next.timer === 'clear') {
     clearTimeout(view.expiry);
     view.expiry = null;
-  } else if (event.kind === 'permission-request' || event.kind === 'sub-chat-proposal') {
-    view.status = 'needs-you';
-    notify('Claude needs your OK', `${view.title}: ${event.kind === 'sub-chat-proposal' ? 'start a sub-chat?' : event.toolName}`, view);
-  } else if (event.kind === 'turn-end') {
-    applyTurnCost(s, event, view.title);
-    if (s.queuedCount > 0) {
-      s.queuedCount -= 1;
-    } else {
-      // A kept chat another session woke ends like any parked chat: listed
-      // as finished, badged and notified, then closed by the keep-idle time.
-      view.status = event.isError ? 'error' : 'done';
-      s.busy = false;
-      if (view.status === 'done') armFinishedExpiry(view);
-      notify(event.isError ? 'Reply stopped with an error' : 'Reply finished', view.title, view);
-    }
-  } else if (event.kind === 'error' || event.kind === 'closed') {
-    view.status = event.kind === 'error' ? 'error' : view.status === 'working' ? 'done' : view.status;
-    s.busy = false;
-  }
-  // Held messages: 'peer-hold' comes again for the same holdId when its cause changes.
-  if (event.kind === 'closed') view.holds?.clear();
-  if (event.kind === 'peer-hold') {
-    view.holds ??= new Set();
-    if (!view.holds.has(event.holdId)) {
-      view.holds.add(event.holdId);
-      notify('Claude needs your OK', `${view.title}: deliver a message from ${event.name || 'another session'}?`, view);
-    }
-  } else if (event.kind === 'peer-hold-settled' && view.holds?.delete(event.holdId) && !view.holds.size) {
-    // The last hold settled on a kept idle or finished chat: its countdown starts afresh.
-    if (view.status === 'idle') armIdleExpiry(view);
-    else if (view.status === 'done') armFinishedExpiry(view);
-  }
-  if (view.holds?.size) {
-    // A kept chat is not closed while a message waits for the person.
-    view.underHold = view.status;
-    view.status = 'needs-you';
-    clearTimeout(view.expiry);
-    view.expiry = null;
-  }
+  } else if (next.timer === 'idle') armIdleExpiry(view);
+  else if (next.timer === 'finished') armFinishedExpiry(view);
+  if (next.notify) notify(next.notify.title, next.notify.body, view);
   updateBadge();
   renderSessions();
 }
@@ -950,24 +911,28 @@ function renderBackgroundChats() {
   sectionHeader('In the background');
   if (state.onScreenBg) renderOnScreenBackgroundChat(state.onScreenBg);
   for (const view of listed) {
+    // A wrapper holds two sibling buttons: a button cannot contain a button.
+    const wrap = node('div', 'bg-row');
     const row = node('button', `bg-chat ${view.status}`);
     const dot = node('span', 'bg-dot');
     const title = node('span', 'bg-title');
     title.textContent = view.title;
     const status = node('span', 'bg-status');
     status.textContent = VIEW_STATUS[view.status] || view.status;
-    const close = node('span', 'bg-close');
-    close.textContent = '✕';
-    close.title = view.status === 'working' ? 'Stop and close this chat' : 'Close this chat';
-    close.setAttribute('role', 'button');
+    const close = node('button', 'bg-close');
+    close.type = 'button';
+    close.appendChild(icon('close', { size: 12 }));
+    close.title = view.status === 'working' ? 'Stop and close chat' : 'Close chat';
+    close.setAttribute('aria-label', 'Close chat');
     close.addEventListener('click', (e) => {
       e.stopPropagation();
       closeParked(view);
     });
-    row.append(dot, title, close, status);
+    row.append(dot, title, status);
     row.title = `${view.title}\n${status.textContent} · started ${relativeTime(view.since)}`;
     row.addEventListener('click', () => resumeParked(view));
-    dom.sessionList.appendChild(row);
+    wrap.append(row, close);
+    dom.sessionList.appendChild(wrap);
   }
 }
 
@@ -1034,10 +999,6 @@ async function refreshCompressed() {
 }
 
 /**
- * Compress chats you are done with: their transcripts shrink to about a third
- * and they leave Claude Code's and Claude Desktop's lists until restored.
- */
-/**
  * Keys of chats whose Claude Code process is mid-turn (or running background
  * subagents) and so still writing to its transcript: parked ones and the one
  * on screen.
@@ -1054,6 +1015,10 @@ function workingSessionKeys() {
   return keys;
 }
 
+/**
+ * Compress chats you are done with: their transcripts shrink to about a third
+ * and they leave Claude Code's and Claude Desktop's lists until restored.
+ */
 async function compressSessions(list, { confirm = true } = {}) {
   // A working chat's CLI keeps writing to the transcript being gzipped: leave it
   // archived but uncompressed, and never stop it.
@@ -1128,13 +1093,13 @@ function renderCompressed() {
  */
 async function openWorktrees() {
   const { sheet, sub, close } = openSheet({ title: 'Clean up worktrees', className: 'worktrees-sheet' });
-  sub.textContent = 'Scanning the repos your chats used…';
+  sub.textContent = 'Scanning the folders your chats used…';
 
   const data = await bridge.scanWorktrees();
   if (!data.ok) return (sub.textContent = data.error);
   const removable = data.items.filter((i) => i.action !== 'keep');
   sub.textContent = data.items.length
-    ? `${plural(data.items.length, 'worktree')} in ${plural(data.repos, 'repo')}. ${removable.length} can go safely, freeing about ${bytes(data.removableBytes)}. Only clean worktrees whose commits are all on a remote are offered.`
+    ? `${plural(data.items.length, 'worktree')} in ${plural(data.repos, 'folder')}. ${removable.length} can go safely, freeing about ${bytes(data.removableBytes)}. Only clean worktrees whose commits are all on a remote are offered.`
     : 'No worktrees besides your main checkouts. Nothing to clean.';
 
   const picked = new Set(removable);
@@ -1247,8 +1212,9 @@ function renderAttachments() {
     label.textContent = baseName(file);
     label.title = file;
     const remove = node('button');
-    remove.textContent = '×';
+    remove.append(icon('close', { size: 12 }));
     remove.title = 'Remove';
+    remove.setAttribute('aria-label', `Remove ${baseName(file)}`);
     remove.addEventListener('click', () => {
       state.attachments.splice(index, 1);
       renderAttachments();

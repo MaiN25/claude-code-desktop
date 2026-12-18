@@ -17,6 +17,7 @@ const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
+/** Run git in `cwd`: { ok, out, err }, never rejecting. */
 function git(args, cwd, { timeout = 20_000 } = {}) {
   return new Promise((resolve) => {
     execFile('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) =>
@@ -136,4 +137,4 @@ async function remove(items, { deleteBranches = false } = {}) {
   return results;
 }
 
-module.exports = { scan, remove, parsePorcelain };
+module.exports = { scan, remove, parsePorcelain, git };

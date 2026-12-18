@@ -116,6 +116,25 @@ test('a compacted chat replays the conversation, not just its last branch', asyn
   }
 });
 
+test('the reader keeps command output and compaction entries, and no other system bookkeeping', async () => {
+  const entries = [
+    user('/reload-plugins'),
+    { type: 'system', subtype: 'local_command', uuid: 'l', content: '<local-command-stdout>Reloaded</local-command-stdout>' },
+    { type: 'system', subtype: 'compact_boundary', uuid: 'c', compactMetadata: { trigger: 'manual', preTokens: 9, postTokens: 1 } },
+    { type: 'system', subtype: 'turn_duration', uuid: 'd', durationMs: 5 },
+  ];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-tx-'));
+  const file = path.join(dir, 's.jsonl');
+  fs.writeFileSync(file, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  try {
+    const kept = await readTranscriptFile(file);
+    assert.deepEqual(kept.map((e) => e.subtype || e.type), ['user', 'local_command', 'compact_boundary']);
+    assert.deepEqual(normalize(kept, { mainThreadOnly: true }).map((t) => t.role), ['user', 'command-output', 'compact']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('subagent frames stay out of the main thread', async () => {
   const entries = [user('main question'), { ...assistant('sidechain chatter'), isSidechain: true }];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-tx-'));

@@ -17,7 +17,6 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
 
-const chats = require('./chats');
 const { readJson, writeJson } = require('./json-file');
 const { dataDir } = require('./platform');
 const sessions = require('./sessions');
@@ -83,14 +82,7 @@ function walkJsonl(dir) {
 
 /** Every transcript file that belongs to one chat, all legs and sub-agents. */
 function filesOf(profileId, sessionId) {
-  // With no desktop store, legOf is empty and the chat is just this session.
-  const { legOf } = chats.readChats();
-  const files = [];
-  for (const leg of chats.chainLegs(sessionId, legOf)) {
-    const main = sessions.transcriptPath(profileId, leg);
-    if (!main) continue;
-    files.push(main, ...walkJsonl(main.slice(0, -'.jsonl'.length)));
-  }
+  const files = sessions.legFiles(profileId, sessionId).flatMap(({ file }) => [file, ...walkJsonl(file.slice(0, -'.jsonl'.length))]);
   return [...new Set(files)];
 }
 

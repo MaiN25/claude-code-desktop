@@ -8,12 +8,12 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
 const { dialog, shell } = require('electron');
 const sessions = require('../sessions');
 const archive = require('../archive');
 const worktrees = require('../worktrees');
 const { handle } = require('./common');
+const Paths = require('../../renderer/paths');
 
 function register({ conversations, send, window }) {
   /** True when a chat with this session id is running in this window. */
@@ -82,20 +82,16 @@ function register({ conversations, send, window }) {
   /** Project name and git branch for the Environment section. */
   handle('env:info', async ({ cwd }) => {
     const dir = typeof cwd === 'string' && cwd ? cwd : os.homedir();
-    const worktree = dir.search(/[\\/]\.claude[\\/]worktrees[\\/]/);
-    const projectRoot = worktree > -1 ? dir.slice(0, worktree) : dir;
-    const branch = await new Promise((resolve) => {
-      execFile('git', ['-C', dir, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: 4000, windowsHide: true }, (err, stdout) =>
-        resolve(err ? null : stdout.trim()),
-      );
-    });
+    const projectRoot = Paths.projectRootOf(dir);
+    const head = await worktrees.git(['rev-parse', '--abbrev-ref', 'HEAD'], dir, { timeout: 4000 });
+    const branch = head.ok ? head.out : null;
     return {
       ok: true,
       cwd: dir,
       projectRoot,
       projectName: path.basename(projectRoot) || projectRoot,
       parentDir: path.dirname(projectRoot),
-      worktreeName: worktree > -1 ? path.basename(dir) : null,
+      worktreeName: Paths.worktreeNameOf(dir),
       branch,
     };
   });
