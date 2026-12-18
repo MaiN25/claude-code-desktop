@@ -6,6 +6,7 @@
 
 const fs = require('node:fs');
 const os = require('node:os');
+const path = require('node:path');
 const { dialog } = require('electron');
 const profiles = require('../profiles-store');
 const { profileHealth, syncProvider, syncableProviders } = require('../profiles');
@@ -14,9 +15,21 @@ const platform = require('../platform');
 const { claudeBinary } = require('../cli-binary');
 const { handle } = require('./common');
 
+/** Each provider with, for a snapshot one, which parts of ~/.claude changed since its last sync (labels only). */
+function withChanges(provider) {
+  if (profiles.isDefaultDir(provider.configDir)) return provider;
+  let changed = [];
+  try {
+    changed = setupSync.changedSinceSync(provider.configDir, provider.sync, { defaultDir: path.join(os.homedir(), '.claude'), home: os.homedir() });
+  } catch {
+    // A hint only: leave it out.
+  }
+  return { ...provider, sync: { ...provider.sync, changed } };
+}
+
 const providersPayload = () => ({
   ok: true,
-  providers: profiles.describeProviders(),
+  providers: profiles.describeProviders().map(withChanges),
   health: profileHealth(),
   types: profiles.TYPES,
   syncParts: setupSync.PARTS,

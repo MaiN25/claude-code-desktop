@@ -185,6 +185,12 @@ function providerSyncSection(form, draft, data, provider) {
     const last = pfEl('span', 'pf-hint', draft.sync.lastSyncedAt ? `Last synced: ${relativeTime(draft.sync.lastSyncedAt)}` : 'Never synced');
     if (draft.sync.lastSyncedAt) last.title = new Date(draft.sync.lastSyncedAt).toLocaleString();
     row.appendChild(last);
+    const changed = draft.sync.mode === 'manual' && provider?.sync?.changed;
+    if (changed?.length) {
+      const hint = pfEl('span', 'pf-hint', `~/.claude changed since: ${changed.join(', ')}`);
+      hint.title = 'Choose Sync now to copy the changes.';
+      row.appendChild(hint);
+    }
     if (provider) row.appendChild(providerSyncNowButton(draft, provider, savedSync, (note) => { syncNote = note; render(); }));
     box.appendChild(row);
 
