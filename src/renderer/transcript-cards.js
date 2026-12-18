@@ -219,6 +219,14 @@ const RULE_PLACES = {
   userSettings: ['all chats', 'in your ~/.claude/settings.json'],
 };
 
+/** A Bash rule in words: `echo hi:*` and `echo hi *` both mean commands starting with `echo hi`. */
+function bashRuleLabel(content) {
+  const prefix = content.match(/^(.*?)(?::\*| \*)$/);
+  if (!prefix) return content;
+  const cmd = prefix[1].length > 24 ? `${prefix[1].slice(0, 23)}…` : prefix[1];
+  return `commands starting with \`${cmd}\``;
+}
+
 /**
  * What "Allow always" will save, from the rule Claude Code suggested (or the
  * runner's fallback: this tool, for this chat). `label` is for the button,
@@ -229,12 +237,12 @@ function alwaysAllowInfo(event) {
   const rule = add?.rules?.[0];
   const dest = add?.destination || 'session';
   const [scope, where] = RULE_PLACES[dest] || ['this chat only', 'for this chat'];
-  let what = rule?.ruleContent ? rule.ruleContent.replace(/:\*$/, '') : '';
+  let what = rule?.toolName === 'Bash' && rule.ruleContent ? bashRuleLabel(rule.ruleContent) : rule?.ruleContent ? rule.ruleContent.replace(/:\*$/, '') : '';
   if (!what) {
     const nouns = { Bash: 'these commands', Edit: 'file edits', NotebookEdit: 'file edits', Write: 'file writes', Read: 'file reads' };
     what = nouns[event.toolName] || event.toolName.replace(/^mcp__.+?__/, '').replace(/[_-]+/g, ' ');
   }
-  if (what.length > 28) what = `${what.slice(0, 27)}…`;
+  if (what.length > 40) what = `${what.slice(0, 39)}…`;
   const ruleText = rule ? `${rule.toolName}${rule.ruleContent ? `(${rule.ruleContent})` : ''}` : event.toolName;
   return {
     label: `Always allow ${what}`,
@@ -283,9 +291,23 @@ function addPermissionRequest(event) {
   autoScroll(true);
 
   const resolve = (decision, label) => {
+    const hadFocus = card.contains(document.activeElement);
     settleCard(card, [actions], label);
+    if (hadFocus) dom.input.focus(); // the buttons are gone; keep focus somewhere useful
     return respond(requestId, decision);
   };
+
+  // Keyboard: Allow takes focus so Enter approves, and Esc anywhere on the card denies.
+  // Focus is left alone when you are mid-sentence in the composer or a dialog is open.
+  const typing = document.activeElement === dom.input && dom.input.value.trim() !== '';
+  const overlay = !dom.dialog.hidden || document.querySelector('.providers-backdrop') || !dom.menu.hidden;
+  if (!typing && !overlay) allow.focus({ preventScroll: true });
+  card.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || card.classList.contains('resolved')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    deny.click();
+  });
 
   allow.addEventListener('click', () => resolve('allow', 'Allowed once.'));
   always.addEventListener('click', () => resolve('allow-always', rule.saved));
