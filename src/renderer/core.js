@@ -27,6 +27,8 @@ const MAIN_LANE = '__main__';
  */
 function chatDefaults() {
   return {
+    /** The chat's first message ({ text, at }) while it is new here: its sidebar row shows before the file exists. */
+    firstSent: null,
     outputs: [],
     bgTasks: [],
     contextUsage: null,
@@ -153,8 +155,6 @@ const state = {
   queuedCount: 0,
   /** Signature of the last sidebar render, to skip identical rebuilds. */
   sidebarSig: '',
-  /** Rows for chats just sent and not on disk yet (pending-chats.js). */
-  pendingChats: [],
   /** sessionKey -> { action: 'keep'|'snooze', at } so the prompt stops nagging. */
   archiveDecisions: {},
   /** `${profileId}:${sessionId}` -> child session keys, parent's start order */

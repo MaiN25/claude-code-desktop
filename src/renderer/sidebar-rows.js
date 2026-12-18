@@ -108,8 +108,8 @@ function sessionRowTooltip(session, childCount) {
 function sessionItem(session, { showProject = true, childCount = 0 } = {}) {
   const item = node('button', 'session-item');
   item.dataset.sessionKey = sessionKey(session);
-  item.draggable = true;
-  if (session.sessionId === state.activeSessionId || (session.pending && session.conversationId === state.conversationId)) item.classList.add('active');
+  item.draggable = !session.synthetic;
+  if (session.synthetic ? session.conversationId === state.conversationId : session.sessionId === state.activeSessionId) item.classList.add('active');
   if (childCount) item.classList.add('is-parent');
 
   const title = node('span', 'session-title');
@@ -123,8 +123,12 @@ function sessionItem(session, { showProject = true, childCount = 0 } = {}) {
   item.appendChild(sessionRowMeta(session, showProject, childCount));
   item.title = sessionRowTooltip(session, childCount);
 
-  // A pending row is the chat already on screen; there is nothing on disk to open yet.
-  item.addEventListener('click', () => !session.pending && openSession(session));
+  item.addEventListener('click', () => {
+    if (!session.synthetic) return openSession(session);
+    // Not on disk yet: the chat is open here, or parked.
+    const view = state.views.get(session.conversationId);
+    if (view) resumeParked(view);
+  });
   item.addEventListener('dragstart', (e) => {
     e.dataTransfer.setData(DRAG_SESSION, sessionKey(session));
     e.dataTransfer.effectAllowed = 'move';
@@ -167,8 +171,8 @@ function renderSessionNode(session, container, { showProject = true, nest = true
   }
 
   const item = sessionItem(session, { showProject, childCount: children.length });
-  // Its menu acts on a file that does not exist yet.
-  if (session.pending) row.append(caret, item);
+  // Its menu would act on a file that does not exist yet.
+  if (session.synthetic) row.append(caret, item);
   else row.append(caret, item, attachMenu(row, () => sessionMenuItems(session), 'Chat options'));
   container.appendChild(row);
 

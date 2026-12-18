@@ -1,52 +1,45 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const P = require('../src/renderer/pending-chats');
+const { withLiveChats, titleFor } = require('../src/renderer/pending-chats');
 
-const disk = (sessionId, lastModified) => ({ profileId: 'p', sessionId, title: 't', lastModified });
-const row = (over = {}) =>
-  P.makeRow({ profileId: 'p', conversationId: 'c1', text: '  fix the\n bug  ', cwd: '/x', now: 1000, ...over });
+const disk = (sessionId, lastModified, profileId = 'p') => ({ profileId, sessionId, title: 't', lastModified });
+const live = (over = {}) => ({ profileId: 'p', conversationId: 'c1', sessionId: null, text: '  fix the\n bug ', at: 1000, cwd: '/x', ...over });
+const ids = (list) => list.map((s) => s.sessionId);
 
-test('a sent chat gets a row titled by its first prompt, keyed until its id is known', () => {
-  const r = row();
-  assert.equal(r.sessionId, 'pending-c1');
-  assert.equal(r.title, 'fix the bug');
-  assert.equal(r.lastModified, 1000);
-  assert.ok(P.isPending(r));
+test('a sent chat with no id yet gets a row titled by its first prompt', () => {
+  const out = withLiveChats([disk('a', 500)], [live()]);
+  assert.deepEqual(ids(out), ['pending-c1', 'a']);
+  assert.equal(out[0].title, 'fix the bug');
+  assert.ok(out[0].synthetic);
+  assert.equal(out[0].conversationId, 'c1');
+});
+
+test('a chat with its id but no file yet gets a row under the real id', () => {
+  assert.deepEqual(ids(withLiveChats([disk('a', 500)], [live({ sessionId: 'real' })])), ['real', 'a']);
+});
+
+test('once the listing has the id there is no second row', () => {
+  const out = withLiveChats([disk('real', 1500), disk('a', 500)], [live({ sessionId: 'real' })]);
+  assert.deepEqual(ids(out), ['real', 'a']);
+  assert.ok(!out.some((s) => s.synthetic));
+});
+
+test('matches on the id alone: a listing under another provider sharing the folder still counts', () => {
+  const out = withLiveChats([disk('real', 1500, 'first')], [live({ sessionId: 'real', profileId: 'second' })]);
+  assert.deepEqual(ids(out), ['real']);
+});
+
+test('no live chats leaves the listing as it was', () => {
+  const listed = [disk('a', 500)];
+  assert.equal(withLiveChats(listed, []), listed);
+});
+
+test('every live chat, current or parked, gets its own row', () => {
+  const out = withLiveChats([], [live(), live({ conversationId: 'c2', at: 2000 })]);
+  assert.deepEqual(ids(out), ['pending-c2', 'pending-c1']);
 });
 
 test('an empty message falls back to Untitled', () => {
-  assert.equal(row({ text: '  ' }).title, 'Untitled');
-});
-
-test('the row shows at the top of the listing while no file exists', () => {
-  const out = P.merge([disk('a', 500)], [row()], 2000);
-  assert.deepEqual(out.sessions.map((s) => s.sessionId), ['pending-c1', 'a']);
-  assert.equal(out.pending.length, 1);
-});
-
-test('the disk row replaces it once the id is adopted: no duplicate', () => {
-  const pending = [row()];
-  P.adoptSessionId(pending, 'c1', 'real');
-  const out = P.merge([disk('real', 1500), disk('a', 500)], pending, 2000);
-  assert.deepEqual(out.sessions.map((s) => s.sessionId), ['real', 'a']);
-  assert.equal(out.pending.length, 0);
-});
-
-test('a row whose id is known but file is not yet written stays', () => {
-  const pending = [row({ sessionId: 'real' })];
-  const out = P.merge([disk('a', 500)], pending, 2000);
-  assert.deepEqual(out.sessions.map((s) => s.sessionId), ['real', 'a']);
-});
-
-test('a chat that never wrote a file is dropped after the hold', () => {
-  const out = P.merge([disk('a', 500)], [row()], 1000 + P.HOLD_MS);
-  assert.deepEqual(out.sessions.map((s) => s.sessionId), ['a']);
-  assert.equal(out.pending.length, 0);
-});
-
-test('adopting an id touches only that conversation', () => {
-  const pending = [row(), row({ conversationId: 'c2' })];
-  P.adoptSessionId(pending, 'c2', 'r2');
-  assert.deepEqual(pending.map((r) => r.sessionId), ['pending-c1', 'r2']);
+  assert.equal(titleFor('  '), 'Untitled');
 });

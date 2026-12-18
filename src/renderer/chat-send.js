@@ -130,7 +130,11 @@ async function sendNow(text, epoch = chatEpoch) {
   // leaves the text in the box instead of a bubble that went nowhere.
   if (!result.ok) return showBanner(result.error, result.remedy);
   if (state.archived.has(chatKey())) unarchiveLocally(chatKey());
-  showPendingChat(text);
+  if (!state.firstSent && !state.sessionsByKey.has(chatKey())) {
+    // A new chat: its row shows now, not when the SDK writes its file.
+    state.firstSent = { text, at: Date.now() };
+    renderSessions();
+  }
   addUserMessage(text || `(${state.attachments.length} attachment(s))`, MAIN_LANE);
   if (queued) {
     state.queuedCount += 1;
@@ -337,28 +341,4 @@ function renderAttachments() {
 function addAttachments(paths) {
   for (const p of paths) if (p && !state.attachments.includes(p)) state.attachments.push(p);
   renderAttachments();
-}
-
-/**
- * A new chat's row at send time. The listing reads session files, which the SDK
- * writes only after its first entry, so without this the row waits for the file.
- */
-function showPendingChat(text) {
-  const profileId = currentProfileId();
-  if (state.sessionsByKey.has(sessionKey(profileId, state.activeSessionId))) return;
-  if (state.pendingChats.some((r) => r.conversationId === state.conversationId)) return;
-  state.pendingChats.push(
-    PendingChats.makeRow({
-      profileId,
-      conversationId: state.conversationId,
-      sessionId: state.activeSessionId,
-      text,
-      cwd: state.cwd,
-      now: Date.now(),
-    }),
-  );
-  const merged = PendingChats.merge(state.sessions.filter((s) => !s.pending), state.pendingChats, Date.now());
-  state.sessions = merged.sessions;
-  state.sessionsByKey = new Map(state.sessions.map((s) => [sessionKey(s), s]));
-  renderSessions();
 }

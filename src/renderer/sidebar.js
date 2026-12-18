@@ -247,6 +247,29 @@ function renderSessionCount(list) {
   dom.sessionCount.title = breakdown.length ? `${plural(list.length, 'chat')} shown. Also: ${breakdown.join(', ')}.` : '';
 }
 
+/**
+ * The listing plus a row for each live chat (open or parked) the listing does
+ * not have yet. Derived on every draw, so nothing is left to clean up.
+ */
+function withLiveChats() {
+  const live = [];
+  const add = (holder, conversationId) => {
+    if (conversationId && holder.firstSent) {
+      live.push({
+        profileId: currentProfileId(holder),
+        conversationId,
+        sessionId: holder.activeSessionId,
+        text: holder.firstSent.text,
+        at: holder.firstSent.at,
+        cwd: holder.cwd,
+      });
+    }
+  };
+  add(state, state.conversationId);
+  for (const view of state.views.values()) add(view.saved, view.saved.conversationId);
+  return PendingChats.withLiveChats(state.sessions, live);
+}
+
 function renderSessions() {
   if (state.textSearch && state.textSearch.term === state.filter.trim()) {
     dom.sessionList.innerHTML = '';
@@ -256,7 +279,7 @@ function renderSessions() {
   }
   closeMenu();
   const term = state.filter.trim().toLowerCase();
-  const list = state.sessions.filter(
+  const list = withLiveChats().filter(
     (s) =>
       !isArchived(s) &&
       (!term || s.title.toLowerCase().includes(term) || (s.cwd || '').toLowerCase().includes(term)),
@@ -307,11 +330,8 @@ async function refreshSessions() {
     if (!result.ok) return showBanner(result.error, result.remedy);
     // Most refreshes find nothing new. Rebuilding the list anyway is what made
     // it flicker and drop hover state, so only redraw when a row changed.
-    // A chat just sent has no file yet: keep its row until the listing has it.
-    const merged = PendingChats.merge(result.sessions, state.pendingChats, Date.now());
-    state.pendingChats = merged.pending;
-    const sig = merged.sessions.map((s) => `${sessionKey(s)}|${s.lastModified}|${s.title}|${s.legs || 1}|${s.archivedInCli ? 1 : 0}`).join('\n');
-    state.sessions = merged.sessions;
+    const sig = result.sessions.map((s) => `${sessionKey(s)}|${s.lastModified}|${s.title}|${s.legs || 1}|${s.archivedInCli ? 1 : 0}`).join('\n');
+    state.sessions = result.sessions;
     state.sessionsByKey = new Map(state.sessions.map((s) => [sessionKey(s), s]));
     syncArchivedFromListing();
     if (sig !== state.sidebarSig) {
