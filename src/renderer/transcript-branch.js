@@ -141,7 +141,7 @@ async function branchAt(upTo, leg, suffix, named = '') {
   state.forks[childKey] = parentKey;
   const off = offSet();
   if (off.size) state.mcpOff[childKey] = [...off];
-  state.chatModels[childKey] = { model: state.chosenModel, effort: state.effort };
+  state.chatModels[childKey] = { ...state.chatModels[choiceKey()], model: state.chosenModel, effort: state.effort };
   bridge.setPrefs({ forks: state.forks, mcpOff: state.mcpOff, chatModels: state.chatModels });
   const cwd = state.cwd;
   state.sidebarSig = '';

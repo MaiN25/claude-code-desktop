@@ -211,7 +211,7 @@ async function chooseModel({ model, effort }) {
   // Saved for this chat, and as the start for new chats.
   state.defaultModel = state.chosenModel;
   state.defaultEffort = state.effort;
-  state.chatModels[choiceKey()] = { model: state.chosenModel, effort: state.effort };
+  state.chatModels[choiceKey()] = { ...state.chatModels[choiceKey()], model: state.chosenModel, effort: state.effort };
   bridge.setPrefs({ model: state.chosenModel, effort: state.effort, chatModels: state.chatModels });
   if (state.conversationId) {
     await bridge.setModel({
@@ -345,9 +345,12 @@ async function chooseOutputStyle(name) {
   if (state.conversationId !== id) return;
   if (result?.ok) {
     extras.styles = { ...extras.styles, current: name };
-    extras.note = { text: `Output style "${name}" applies to this chat from the next message.` };
+    // Kept with this chat's model and effort, and sent when it starts again.
+    state.chatModels[choiceKey()] = { ...state.chatModels[choiceKey()], outputStyle: name };
+    bridge.setPrefs({ chatModels: state.chatModels });
+    extras.note = { text: `Output style "${name}" applies to this chat from the next message, and is remembered for it.` };
   } else {
-    extras.note = { error: true, text: `Not applied to this running chat (${result?.error || 'unknown error'}). It does not carry over to a restart: set outputStyle in your settings instead.` };
+    extras.note = { error: true, text: `Not applied to this running chat (${result?.error || 'unknown error'}). Pick it again once the chat is running.` };
   }
   renderAgentsAndSkills();
 }

@@ -114,6 +114,20 @@ function withoutProjectOverrides(settings, cwd) {
   return out;
 }
 
+/**
+ * The flag settings a chat starts with: the carried ones minus what the
+ * project overrides, the output cap, and the chat's own output style.
+ * That style was picked in this chat, so it is added after
+ * withoutProjectOverrides and beats the project's and your user setting,
+ * as the live picker does (applyFlagSettings). Without a pick, the
+ * project/user layering is untouched.
+ */
+function flagSettings(chat, settings) {
+  const out = { ...withoutProjectOverrides(settings, chat.cwd), bashOutputMaxChars: BASH_OUTPUT_MAX_CHARS };
+  if (typeof chat.outputStyle === 'string' && chat.outputStyle) out.outputStyle = chat.outputStyle;
+  return out;
+}
+
 /** The model a chat runs when the picker is on Default: the provider's, else settings.json's. */
 function defaultModelOf(env, userSettings) {
   return env.ANTHROPIC_MODEL || userSettings.model || undefined;
@@ -219,7 +233,7 @@ function queryOptions(chat, { env, extraArgs, settings, mcpServers, plugins }, {
     // Where full copies of compressed replies go, so reading one back needs no permission card.
     additionalDirectories: [toolStore.ensureDir(toolStore.root())],
     // One settings object: the SDK's `settings` option replaces a --settings flag.
-    settings: { ...withoutProjectOverrides(settings, chat.cwd), bashOutputMaxChars: BASH_OUTPUT_MAX_CHARS },
+    settings: flagSettings(chat, settings),
     ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
     resume: chat.resume,
     permissionMode: chat.permissionMode,
@@ -263,6 +277,7 @@ module.exports = {
   DEFAULT_HOLD_MS,
   readSettings,
   withoutProjectOverrides,
+  flagSettings,
   defaultModelOf,
   dialogExpiryMs,
   applyChatEnv,

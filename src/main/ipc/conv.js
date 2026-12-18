@@ -18,7 +18,7 @@ const DECISIONS = ['allow', 'allow-always', 'deny'];
 function register({ conversations, send }) {
   const onConv = (channel, fn) => onConvIn(conversations, channel, fn);
 
-  handle('conv:start', async ({ profileId, cwd, resume, permissionMode, model, effort, mcpOff, allowTools }) => {
+  handle('conv:start', async ({ profileId, cwd, resume, permissionMode, model, effort, outputStyle, mcpOff, allowTools }) => {
     if (!str(profileId)) return { ok: false, error: 'No provider named.' };
     const mode = permissionMode ? oneOf(permissionMode, MODES) : 'default';
     if (!mode) return { ok: false, error: `Unknown permission mode "${String(permissionMode).slice(0, 40)}".` };
@@ -38,6 +38,7 @@ function register({ conversations, send }) {
       permissionMode: mode,
       model: str(model) || undefined,
       effort: str(effort, 40) || undefined,
+      outputStyle: str(outputStyle, 200) || undefined,
       ...costPrefs(loadPrefs()),
       mcpOff: strings(mcpOff),
       allowTools: strings(allowTools),

@@ -42,13 +42,16 @@ class Conversation {
    * @param {(event:object)=>void} opts.emit  sink for normalized UI events
    * @param {number|null} [opts.compactAt]   auto-compact window in tokens; unset keeps Claude Code's
    * @param {string} [opts.subagentModel]   'inherit' | 'haiku' | 'sonnet' | 'opus'
+   * @param {string} [opts.outputStyle]     the output style this chat last chose, applied at start
    * @param {string[]} [opts.mcpOff]        connectors to switch off before the first turn
    * @param {string[]} [opts.allowTools]    tools from UNUSED_TOOLS this chat turned on, e.g. Artifact
    */
-  constructor({ profileId, cwd, resume, permissionMode = 'default', model, effort, compactAt, subagentModel, mcpOff, advancedTools, allowTools, subagentsWait = true, subagentUse = 'needed', emit }) {
+  constructor({ profileId, cwd, resume, permissionMode = 'default', model, effort, outputStyle, compactAt, subagentModel, mcpOff, advancedTools, allowTools, subagentsWait = true, subagentUse = 'needed', emit }) {
     this.id = randomUUID();
     this.model = model || undefined;
     this.effort = effort || undefined;
+    // The chat's own output style, sent as a flag setting when it starts (see chat-options.js).
+    this.outputStyle = outputStyle || undefined;
     this.profileId = profileId;
     this.cwd = cwd;
     this.resume = resume || undefined;

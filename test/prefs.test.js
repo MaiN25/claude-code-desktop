@@ -40,3 +40,8 @@ test('the renderer may write only its own prefs, with the right types', () => {
   assert.match(rendererPatchProblem({ keepAwake: 'yes' }), /keepAwake/);
   assert.match(rendererPatchProblem({ mcpOff: [] }), /mcpOff/);
 });
+
+test("a chat's output style is stored with its model and effort", () => {
+  const chatModels = { 'p:abc': { model: 'm', effort: 'high', outputStyle: 'Learning' } };
+  assert.deepEqual(rendererPrefs({ chatModels }).chatModels, chatModels);
+});
