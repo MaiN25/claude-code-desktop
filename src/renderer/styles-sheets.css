@@ -366,6 +366,9 @@ span.perm-rule { font-family: inherit; }
 .cs-control select { flex: 0 1 auto; width: auto; max-width: 240px; }
 .cs-input { flex: 1; min-width: 0; font-family: var(--mono); }
 .cs-field .pf-hint { grid-column: 2; }
+.cs-choice { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
+.cs-choice-custom { display: flex; gap: 6px; }
+.cs-choice-custom[hidden] { display: none; }
 .cs-attribution { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
 .cs-attribution-text { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .cs-attribution-text[hidden] { display: none; }

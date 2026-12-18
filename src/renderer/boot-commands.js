@@ -31,6 +31,7 @@ const MENU_COMMANDS = {
   'sync-setup': () => syncSetupToAll(),
   'manage-config': () => openManageConfig(),
   permissions: () => openPermissions(),
+  'claude-settings': () => openClaudeSettings(),
   shortcuts: () => openShortcuts(),
 };
 

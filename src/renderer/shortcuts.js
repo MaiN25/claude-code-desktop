@@ -47,6 +47,7 @@
     { id: 'sync-setup', label: 'Sync setup to all providers', group: 'App', default: '' },
     { id: 'manage-config', label: 'Connectors and plugins', dialog: true, group: 'App', default: '' },
     { id: 'permissions', label: 'Permissions', dialog: true, group: 'App', default: '' },
+    { id: 'claude-settings', label: 'Claude Code settings', dialog: true, group: 'App', default: '' },
     { id: 'shortcuts', label: 'Keyboard shortcuts', dialog: true, group: 'App', default: 'CmdOrCtrl+/' },
   ];
   const BY_ID = new Map(COMMANDS.map((c) => [c.id, c]));

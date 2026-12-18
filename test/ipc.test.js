@@ -42,7 +42,7 @@ const { ProfileError } = require('../src/main/profiles-store');
 const conversations = new Map();
 const sent = [];
 const context = { conversations, send: (channel, payload) => sent.push([channel, payload]), window: () => null };
-for (const area of ['app', 'providers', 'sessions', 'conv', 'housekeeping', 'config', 'permissions']) require(`../src/main/ipc/${area}`).register(context);
+for (const area of ['app', 'providers', 'sessions', 'conv', 'housekeeping', 'config', 'permissions', 'claude-settings']) require(`../src/main/ipc/${area}`).register(context);
 
 const call = (channel, payload) => handlers.get(channel)(null, payload);
 
@@ -245,4 +245,12 @@ test('attach:save-image checks type and size, then saves a private pasted-*.ext 
   assert.equal((await save({ bytes: 'nope', type: 'image/png' })).ok, false);
   assert.equal((await save({ bytes: new ArrayBuffer(0), type: 'image/png' })).ok, false);
   assert.equal((await save({ bytes: new ArrayBuffer(20 * 1024 * 1024 + 1), type: 'image/gif' })).ok, false);
+});
+
+test("the settings sheet pick lists answer for ~ and refuse an unknown provider", async () => {
+  const ok = await call("claude-settings:choices", { profileId: "~" });
+  assert.equal(ok.ok, true);
+  assert.ok(ok.models.some((m) => m.value === "opus"));
+  assert.deepEqual(ok.styles.builtIn, ["default", "Explanatory", "Learning"]);
+  assert.equal((await call("claude-settings:choices", { profileId: "nope" })).ok, false);
 });
