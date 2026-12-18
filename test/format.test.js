@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { DAY_MS, formatTokens, relativeTime, dayGroup, money, dayKey, bytes, formatDuration, countdown, plural } = require('../src/renderer/format');
+const { DAY_MS, formatTokens, relativeTime, dayGroup, money, dayKey, bytes, formatDuration, countdown, plural, modelName } = require('../src/renderer/format');
 
 test('token counts read as K and M, with a dash for no number', () => {
   assert.equal(formatTokens(950), '950');
@@ -72,4 +72,13 @@ test('a countdown reads as minutes and two-digit seconds', () => {
 
 test('a day is 24 hours of milliseconds', () => {
   assert.equal(DAY_MS, 24 * 60 * 60 * 1000);
+});
+
+test('a model reads the same everywhere: its label, plus the provider id when different', () => {
+  const models = [{ value: 'haiku', label: 'Haiku 5.5', resolved: 'claude-haiku-5-5' }, { value: 'opus', label: 'Opus', resolved: 'opus' }];
+  assert.equal(modelName('haiku', models), 'Haiku 5.5 · claude-haiku-5-5');
+  assert.equal(modelName('claude-haiku-5-5', models), 'Haiku 5.5 · claude-haiku-5-5');
+  assert.equal(modelName('opus', models), 'Opus');
+  assert.equal(modelName('other', models), 'other');
+  assert.equal(modelName(null, models), '');
 });

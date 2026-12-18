@@ -69,5 +69,18 @@
   /** "1 chat", "3 chats": a count with its word, made plural by an s. */
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-  return { DAY_MS, formatTokens, relativeTime, dayGroup, money, dayKey, bytes, formatDuration, countdown, plural };
+  /** A model's menu label: "Haiku 5.5 · claude-haiku-5-5", the provider's own id added when the label lacks it. */
+  function modelLabel(m) {
+    const real = m.resolved && m.resolved !== m.value && !m.label.includes(m.resolved) ? m.resolved : '';
+    return real ? `${m.label} · ${real}` : m.label;
+  }
+
+  /** The same label for a model id (or alias) among the listed `models`; the id itself when it is not listed. */
+  function modelName(id, models = []) {
+    if (!id) return '';
+    const m = models.find((x) => x.value === id || x.resolved === id);
+    return m ? modelLabel(m) : id;
+  }
+
+  return { modelLabel, modelName, DAY_MS, formatTokens, relativeTime, dayGroup, money, dayKey, bytes, formatDuration, countdown, plural };
 });

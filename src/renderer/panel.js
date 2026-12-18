@@ -8,6 +8,8 @@
  * panel-spend.js (spend, plan usage and rate limits).
  */
 
+const { modelLabel, modelName } = window.Format;
+
 /* ---------------------------- context use ---------------------------- */
 
 /** The colour of each context category, a `--ctx-*` variable per theme in styles.css. */
@@ -85,7 +87,10 @@ async function refreshContextUsage(detail = 'summary') {
     state.contextUsage = null;
     return renderContextUsage();
   }
-  const result = await bridge.getContextUsage({ conversationId: state.conversationId, detail });
+  const id = state.conversationId;
+  const result = await bridge.getContextUsage({ conversationId: id, detail });
+  // The user may have switched chats while this was out; its numbers are not theirs.
+  if (state.conversationId !== id) return;
   state.contextUsage = result.ok ? result.usage : { error: result.error };
   renderContextUsage();
   renderStatusLine();
@@ -129,9 +134,10 @@ function maybeNudgeCompact() {
 async function compactChat(instructions) {
   if (!state.conversationId || state.busy) return;
   const text = typeof instructions === 'string' ? instructions.trim() : '';
-  const result = await bridge.compact({ conversationId: state.conversationId, ...(text ? { instructions: text } : {}) });
+  const id = state.conversationId;
+  const result = await bridge.compact({ conversationId: id, ...(text ? { instructions: text } : {}) });
   // The 'compact' events draw the progress card (handleCompactEvent).
-  if (result.ok) setBusy(true);
+  if (result.ok && state.conversationId === id) setBusy(true);
 }
 
 /* ------------------------- model and effort ------------------------- */
@@ -156,9 +162,8 @@ function renderModelPicker() {
     const opt = node('option');
     opt.value = m.value;
     // On a gateway or cloud, show the provider's own name for the model too.
-    const real = m.resolved && m.resolved !== m.value && !m.label.includes(m.resolved) ? m.resolved : '';
-    opt.textContent = real ? `${m.label} · ${real}` : m.label;
-    opt.title = [m.description, real].filter(Boolean).join('\n');
+    opt.textContent = modelLabel(m);
+    opt.title = [m.description, m.resolved !== m.value && modelLabel(m) !== m.label ? m.resolved : ''].filter(Boolean).join('\n');
     select.appendChild(opt);
   }
   select.value = current;
@@ -177,11 +182,14 @@ async function loadModels() {
   const current = currentProfileId();
   // Each provider has its own list; reload after a switch instead of showing the last one's.
   if (!state.conversationId || (state.models.length && state.modelsFor === current)) return;
-  const result = await bridge.listModels({ conversationId: state.conversationId });
+  const id = state.conversationId;
+  const result = await bridge.listModels({ conversationId: id });
+  if (state.conversationId !== id) return;
   if (result.ok && result.models.length) {
     state.modelsFor = currentProfileId();
     state.models = result.models;
     renderModelPicker();
+    renderStatusLine();
   }
 }
 
@@ -384,14 +392,15 @@ function renderOutputs() {
 function renderStatusLine() {
   dom.slDot.className = `status-dot ${state.busy ? 'busy' : state.conversationId ? 'live' : ''}`;
   dom.slState.textContent = state.busy ? 'Working' : 'Ready';
-  dom.slModel.textContent = state.model || '—';
+  const modelText = modelName(state.model, state.models);
+  dom.slModel.textContent = modelText || '—';
   // Nothing to compact before a chat exists.
   const hasChat = Boolean(state.conversationId || state.activeSessionId);
   dom.compactBtn.disabled = !hasChat;
   dom.compactBtn.title = hasChat ? '' : 'Start a chat first';
   dom.slCost.textContent = money(state.totalCost);
-  dom.envModel.textContent = state.model || '—';
-  dom.composerModel.textContent = state.model || '';
+  dom.envModel.textContent = modelText || '—';
+  dom.composerModel.textContent = modelText;
   renderRateLimit();
 }
 
