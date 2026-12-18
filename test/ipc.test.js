@@ -100,7 +100,7 @@ test('a chat that fails to start is not left in the running map', async () => {
 
 test('compact passes the user\'s instructions, trimmed and checked', async () => {
   const seen = [];
-  conversations.set('c2', { compact: (instructions) => (seen.push(instructions), true) });
+  conversations.set('c2', { compact: (instructions) => (seen.push(instructions), { ok: true }) });
   try {
     assert.deepEqual(await call('conv:compact', { conversationId: 'c2' }), { ok: true });
     assert.deepEqual(await call('conv:compact', { conversationId: 'c2', instructions: '  keep the API notes  ' }), { ok: true });
@@ -167,7 +167,7 @@ test('chat handlers refuse ids, modes and decisions the renderer should not send
   const modes = [];
   conversations.set('c3', {
     setPermissionMode: (mode) => (modes.push(mode), { ok: true }),
-    setModelAndEffort: () => true,
+    setModelAndEffort: () => ({ ok: true }),
     respondToPermission: () => true,
   });
   try {

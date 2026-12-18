@@ -26,6 +26,9 @@ const { ChatCards } = require('./chat-cards');
 /** An error as text. */
 const errText = (err) => err?.message || String(err);
 
+const NOT_ATTACHED = 'This chat is not attached.';
+const CLOSED = 'This conversation has been closed.';
+
 class Conversation {
   /**
    * @param {object} opts
@@ -85,6 +88,8 @@ class Conversation {
     const { z } = await import('zod');
     // What the chat had already cost: Claude Code's totals continue from it.
     this.costBase = this.resume ? await savedCostTotal(this.profileId, this.resume) : 0;
+    // dispose() ran while this awaited: no query exists yet for it to close.
+    if (this.disposed) throw new Error(CLOSED);
     const { query } = sdk;
     const provider = {
       env,
@@ -188,8 +193,12 @@ class Conversation {
     }
   }
 
-  /** `{ ok: true, ...fn() }`, or `{ ok: false, error }` when it throws. */
-  async #attempt(fn) {
+  /**
+   * `{ ok: true, ...fn() }`, or `{ ok: false, error }` when it throws. Without
+   * a query it answers NOT_ATTACHED unless `attached` is false.
+   */
+  async #attempt(fn, { attached = true } = {}) {
+    if (attached && !this.query) return { ok: false, error: NOT_ATTACHED };
     try {
       return { ok: true, ...(await fn()) };
     } catch (err) {
@@ -236,7 +245,7 @@ class Conversation {
   }
 
   send(text, attachments) {
-    if (this.disposed) throw new Error('This conversation has been closed.');
+    if (this.disposed) throw new Error(CLOSED);
     // The id lets a message still waiting in Claude Code's queue be taken back.
     const uuid = randomUUID();
     this.#pushUser(buildContent(text, attachments), uuid);
@@ -290,19 +299,15 @@ class Conversation {
     });
   }
 
-  /** The /context breakdown. 'summary' avoids per-category token-count calls. */
-  async getContextUsage(detail = 'summary') {
-    if (!this.query) return null;
-    try {
-      const response = await this.query.getContextUsage({ detail });
-      const usage = response?.context_usage ?? response ?? null;
-      const window = usage?.maxTokens ?? usage?.max_tokens;
-      const used = usage?.totalTokens ?? usage?.total_tokens;
-      if (typeof window === 'number' && typeof used === 'number') this.context = { window, used };
-      return usage;
-    } catch (err) {
-      return { error: errText(err) };
-    }
+  /** The /context breakdown. 'summary' avoids per-category token-count calls. Returns { ok, usage, error }. */
+  getContextUsage(detail = 'summary') {
+    return this.#attempt(async () => {
+      const usage = (await this.query.getContextUsage({ detail })) ?? null;
+      if (typeof usage?.maxTokens === 'number' && typeof usage?.totalTokens === 'number') {
+        this.context = { window: usage.maxTokens, used: usage.totalTokens };
+      }
+      return { usage };
+    });
   }
 
   /** The account this chat is signed in with (accountOf), or null when the SDK cannot say. */
@@ -329,7 +334,6 @@ class Conversation {
 
   /** Connect one MCP server again: after a failure, or once you have signed in to it. */
   async reconnectMcp(name) {
-    if (!this.query) return { ok: false, error: 'This chat is not attached.' };
     return this.#attempt(async () => {
       await this.query.reconnectMcpServer(name);
     });
@@ -341,7 +345,7 @@ class Conversation {
    * localhost for the browser's redirect itself and reconnects when done.
    */
   async mcpAuthenticate(name) {
-    if (!this.query) return { ok: false, error: 'This chat is not attached.' };
+    if (!this.query) return { ok: false, error: NOT_ATTACHED };
     if (typeof this.query.mcpAuthenticate !== 'function') return { ok: false, unsupported: true, error: 'This Claude Code cannot start a sign-in.' };
     try {
       return mcpAuthOf(await this.query.mcpAuthenticate(name));
@@ -355,17 +359,16 @@ class Conversation {
     return this.#call(async (q) => usableCommands(await q.supportedCommands(), this.terminalCommands), []);
   }
 
-  /** Compaction runs as a slash command on the normal input channel (compactText). */
+  /** Compaction runs as a slash command on the normal input channel (compactText). Returns { ok, error }. */
   compact(instructions) {
-    if (this.disposed) return false;
+    if (this.disposed) return { ok: false, error: CLOSED };
     this.#pushUser([{ type: 'text', text: compactText(instructions) }]);
-    return true;
+    return { ok: true };
   }
 
-  /** Switch model and/or effort for the next turn without restarting the chat. */
+  /** Switch model and/or effort for the next turn without restarting the chat. Returns { ok, error }. */
   async setModelAndEffort({ model, effort } = {}) {
-    if (!this.query) return false;
-    try {
+    const result = await this.#attempt(async () => {
       if (model !== undefined) {
         this.model = model || undefined;
         await this.query.setModel(model || undefined);
@@ -374,36 +377,27 @@ class Conversation {
         this.effort = effort || undefined;
         await this.query.applyFlagSettings({ effortLevel: effort || null });
       }
-      return true;
-    } catch (err) {
-      this.#emit({ kind: 'notice', level: 'warn', text: `Could not change model or effort: ${errText(err)}` });
-      return false;
-    }
+    });
+    if (!result.ok && result.error !== NOT_ATTACHED) this.#emit({ kind: 'notice', level: 'warn', text: `Could not change model or effort: ${result.error}` });
+    return result;
   }
 
   /**
    * Put files back the way they were at one of your messages. `dryRun`
-   * previews what would change without touching anything.
+   * previews what would change without touching anything. Returns { ok,
+   * canRewind, ... } or { ok: false, error }.
    */
-  async rewindFiles(userMessageId, { dryRun = false } = {}) {
-    if (!this.query) return { canRewind: false, error: 'This chat is not attached.' };
-    try {
-      return await this.query.rewindFiles(userMessageId, { dryRun });
-    } catch (err) {
-      return { canRewind: false, error: errText(err) };
-    }
+  rewindFiles(userMessageId, { dryRun = false } = {}) {
+    return this.#attempt(async () => ({ ...(await this.query.rewindFiles(userMessageId, { dryRun })) }));
   }
 
-  /** Turn one MCP server on or off for this chat. */
+  /** Turn one MCP server on or off for this chat. Returns { ok, error }. */
   async toggleMcp(name, enabled) {
-    if (!this.query) return false;
-    try {
+    const result = await this.#attempt(async () => {
       await this.query.toggleMcpServer(name, Boolean(enabled));
-      return true;
-    } catch (err) {
-      this.#emit({ kind: 'notice', level: 'warn', text: `Could not turn ${name} ${enabled ? 'on' : 'off'}: ${errText(err)}` });
-      return false;
-    }
+    });
+    if (!result.ok && result.error !== NOT_ATTACHED) this.#emit({ kind: 'notice', level: 'warn', text: `Could not turn ${name} ${enabled ? 'on' : 'off'}: ${result.error}` });
+    return result;
   }
 
   /** Models this backend offers, for the picker. */
@@ -417,7 +411,7 @@ class Conversation {
       await this.query?.setPermissionMode(mode);
       this.permissionMode = mode;
       this.cards.settleCoveredBy(mode);
-    });
+    }, { attached: false });
   }
 
   dispose() {
