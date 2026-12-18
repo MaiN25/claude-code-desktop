@@ -13,7 +13,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ProfileError } = require('../profiles');
+const { ProfileError } = require('../profiles-store');
 
 /** The failure answer for an error: its message, and a remedy when it has one. */
 function fail(err) {
@@ -46,20 +46,16 @@ function handle(channel, fn) {
 }
 
 /**
- * The handler wrapper for channels about one running chat: `fn(conversation,
- * payload)`, or the standard failure when `payload.conversationId` names none.
+ * `handle` for a channel about one running chat: `fn(conversation, payload)`,
+ * or the standard failure when `payload.conversationId` names none.
  * @param {Map<string, object>} conversations
  */
-function forConversation(conversations, fn) {
-  return (payload) => {
+function onConv(conversations, channel, fn) {
+  handle(channel, (payload) => {
     const conversation = conversations.get(payload.conversationId);
-    if (!conversation) return { ok: false, error: NOT_RUNNING };
-    return fn(conversation, payload);
-  };
+    return conversation ? fn(conversation, payload) : { ok: false, error: NOT_RUNNING };
+  });
 }
-
-/** `handle` for a channel about one running chat (see forConversation). */
-const onConv = (conversations, channel, fn) => handle(channel, forConversation(conversations, fn));
 
 /** `ok` as an answer: `{ ok: true }`, or a failure saying `error`. */
 const okOr = (ok, error) => (ok ? { ok: true } : { ok: false, error });

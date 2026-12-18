@@ -14,7 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const profiles = require('./profiles');
+const profiles = require('./profiles-store');
 const chats = require('./chats');
 
 /**

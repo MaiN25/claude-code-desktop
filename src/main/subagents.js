@@ -40,6 +40,41 @@ function runSubagent(job) {
   return oneAtATime(() => runNow(job));
 }
 
+/**
+ * Read a run's messages to its result. The latest thing it said is kept, so a
+ * run that hits its turn cap or the timeout still returns what it found
+ * instead of failing after being paid for.
+ */
+async function collectResult(q) {
+  let text = '';
+  let costUsd = 0;
+  let last = '';
+  let partial = false;
+  try {
+    for await (const message of q) {
+      if (message.type === 'assistant' && !message.parent_tool_use_id) {
+        const said = (message.message?.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+        if (said) last = said;
+        continue;
+      }
+      if (message.type !== 'result') continue;
+      costUsd = message.total_cost_usd || 0;
+      if (message.subtype === 'success') text = message.result || '';
+      else if (last) {
+        text = last;
+        partial = true;
+      } else throw new Error(message.result || message.subtype.replace(/_/g, ' '));
+    }
+  } catch (err) {
+    // The SDK throws on a run that hits its turn cap, and on the timeout's
+    // abort; either way, what it had said so far is still worth showing.
+    if (!last) throw err;
+    text = last;
+    partial = true;
+  }
+  return { text, costUsd, partial };
+}
+
 async function runNow({ prompt, system, model = 'haiku', tools = [], cwd, profileId = 'ai', maxTurns = 2, timeoutMs = 120_000 }) {
   // Helpers load no setup (settingSources: []), so nothing is copied for them.
   const { env } = resolveProfile(profileId, { sync: false });
@@ -74,34 +109,7 @@ async function runNow({ prompt, system, model = 'haiku', tools = [], cwd, profil
         // is set alongside: it would never be asked).
       },
     });
-    let text = '';
-    let costUsd = 0;
-    // The latest thing it said, so a run that hits its turn cap or the
-    // timeout still returns what it found instead of failing after being paid for.
-    let last = '';
-    let partial = false;
-    try {
-      for await (const message of q) {
-        if (message.type === 'assistant' && !message.parent_tool_use_id) {
-          const said = (message.message?.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
-          if (said) last = said;
-          continue;
-        }
-        if (message.type !== 'result') continue;
-        costUsd = message.total_cost_usd || 0;
-        if (message.subtype === 'success') text = message.result || '';
-        else if (last) {
-          text = last;
-          partial = true;
-        } else throw new Error(message.result || message.subtype.replace(/_/g, ' '));
-      }
-    } catch (err) {
-      // The SDK throws on a run that hits its turn cap, and on the timeout's
-      // abort; either way, what it had said so far is still worth showing.
-      if (!last) throw err;
-      text = last;
-      partial = true;
-    }
+    const { text, costUsd, partial } = await collectResult(q);
     return { text: text.trim(), costUsd, partial };
   } finally {
     clearTimeout(timer);

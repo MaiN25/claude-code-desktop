@@ -24,7 +24,7 @@ test('the Default model is read from the provider, then settings.json', () => {
   const fs = require('node:fs');
   const os = require('node:os');
   const path = require('node:path');
-  const { defaultModelOf, readSettings } = require('../src/main/runner');
+  const { defaultModelOf, readSettings } = require('../src/main/chat-options');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-cfg-'));
   try {
     assert.equal(defaultModelOf({ ANTHROPIC_MODEL: 'gw-haiku' }, { model: 'opus' }), 'gw-haiku');

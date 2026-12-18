@@ -6,7 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { normalize, readTranscriptFile } = require('../src/main/sessions');
+const { normalize } = require('../src/main/session-replay');
+const { readTranscriptFile } = require('../src/main/session-files');
 
 const user = (text) => ({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } });
 const assistant = (text) => ({

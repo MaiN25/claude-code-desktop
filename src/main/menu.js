@@ -30,12 +30,49 @@ function isWebUrl(url) {
   }
 }
 
+/** The items for the app's own screens, which macOS keeps in the app menu and the rest in File. */
+const screenItems = (item) => ['providers', 'permissions', 'sync-setup', 'manage-config', 'shortcuts'].map((id) => item(id));
+
+function viewMenu(item) {
+  return [
+    item('toggle-sidebar'),
+    item('toggle-panel'),
+    item('toggle-theme'),
+    item('follow-system-theme'),
+    { type: 'separator' },
+    // One radio group: Electron groups radios between separators, so these
+    // three read as a single choice and show which one is current.
+    item('mode-recent', { type: 'radio', checked: shown.sidebarMode === 'recent' }),
+    item('mode-project', { type: 'radio', checked: shown.sidebarMode === 'project' }),
+    item('mode-group', { type: 'radio', checked: shown.sidebarMode === 'group' }),
+    { type: 'separator' },
+    item('collapse-sidebar'),
+    item('expand-groups'),
+    item('collapse-steps'),
+    item('expand-steps'),
+    { type: 'separator' },
+    item('review-stale'),
+    item('compress-archived'),
+    item('worktrees'),
+    item('show-archived', { type: 'checkbox', checked: shown.archivedShown }),
+    { type: 'separator' },
+    { role: 'reload' },
+    { role: 'toggleDevTools' },
+    { type: 'separator' },
+    { role: 'resetZoom' },
+    { role: 'zoomIn' },
+    { role: 'zoomOut' },
+    { type: 'separator' },
+    { role: 'togglefullscreen' },
+  ];
+}
+
 function buildMenu() {
-  const mac = process.platform === 'darwin';
   if (shown.recording) {
     Menu.setApplicationMenu(null);
     return;
   }
+  const mac = process.platform === 'darwin';
   const keys = Shortcuts.effective(loadPrefs().shortcuts, mac);
   // A menu item for a command: its label, its current keys and its message to the window.
   // Wording comes from shortcuts.js, so menu, tooltips and the shortcuts sheet agree.
@@ -45,11 +82,7 @@ function buildMenu() {
     click: () => send(`menu:${id}`),
     ...extra,
   });
-  const providers = item('providers');
-  const syncSetup = item('sync-setup');
-  const manageConfig = item('manage-config');
-  const permissions = item('permissions');
-  const shortcuts = item('shortcuts');
+  const screens = screenItems(item);
   const template = [
     // macOS keeps app items under the app's name; Windows and Linux put them
     // in File and Help, and have no Services, Hide or Zoom.
@@ -59,11 +92,7 @@ function buildMenu() {
           submenu: [
             { role: 'about' },
             { type: 'separator' },
-            providers,
-            permissions,
-            syncSetup,
-            manageConfig,
-            shortcuts,
+            ...screens,
             { type: 'separator' },
             { role: 'services' },
             { type: 'separator' },
@@ -80,18 +109,12 @@ function buildMenu() {
       submenu: [
         item('new-chat'),
         item('pick-folder'),
-        ...(mac ? [] : [{ type: 'separator' }, providers, permissions, syncSetup, manageConfig, shortcuts, { type: 'separator' }, { role: 'quit' }]),
+        ...(mac ? [] : [{ type: 'separator' }, ...screens, { type: 'separator' }, { role: 'quit' }]),
       ],
     },
     {
       label: 'Chat',
-      submenu: [
-        item('interrupt'),
-        item('compact'),
-        { type: 'separator' },
-        item('focus-input'),
-        item('search-chats'),
-      ],
+      submenu: [item('interrupt'), item('compact'), { type: 'separator' }, item('focus-input'), item('search-chats')],
     },
     {
       label: 'Edit',
@@ -105,40 +128,7 @@ function buildMenu() {
         { role: 'selectAll' },
       ],
     },
-    {
-      label: 'View',
-      submenu: [
-        item('toggle-sidebar'),
-        item('toggle-panel'),
-        item('toggle-theme'),
-        item('follow-system-theme'),
-        { type: 'separator' },
-        // One radio group: Electron groups radios between separators, so these
-        // three read as a single choice and show which one is current.
-        item('mode-recent', { type: 'radio', checked: shown.sidebarMode === 'recent' }),
-        item('mode-project', { type: 'radio', checked: shown.sidebarMode === 'project' }),
-        item('mode-group', { type: 'radio', checked: shown.sidebarMode === 'group' }),
-        { type: 'separator' },
-        item('collapse-sidebar'),
-        item('expand-groups'),
-        item('collapse-steps'),
-        item('expand-steps'),
-        { type: 'separator' },
-        item('review-stale'),
-        item('compress-archived'),
-        item('worktrees'),
-        item('show-archived', { type: 'checkbox', checked: shown.archivedShown }),
-        { type: 'separator' },
-        { role: 'reload' },
-        { role: 'toggleDevTools' },
-        { type: 'separator' },
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
-        { type: 'separator' },
-        { role: 'togglefullscreen' },
-      ],
-    },
+    { label: 'View', submenu: viewMenu(item) },
     { label: 'Window', submenu: [{ role: 'minimize' }, ...(mac ? [{ role: 'zoom' }] : []), { role: 'close' }] },
     ...(mac ? [] : [{ label: 'Help', submenu: [{ role: 'about' }] }]),
   ];

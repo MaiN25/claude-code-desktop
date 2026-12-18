@@ -13,7 +13,7 @@
 
 const os = require('node:os');
 const path = require('node:path');
-const profiles = require('../profiles');
+const profiles = require('../profiles-store');
 const setupSync = require('../setup-sync');
 const sessions = require('../sessions');
 const perms = require('../permissions');

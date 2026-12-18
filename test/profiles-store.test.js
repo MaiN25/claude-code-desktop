@@ -16,7 +16,7 @@ fs.writeFileSync(path.join(data, 'providers.json'), JSON.stringify([
   { id: 'own', type: 'api-key', configDir: path.join(data, 'own-config') },
 ]));
 
-const profiles = require('../src/main/profiles');
+const profiles = require('../src/main/profiles-store');
 
 test('providers come from the data folder', () => {
   assert.deepEqual(profiles.listProfiles().map((p) => p.id), ['ai', 'gw', 'own']);

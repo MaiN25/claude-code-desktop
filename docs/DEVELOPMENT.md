@@ -196,8 +196,9 @@ Every token-related change is measured, not assumed. Run
 
 ### Add a conversation event
 
-1. `runner.js`: emit `{ kind: 'new-kind', …, lane }` from `#translate` or
-   a method.
+1. `messages.js`: emit `{ kind: 'new-kind', …, lane }` from `translate`, or
+   from `chat-cards.js`, `chat-options.js` or `runner.js` for events outside
+   the message stream. `test/event-kinds.test.js` scans these files.
 2. `boot.js`: add a `case 'new-kind'` to `handleConversationEvent`.
 3. If a chat in the background needs to react (status, notification),
    handle it in `bufferEvent` in `chat.js` too.

@@ -19,7 +19,7 @@ const { pipeline } = require('node:stream/promises');
 
 const { readJson, writeJson } = require('./json-file');
 const { dataDir } = require('./platform');
-const sessions = require('./sessions');
+const { legFiles } = require('./session-files');
 
 const INDEX = () => path.join(dataDir(), 'compressed.json');
 
@@ -82,7 +82,7 @@ function walkJsonl(dir) {
 
 /** Every transcript file that belongs to one chat, all legs and sub-agents. */
 function filesOf(profileId, sessionId) {
-  const files = sessions.legFiles(profileId, sessionId).flatMap(({ file }) => [file, ...walkJsonl(file.slice(0, -'.jsonl'.length))]);
+  const files = legFiles(profileId, sessionId).flatMap(({ file }) => [file, ...walkJsonl(file.slice(0, -'.jsonl'.length))]);
   return [...new Set(files)];
 }
 

@@ -56,15 +56,22 @@ that first. This table is the map.
 | `ipc/sessions.js` | `sessions:*`, `spend:*`, `subagent:*`, `desktop:groups`: history, search, spend, titles and reviews. |
 | `ipc/providers.js` | `providers:*`: list, save, delete, import an env file, sign in. |
 | `ipc/config.js` | `config:*`: the Connectors and plugins sheet, for a provider's folder or `~` (~/.claude). After a change, every running chat it reaches is updated through its query. |
-| `claude-config.js` | Adds and removes MCP servers and installs, enables, disables and uninstalls plugins and marketplaces by running the bundled binary's `mcp` and `plugin` subcommands (execFile-style, no shell, timeouts, strict name checks), never by editing files. Secrets go on stdin, and only env and header keys go back. Lists servers by scope from `.claude.json` and `.mcp.json` (read only), and plugins from `plugin list --json`. `refreshChat`: `setMcpServers`, `toggleMcpServer` or `reloadPlugins` on a running chat. |
+| `config-cli.js` | Runs the bundled binary's `mcp` and `plugin` subcommands for the two modules below, never editing files itself: spawn with an argument array, no shell, timeouts, strict name checks, `ConfigError`. Secrets go on stdin and are scrubbed from any error text. |
+| `mcp-servers.js` | Lists MCP servers by scope from `.claude.json` and `.mcp.json` (read only), checks their health (`mcp list`), adds and removes them. Only env and header keys, and URLs without their query, go back. |
+| `plugins.js` | Installs, enables, disables and uninstalls plugins and adds and removes marketplaces; lists them from `plugin list --json`. |
+| `chat-refresh.js` | `refreshChat`: `setMcpServers`, `toggleMcpServer` or `reloadPlugins` on each running chat a change `reaches`. |
 | `ipc/permissions.js` | `permissions:*`: the Permissions sheet, for a provider's folder or `~`, and the open folder. Lists rules from the user and local files, the project and managed tiers (`resolveSettings`, in the `withConfigDir` queue), what a provider loads from ~/.claude, and the open chat's own (`listPermissionRules`: descriptions, session rules). After a change, running CLIs re-read the file themselves; chats of providers that load ~/.claude's settings live get it through `applyFlagSettings`. |
 | `permissions.js` | Checks rules (`Tool` or `Tool(specifier)`) and modes (the SDK's `PermissionMode`), and changes only `permissions.allow`/`ask`/`deny` and `defaultMode` in the user `settings.json` and the folder's `.claude/settings.local.json`: every other key kept in order, written through a temp file and a rename with the file's mode (through a link to its target), one backup in the app data folder's `settings-backups/` before the first change of a run, refused when the file changed since the sheet read it (mtime and hash) or does not parse. |
 | `ipc/housekeeping.js` | Compressed archive, worktrees, folder and file pickers, `shell:reveal`, `env:info`. |
 | `menu.js` | The application menu, with keys from the shortcut prefs, and the right-click text menu. Taken down while the shortcuts sheet records. |
 | `prefs.js` | `prefs.json`, held in memory; a file that will not parse is moved aside. `costPrefs` gives the cost settings with their defaults. |
 | `preload.js` | The only bridge. Exposes `window.api`: one function per IPC channel, plus subscriptions for `conv:event`, `sessions:changed`, `spend` and menu commands. |
-| `runner.js` | `Conversation`: one long-lived streaming `query()` per chat. Turns SDK messages into UI events, asks permission, applies the hooks below. |
-| `messages.js` | `translate(message, ctx)`: one SDK message as UI events plus the Conversation state it changes, with a handler per type and per `system` subtype. Pure. Its block readers (`assistantBlockEvents`, `userBlockEvents`, `peerMessageOf`) are also what `sessions.js` replays transcripts with, so a replayed chat shows what the live one did. |
+| `runner.js` | `Conversation`: one long-lived streaming `query()` per chat. Turns SDK messages into UI events, asks permission, wraps the SDK's control calls. |
+| `chat-options.js` | How a chat's query is set up: environment limits, the tool list, system-prompt text, the SDK options and the hooks below. |
+| `chat-cards.js` | The permission and MCP elicitation cards of one chat: asks, waits for the answer on `conv:permission` or `conv:elicitation`, and settles or cancels them on a stop or close. |
+| `chat-input.js` | The streaming input queue (`InputQueue`) and each message's content, attachments included. |
+| `sdk-shapes.js` | Pure readers for control-call replies (account, plan usage, connectors, sign-in), MCP elicitations and their answers, and an ExitPlanMode plan: only what the renderer may show. |
+| `messages.js` | `translate(message, ctx)`: one SDK message as UI events plus the Conversation state it changes, with a handler per type and per `system` subtype. Pure. Its block readers (`assistantBlockEvents`, `userBlockEvents`, `peerMessageOf`) are also what `session-replay.js` replays transcripts with, so a replayed chat shows what the live one did. |
 | `sdk.js` | Loads the ESM-only Agent SDK once (`loadSdk`), and `serial()`, the one-at-a-time queue history calls and helper sub-agents each use. |
 | `sub-chats.js` | The in-process MCP tool `propose_sub_chat` and its prompt line. The call waits until the person picks Start or Keep here on the card, then tells Claude which. |
 | `cli-binary.js` | Finds the CLI binary in `app.asar.unpacked`. Left to itself, the SDK picks the copy inside the archive, which cannot run. |
@@ -76,15 +83,21 @@ that first. This table is the map.
 
 | Module | Role |
 |---|---|
-| `profiles.js` | Providers (subscription, API key, Bedrock, Vertex, gateway) as data in `providers.json`. Builds the CLI's environment: strips inherited `ANTHROPIC_*` variables, sets the provider's own, decrypts secrets. `routingIn` refuses to start a chat whose settings would reroute it: endpoint, token or backend variables (or `apiKeyHelper`) in the repo's `.claude/settings.json` or `settings.local.json` for any provider, and in the provider's own `settings.json` for one that sends a secret (subscription, API key, gateway). A repo that sets a proxy or extra CA certificates only warns. Secrets never reach the renderer. |
+| `profiles-store.js` | Providers (subscription, API key, Bedrock, Vertex, gateway) as data in `providers.json`, and their secrets (safeStorage or a named Keychain item): list, save, delete, discover config folders, import an env file. Secrets never reach the renderer. |
+| `profiles.js` | `resolveProfile`: builds a chat's CLI environment from a stored provider (its own variables, decrypted secrets) and brings in your setup through `setup-sync.js`. |
+| `provider-routing.js` | Strips inherited `ANTHROPIC_*` and other routing variables from every chat's environment. `routingIn` refuses to start a chat whose settings would reroute it: endpoint, token or backend variables (or `apiKeyHelper`) in the repo's `.claude/settings.json` or `settings.local.json` for any provider, and in the provider's own `settings.json` for one that sends a secret (subscription, API key, gateway). A repo that sets a proxy or extra CA certificates only warns. |
 | `setup-sync.js` | Brings the chosen parts of `~/.claude` into a provider's own config folder. **Live** (`auto`): at each chat start the settings snapshot (routing env scrubbed), the MCP servers from `~/.claude.json` and the enabled plugins go to the SDK's `settings`, `mcpServers` and `plugins` options in memory; `CLAUDE.md` is one import line, `@~/.claude/CLAUDE.md`, written only where the provider has none of its own. **Snapshot** (`manual`): copied on add, Sync now or the menu, and a chat loads only the `shared-*.json` files the last recorded sync wrote. |
 | | In both modes skills, agents, commands and output styles are copied, as a mirror: `.ccd-sync.json` in the provider's folder lists what the app copied, so entries you deleted from `~/.claude` go too, and a folder whose source has not changed is skipped. Plugins are never copied: each enabled plugin's `installPath` from `~/.claude/plugins/installed_plugins.json` is passed as a local plugin, read only. Older providers move on: `shareConnectors` on becomes live with every part, off becomes a snapshot with every part, loaded after the first sync. |
+| `folder-mirror.js` | Mirrors a folder's top-level entries for `setup-sync.js`: removes only what it copied before, and skips the copy when the source's names, sizes and times are unchanged. |
 
 ### History
 
 | Module | Role |
 |---|---|
-| `sessions.js` | Lists and reads transcripts through the SDK. Calls are serialized because the SDK reads `CLAUDE_CONFIG_DIR` from the environment (`withProfile`). Also: fork, rename, delete, search. |
+| `sessions.js` | Lists and reads transcripts through the SDK. Calls are serialized because the SDK reads `CLAUDE_CONFIG_DIR` from the environment (`withProfile`). Also: fork, rename, delete, sub-agent transcripts. |
+| `session-replay.js` | `normalize`: stored transcript entries as the turns the live chat shows, tags on the user side unwrapped. Pure. |
+| `session-files.js` | A chat's leg files, read from disk and merged into one history, which survives compaction. |
+| `session-search.js` | Text scans of transcripts: a chat's opening for the title sub-agent, keyword search, finding a message's uuid. |
 | `spend-records.js` | Spend from Claude Code's `cost-state` records in transcripts: per day for the spend panel (`spendHistory`), one chat's spend (`savedCostState`), and the saved total a resumed run subtracts (`savedCostTotal`). One scanner finds the records for all three. |
 | `transcript-io.js` | Finding and reading transcript files: an index of a config folder's transcripts, line-by-line reading, message blocks and tool-result text. |
 | `chats.js` | Joins the transcripts that belong to one chat (each compaction or resume starts a new one) using Claude Desktop's session stores. Read-only. The read is kept until `watch.js` sees a store change. |
@@ -164,10 +177,10 @@ That is the rule that keeps the renderer testable without a browser.
    one `working`; its `turn-end` ends it like any parked chat: `done`,
    listed as Finished, badged and notified, closed after the same time.
 6. **Permission.** When a tool needs approval, the SDK calls `canUseTool`.
-   The runner emits `permission-request` and waits. Your choice comes back
+   `chat-cards.js` (`askPermission`) emits `permission-request` and waits. Your choice comes back
    on `conv:permission`. *Allow always* applies the CLI's own suggested
    rule, or a session rule for that tool when there is none.
-7. **Hooks** run inside the CLI's loop:
+7. **Hooks** (`chatHooks` in `chat-options.js`) run inside the CLI's loop:
    - `PostToolUse` on `mcp__*`: compress a large reply (`reply-cap.js`,
      `compress.js`, `tool-store.js`).
    - `PreToolUse` on `Agent`/`Task`: make sub-agents wait, and pick their

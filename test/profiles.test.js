@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { parseEnvFile, TYPES } = require('../src/main/profiles');
+const { parseEnvFile, TYPES } = require('../src/main/profiles-store');
 
 test('env import maps any vendor prefix by suffix', () => {
   const { fields } = parseEnvFile(`
@@ -49,7 +49,7 @@ const writeSettings = (dir, name, settings) => {
 };
 
 /**
- * profiles.js loaded fresh with HOME and its data folder in temp folders, so
+ * profiles.js and profiles-store.js loaded fresh with HOME and its data folder in temp folders, so
  * ~/.claude is a temp one. HOME is read at load, so it is put back after.
  */
 function loadProfiles(providers) {
@@ -60,12 +60,14 @@ function loadProfiles(providers) {
   const saved = { HOME: process.env.HOME, CCD_DATA_DIR: process.env.CCD_DATA_DIR };
   process.env.HOME = home;
   process.env.CCD_DATA_DIR = data;
-  const file = require.resolve('../src/main/profiles');
-  delete require.cache[file];
+  const files = ['../src/main/profiles-store', '../src/main/profiles'].map((m) => require.resolve(m));
+  const forget = () => files.forEach((file) => delete require.cache[file]);
+  forget();
   try {
-    return { profiles: require(file), home, restore: () => Object.assign(process.env, saved) };
+    const [store, profiles] = files.map((file) => require(file));
+    return { profiles, store, home, restore: () => Object.assign(process.env, saved) };
   } finally {
-    delete require.cache[file];
+    forget();
     process.env.HOME = saved.HOME;
   }
 }
@@ -210,7 +212,7 @@ test("a repo's proxy only warns", () => {
 });
 
 test('~/.Claude is the default folder where the disk ignores case', (t) => {
-  const { profiles, home, restore } = loadProfiles((h) => [
+  const { profiles, store, home, restore } = loadProfiles((h) => [
     { id: 'ai', label: 'Sub', type: 'claude-ai', configDir: path.join(h, '.claude') },
     { id: 'up', label: 'Up', type: 'claude-ai', configDir: path.join(h, '.Claude'), sync: { mode: 'auto', parts: { instructions: true } } },
   ]);
@@ -220,7 +222,7 @@ test('~/.Claude is the default folder where the disk ignores case', (t) => {
     const { env } = profiles.resolveProfile('up');
     assert.equal(env.CLAUDE_CONFIG_DIR, undefined);
     assert.deepEqual(fs.readdirSync(path.join(home, '.claude')), before, 'no sync into ~/.claude');
-    assert.deepEqual(profiles.uniqueByConfigDir(['ai', 'up']), ['ai']);
+    assert.deepEqual(store.uniqueByConfigDir(['ai', 'up']), ['ai']);
     assert.deepEqual(profiles.syncableProviders(), []);
   } finally {
     restore();

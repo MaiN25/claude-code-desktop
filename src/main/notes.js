@@ -13,7 +13,7 @@
 const path = require('node:path');
 const { cachedJson } = require('./json-file');
 const { dataDir } = require('./platform');
-const sessions = require('./sessions');
+const { openingExcerpt } = require('./session-search');
 const subagents = require('./subagents');
 
 const NOTES_FILE = () => path.join(dataDir(), 'ai-notes.json');
@@ -65,8 +65,7 @@ function titleUntitled(list, { onTitled = () => {} } = {}) {
   for (const s of todo) {
     const key = `${s.profileId}:${s.sessionId}`;
     titling.add(key);
-    sessions
-      .openingExcerpt(s.profileId, s.sessionId)
+    openingExcerpt(s.profileId, s.sessionId)
       .then((excerpt) => (excerpt ? subagents.titleChat({ profileId: s.profileId, excerpt }) : null))
       .then((r) => {
         if (!r?.title) {

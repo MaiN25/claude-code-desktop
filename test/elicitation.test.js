@@ -22,7 +22,8 @@ Module._load = function loadWithFakeElectron(request, ...rest) {
   return request === 'electron' ? fakeElectron : load.call(this, request, ...rest);
 };
 
-const { Conversation, elicitationOf, elicitationContentOf } = require('../src/main/runner');
+const { Conversation } = require('../src/main/runner');
+const { elicitationOf, elicitationContentOf } = require('../src/main/sdk-shapes');
 const { NOT_RUNNING } = require('../src/main/ipc/common');
 
 const conversations = new Map();
@@ -121,7 +122,7 @@ test('decline, a withdrawal and a stop each settle the request', async () => {
   const stopped = c.askElicitation({ serverName: 's', mode: 'url', url: 'https://a.example' }, {});
   await c.interrupt();
   assert.deepEqual(await stopped, { action: 'cancel' });
-  assert.equal(c.pendingElicitations.size, 0);
+  assert.equal(c.cards.elicitations.size, 0);
 
   const aborted = new AbortController();
   aborted.abort();

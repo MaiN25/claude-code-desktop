@@ -37,7 +37,7 @@ Module._load = function loadWithFakeElectron(request, ...rest) {
 };
 
 const { guarded, fail, str, maybeStr, oneOf, NOT_RUNNING } = require('../src/main/ipc/common');
-const { ProfileError } = require('../src/main/profiles');
+const { ProfileError } = require('../src/main/profiles-store');
 
 const conversations = new Map();
 const sent = [];

@@ -13,8 +13,8 @@ const read = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8')
 
 function emittedKinds() {
   const kinds = new Set();
-  // runner.js emits; messages.js translates SDK messages into events (where it exists).
-  for (const file of ['src/main/runner.js', 'src/main/messages.js', 'src/main/sub-chats.js', 'src/main/ipc/conv.js']) {
+  // runner.js, chat-cards.js and chat-options.js emit; messages.js translates SDK messages into events (where it exists).
+  for (const file of ['src/main/runner.js', 'src/main/chat-cards.js', 'src/main/chat-options.js', 'src/main/messages.js', 'src/main/sub-chats.js', 'src/main/ipc/conv.js']) {
     if (!fs.existsSync(path.join(__dirname, '..', file))) continue;
     // `origin: { kind: 'human' }` stamps an SDK message, not an event.
     for (const m of read(file).matchAll(/(?<!origin: \{ )kind: '([a-z-]+)'/g)) kinds.add(m[1]);

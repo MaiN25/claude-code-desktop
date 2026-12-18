@@ -7,8 +7,9 @@
  */
 
 const path = require('node:path');
-const profiles = require('../profiles');
+const profiles = require('../profiles-store');
 const sessions = require('../sessions');
+const sessionSearch = require('../session-search');
 const spendRecords = require('../spend-records');
 const links = require('../links');
 const desktopGroups = require('../desktop-groups');
@@ -94,7 +95,7 @@ function register({ send }) {
 
   /** S1 on demand: a one-line summary of a chat, cached. */
   onChat('subagent:summarize', async ({ profileId, sessionId }) => {
-    const excerpt = await sessions.openingExcerpt(profileId, sessionId, { maxChars: 4000 });
+    const excerpt = await sessionSearch.openingExcerpt(profileId, sessionId, { maxChars: 4000 });
     if (!excerpt) return { ok: false, error: 'Nothing to summarize in this chat yet.' };
     const r = await subagents.titleChat({ profileId, excerpt });
     notes.saveNote(`${profileId}:${sessionId}`, { title: r.title, summary: r.summary });
@@ -126,7 +127,7 @@ function register({ send }) {
     searchAbort = new AbortController();
     const signal = searchAbort.signal;
     const list = await sessions.listAll({ limit: 300 });
-    const hits = await sessions.searchText(list, String(term || '').trim(), { signal });
+    const hits = await sessionSearch.searchText(list, String(term || '').trim(), { signal });
     return { ok: !signal.aborted, hits };
   });
 
@@ -143,7 +144,7 @@ function register({ send }) {
 
   onChat('sessions:locate', async ({ profileId, sessionId, role, text }) => {
     if (!oneOf(role, ['user', 'assistant']) || str(text, 1_000_000) === undefined) return { ok: false, error: 'No message to find.' };
-    return { ok: true, found: await sessions.locate(profileId, sessionId, { role, text }) };
+    return { ok: true, found: await sessionSearch.locate(profileId, sessionId, { role, text }) };
   });
 
   onChat('sessions:fork', async ({ profileId, sessionId, upTo, title }) => {
