@@ -7,7 +7,13 @@
  * temp folder named ccd-smoke-run-XXXXXX, with a marker naming its pid, so
  * that whole history folder belongs to the run and can be deleted, and the
  * folders of earlier runs whose process is gone can be swept at start.
- * Nothing outside folders with that prefix is ever touched.
+ * Providers with their own config folder (~/.claude-databricks, ...) get the
+ * same: the CLI leaves a projects/<encoded folder> there too, so the run's
+ * folder is removed from every config folder its providers.json names, and
+ * the start-of-run sweep looks in every ~/.claude* folder. The throwaway
+ * data folder (ccd-smoke-data-*) carries an owner marker too; stale ones in
+ * the temp folder are swept (a folder without a marker only after a day).
+ * Nothing outside folders with those prefixes is ever touched.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -16,22 +22,49 @@ import os from 'node:os';
 import path from 'node:path';
 
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
-const PROJECTS = path.join(CLAUDE_DIR, 'projects');
 const TMP = fs.realpathSync(os.tmpdir());
 export const WORK_PREFIX = 'ccd-smoke-run-';
+export const DATA_PREFIX = 'ccd-smoke-data-';
+const OLD_DATA_MS = 24 * 3600 * 1000;
 const OWNER_FILE = '.ccd-smoke-owner';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** How the CLI names a working folder's history folder. */
 const encodeCwd = (p) => p.replace(/[^a-zA-Z0-9]/g, '-');
-export const projectDirOf = (work) => path.join(PROJECTS, encodeCwd(work));
+export const projectDirOf = (work, configDir = CLAUDE_DIR) => path.join(configDir, 'projects', encodeCwd(work));
 
-/** True while the run that owns this scratch folder is still going. */
-function ownerAlive(work) {
+/** Config folders the CLI may have written to: ~/.claude and its ~/.claude-* siblings. */
+function homeConfigDirs() {
+  const home = os.homedir();
+  try {
+    return fs
+      .readdirSync(home)
+      .filter((n) => n === '.claude' || n.startsWith('.claude-'))
+      .map((n) => path.join(home, n))
+      .filter((d) => fs.existsSync(path.join(d, 'projects')));
+  } catch {
+    return [CLAUDE_DIR];
+  }
+}
+
+/** ~/.claude plus the config folders named by a run's throwaway providers.json. */
+export function runConfigDirs(dataDir) {
+  const dirs = new Set([CLAUDE_DIR]);
+  try {
+    const list = JSON.parse(fs.readFileSync(path.join(dataDir, 'providers.json'), 'utf8'));
+    for (const p of Array.isArray(list) ? list : []) if (typeof p?.configDir === 'string' && path.isAbsolute(p.configDir)) dirs.add(p.configDir);
+  } catch {
+    /* no providers file: the default folder only */
+  }
+  return [...dirs];
+}
+
+/** True while the process whose pid is in `file` is still going. */
+function pidAlive(file) {
   let pid;
   try {
-    pid = Number(fs.readFileSync(path.join(work, OWNER_FILE), 'utf8'));
+    pid = Number(fs.readFileSync(file, 'utf8'));
   } catch {
     return false;
   }
@@ -44,45 +77,84 @@ function ownerAlive(work) {
   }
 }
 
+/** True while the run that owns this scratch folder is still going. */
+const ownerAlive = (work) => pidAlive(path.join(work, OWNER_FILE));
+
 /** Session ids with a transcript or extras folder in a run's history folder. */
-function sessionIds(work) {
+function sessionIds(work, configDirs = [CLAUDE_DIR]) {
   try {
-    return [...new Set(fs.readdirSync(projectDirOf(work)).map((n) => n.replace(/\.jsonl$/, '')).filter((n) => UUID.test(n)))];
+    return [...new Set(configDirs.flatMap((c) => fs.readdirSync(projectDirOf(work, c))).map((n) => n.replace(/\.jsonl$/, '')).filter((n) => UUID.test(n)))];
   } catch {
     return [];
   }
 }
 
 /** Delete a run's history folder, the CLI's per-session extras, and its scratch folder. Returns the sessions removed. */
-function removeRun(work) {
-  const ids = sessionIds(work);
-  fs.rmSync(projectDirOf(work), { recursive: true, force: true });
-  for (const id of ids) {
-    for (const side of ['session-env', 'file-history']) fs.rmSync(path.join(CLAUDE_DIR, side, id), { recursive: true, force: true });
+export function removeRun(work, configDirs = [CLAUDE_DIR]) {
+  const ids = sessionIds(work, configDirs);
+  for (const c of configDirs) {
+    fs.rmSync(projectDirOf(work, c), { recursive: true, force: true });
+    for (const id of ids) {
+      for (const side of ['session-env', 'file-history']) fs.rmSync(path.join(c, side, id), { recursive: true, force: true });
+    }
   }
   fs.rmSync(work, { recursive: true, force: true });
   return ids.length;
 }
 
 /** Scratch folders of earlier runs, found by their history folder, whose process is gone. */
-function staleRuns() {
-  const head = encodeCwd(path.join(TMP, WORK_PREFIX));
+export function staleRuns(configDirs = homeConfigDirs(), tmp = TMP) {
+  const head = encodeCwd(path.join(tmp, WORK_PREFIX));
+  const found = new Set();
+  for (const c of configDirs) {
+    let names = [];
+    try {
+      names = fs.readdirSync(path.join(c, 'projects'));
+    } catch {
+      continue;
+    }
+    for (const n of names) if (n.startsWith(head) && /^[A-Za-z0-9]{6}$/.test(n.slice(head.length))) found.add(path.join(tmp, WORK_PREFIX + n.slice(head.length)));
+  }
+  return [...found].filter((work) => !ownerAlive(work));
+}
+
+/**
+ * Remove ccd-smoke-data-* folders of dead runs from `tmp`: a folder whose
+ * marker names a dead pid, or one with no marker that is over a day old.
+ * Returns how many were removed.
+ */
+export function sweepDataDirs(tmp = TMP, now = Date.now()) {
   let names = [];
   try {
-    names = fs.readdirSync(PROJECTS);
+    names = fs.readdirSync(tmp);
   } catch {
-    return [];
+    return 0;
   }
-  return names
-    .filter((n) => n.startsWith(head) && /^[A-Za-z0-9]{6}$/.test(n.slice(head.length)))
-    .map((n) => path.join(TMP, WORK_PREFIX + n.slice(head.length)))
-    .filter((work) => !ownerAlive(work));
+  let n = 0;
+  for (const name of names.filter((x) => x.startsWith(DATA_PREFIX))) {
+    const dir = path.join(tmp, name);
+    try {
+      const st = fs.lstatSync(dir);
+      if (!st.isDirectory()) continue;
+      const marker = path.join(dir, OWNER_FILE);
+      const stale = fs.existsSync(marker) ? !pidAlive(marker) : now - st.mtimeMs > OLD_DATA_MS;
+      if (!stale) continue;
+      fs.rmSync(dir, { recursive: true, force: true });
+      n++;
+    } catch {
+      /* leave it */
+    }
+  }
+  return n;
 }
 
 /** Sweep earlier runs, then make this run's data and working folders. */
 export function makeScratch() {
-  const swept = staleRuns().reduce((n, work) => n + removeRun(work), 0);
-  const dataDir = fs.mkdtempSync(path.join(TMP, 'ccd-smoke-data-'));
+  const configDirs = homeConfigDirs();
+  const swept = staleRuns(configDirs).reduce((n, work) => n + removeRun(work, configDirs), 0);
+  sweepDataDirs();
+  const dataDir = fs.mkdtempSync(path.join(TMP, DATA_PREFIX));
+  fs.writeFileSync(path.join(dataDir, OWNER_FILE), String(process.pid));
   const workDir = fs.mkdtempSync(path.join(TMP, WORK_PREFIX));
   fs.writeFileSync(path.join(workDir, OWNER_FILE), String(process.pid));
   return { dataDir, workDir, swept };
@@ -162,14 +234,16 @@ export async function finishRun({ app, ev, connected, created, dataDir, workDir 
   killListed([...listed, ...listedProcs(dataDir)]);
   await sleep(500);
   const ours = new Set([...created].map((k) => k.split(':')[1]));
-  const found = sessionIds(workDir);
+  const configDirs = runConfigDirs(dataDir); // read before the data folder goes
+  const found = sessionIds(workDir, configDirs);
   const untracked = found.filter((id) => !ours.has(id)).length;
-  const removed = removeRun(workDir);
+  const removed = removeRun(workDir, configDirs);
   // A CLI that was still exiting may write once more: look again.
   await sleep(2000);
-  const late = fs.existsSync(projectDirOf(workDir)) ? removeRun(workDir) : 0;
+  const remains = () => configDirs.some((c) => fs.existsSync(projectDirOf(workDir, c)));
+  const late = remains() ? removeRun(workDir, configDirs) : 0;
   fs.rmSync(dataDir, { recursive: true, force: true });
-  return { deleted: created.size, removed, untracked, late, left: fs.existsSync(projectDirOf(workDir)) };
+  return { deleted: created.size, removed, untracked, late, left: remains() };
 }
 
 /** Run `finish` (once) on Ctrl-C or a kill, then exit. */

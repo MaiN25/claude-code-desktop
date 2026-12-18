@@ -223,6 +223,36 @@ try {
     return `${diffLines} diff line(s), ${folded} folded turn(s)`;
   });
 
+  await step('⊟ folds every step, unfolds when all are folded; ⌥-click and the menu too', async () => {
+    // Real mouse events at the button, so a covering element or a lost handler shows up.
+    const clickFold = async (alt = false) => {
+      const [x, y] = await ev('const r = document.getElementById("fold-btn").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2];');
+      for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1, modifiers: alt ? 1 : 0 });
+      await sleep(150);
+    };
+    const shown = () => ev(`const bodies = [...document.querySelectorAll('#messages .work-body, #messages .steps-body')];
+      return { n: bodies.length, open: bodies.filter(b => !b.hidden).length, cards: [...document.querySelectorAll('#messages .card-body')].filter(b => !b.hidden && b.offsetParent).length };`);
+    const r = {};
+    await ev("MENU_COMMANDS['expand-steps'](); return true;");
+    r.menuExpand = await shown();
+    await clickFold();
+    r.collapse = await shown();
+    await clickFold();
+    r.again = await shown();
+    await ev("MENU_COMMANDS['collapse-steps'](); return true;");
+    r.menuCollapse = await shown();
+    await clickFold(true);
+    r.altClick = await shown();
+    await ev("setTranscriptOpen(false); return true;");
+    if (!r.menuExpand.n) throw new Error('no step groups to fold');
+    const all = (s) => s.open === s.n;
+    const none = (s) => s.open === 0 && s.cards === 0;
+    const bad = [all(r.menuExpand) || 'menu expand', none(r.collapse) || '⊟ collapse', all(r.again) || '⊟ on folded', none(r.menuCollapse) || 'menu collapse', all(r.altClick) || '⌥-click']
+      .filter((v) => v !== true);
+    if (bad.length) throw new Error(`failed: ${bad.join(', ')} ${JSON.stringify(r)}`);
+    return `${r.menuExpand.n} group(s) folded and unfolded`;
+  });
+
   await step('The turn keeps a visible outline of what was done', async () => {
     const outline = await ev('const o = [...document.querySelectorAll("#messages .turn-outline")].pop(); return o && !o.closest("[hidden]") ? o.querySelectorAll("li").length + ":" + o.querySelector(".outline-title").textContent : null');
     if (!outline) throw new Error('no outline, or it is hidden in the folded details');
