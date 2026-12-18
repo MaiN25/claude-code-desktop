@@ -111,8 +111,8 @@ function openDialog({ title, body = '', value = null, okLabel = 'Save', danger =
 const askName = (title, value, okLabel = 'Save') => openDialog({ title, value, okLabel });
 // Red only when the button destroys something; a restorable action keeps the accent.
 const DESTRUCTIVE_LABEL = /^(delete|remove|stop|discard|uninstall)/i;
-const askConfirm = (title, body, okLabel = 'Delete', { danger = DESTRUCTIVE_LABEL.test(okLabel) } = {}) =>
-  openDialog({ title, body, okLabel, danger });
+const askConfirm = (title, body, okLabel = 'Delete') =>
+  openDialog({ title, body, okLabel, danger: DESTRUCTIVE_LABEL.test(okLabel) });
 
 /** Pop a menu next to `anchor`. Items: {label, action, danger} | {heading} | 'sep'. */
 function openMenu(anchor, items) {

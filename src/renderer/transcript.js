@@ -1142,7 +1142,7 @@ const runningAgents = () => (state.bgTasks || []).filter((t) => t.subagentType |
 function markIfNotFinal() {
   const n = runningAgents().length;
   if (!n || state.replaying) return;
-  const card = node('div', 'notice warn not-final');
+  const card = node('div', 'notice warn');
   card.textContent = `Not final: ${n} subagent${n === 1 ? ' is' : 's are'} still working. Their findings arrive in follow-up replies.`;
   appendTurn(MAIN_LANE, card);
   state.notFinalMarker = card;

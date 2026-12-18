@@ -105,7 +105,8 @@
    * the same kind: "Read auth.ts, config.ts", "Ran: Install deps; Run tests".
    * Commands use the description Claude gives them, not the raw command.
    */
-  function outlineSteps(items, { max = 8 } = {}) {
+  function outlineSteps(items) {
+    const max = 8;
     const lines = [];
     let run = null;
     const label = (item) => {

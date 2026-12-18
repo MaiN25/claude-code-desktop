@@ -165,7 +165,7 @@ async function openPermissions(targetId) {
   }
 
   function ruleRow(r, listLabel) {
-    const row = node('div', 'manage-row perm-row');
+    const row = node('div', 'manage-row');
     // Plain description first; the rule's own syntax is a hint underneath.
     const d = r.description;
     const plain = d ? `${d.prefix}${d.emphasis}${d.suffix}`.trim() : '';

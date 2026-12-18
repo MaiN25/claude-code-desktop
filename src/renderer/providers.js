@@ -449,7 +449,7 @@ function renderProfileSwitch() {
   // One chip with the current provider; its menu lists every provider, then "Manage providers…".
   const chip = node('button', 'chip provider-chip');
   chip.type = 'button';
-  const name = node('span', 'provider-chip-name');
+  const name = node('span');
   name.textContent = active ? active.label : 'No provider';
   chip.append(name, icon('chevron-down', { size: 12 }));
   chip.title = 'Provider for new chats';
