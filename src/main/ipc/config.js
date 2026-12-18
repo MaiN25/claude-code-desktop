@@ -3,7 +3,7 @@
  * IPC for the MCP Servers and Plugins sheet: list, add and remove MCP
  * servers, and list, install, uninstall, enable and disable plugins and
  * marketplaces, for one provider's config folder. Every change runs Claude
- * Code's own subcommands (claude-config.js); running chats that the change
+ * Code's own subcommands (mcp-servers.js, plugins.js); running chats that the change
  * reaches are brought up to date through their SDK query.
  *
  * A target is a provider id, or `~` for ~/.claude itself: providers that
@@ -14,10 +14,15 @@ const os = require('node:os');
 const profiles = require('../profiles');
 const setupSync = require('../setup-sync');
 const { claudeBinary } = require('../cli-binary');
-const cfg = require('../claude-config');
+const { caller, ConfigError, DEFAULT_CONFIG_DIR } = require('../config-cli');
+const mcp = require('../mcp-servers');
+const plugins = require('../plugins');
+const { refreshChat, reaches, liveParts } = require('../chat-refresh');
 const { handle } = require('./common');
 
-const commands = cfg.create({ binary: () => claudeBinary() });
+const DEFAULT_TARGET = '~';
+
+const call = caller({ binary: claudeBinary });
 
 /** The env for ~/.claude: this process's, without anything that routes requests or picks a folder. */
 function defaultEnv() {
@@ -28,12 +33,12 @@ function defaultEnv() {
 
 /** `{ id, label, configDir, env }` for a target id. Throws when the provider cannot run. */
 function targetOf(id) {
-  if (!id || id === cfg.DEFAULT_TARGET) {
-    return { id: cfg.DEFAULT_TARGET, label: '~/.claude', configDir: cfg.DEFAULT_CONFIG_DIR, env: defaultEnv() };
+  if (!id || id === DEFAULT_TARGET) {
+    return { id: DEFAULT_TARGET, label: '~/.claude', configDir: DEFAULT_CONFIG_DIR, env: defaultEnv() };
   }
-  if (typeof id !== 'string') throw new cfg.ConfigError('Pick a provider.');
+  if (typeof id !== 'string') throw new ConfigError('Pick a provider.');
   const provider = profiles.getProvider(id);
-  if (!provider) throw new cfg.ConfigError(`Unknown provider "${id}".`);
+  if (!provider) throw new ConfigError(`Unknown provider "${id}".`);
   const { env } = profiles.resolveProfile(id, { sync: false });
   return { id, label: provider.label, configDir: profiles.configDirOf(provider), env };
 }
@@ -43,7 +48,7 @@ const withTarget = (fn) => async (payload) => {
   try {
     return { ok: true, ...(await fn(targetOf(payload.profileId), payload)) };
   } catch (err) {
-    if (!(err instanceof cfg.ConfigError)) throw err;
+    if (!(err instanceof ConfigError)) throw err;
     return { ok: false, error: err.message, ...(err.remedy ? { remedy: err.remedy } : {}) };
   }
 };
@@ -58,10 +63,10 @@ async function refreshChats(conversations, target, { cwd, scope = 'user', part, 
   for (const conversation of conversations.values()) {
     const provider = profiles.getProvider(conversation.profileId);
     if (!provider) continue;
-    const chat = { chatDir: profiles.configDirOf(provider), chatCwd: conversation.cwd, live: cfg.liveParts(provider) };
-    if (!cfg.reaches(chat, { targetDir: target.configDir, cwd: cwd || os.homedir(), scope, part })) continue;
-    const extra = part === 'plugins' && chat.live.plugins ? { plugins: setupSync.enabledPlugins(cfg.DEFAULT_CONFIG_DIR) } : {};
-    const result = await cfg.refreshChat(conversation, { ...change, ...extra });
+    const chat = { chatDir: profiles.configDirOf(provider), chatCwd: conversation.cwd, live: liveParts(provider) };
+    if (!reaches(chat, { targetDir: target.configDir, cwd: cwd || os.homedir(), scope, part })) continue;
+    const extra = part === 'plugins' && chat.live.plugins ? { plugins: setupSync.enabledPlugins(DEFAULT_CONFIG_DIR) } : {};
+    const result = await refreshChat(conversation, { ...change, ...extra });
     if (result.ok) refreshed += 1;
     else if (result.note && !notes.includes(result.note)) notes.push(result.note);
   }
@@ -73,25 +78,25 @@ function register({ conversations }) {
   handle('config:targets', () => ({
     ok: true,
     targets: [
-      { id: cfg.DEFAULT_TARGET, label: '~/.claude (your own setup)', configDir: cfg.DEFAULT_CONFIG_DIR, isDefault: true, live: { mcp: false, plugins: false } },
+      { id: DEFAULT_TARGET, label: '~/.claude (your own setup)', configDir: DEFAULT_CONFIG_DIR, isDefault: true, live: { mcp: false, plugins: false } },
       ...profiles.describeProviders().map((p) => ({
         id: p.id,
         label: p.label,
         configDir: p.configDir,
         isDefault: profiles.isDefaultDir(p.configDir),
-        live: profiles.isDefaultDir(p.configDir) ? { mcp: false, plugins: false } : cfg.liveParts(p),
+        live: profiles.isDefaultDir(p.configDir) ? { mcp: false, plugins: false } : liveParts(p),
       })),
     ],
   }));
 
-  handle('config:servers', withTarget((target, { cwd }) => ({ servers: commands.listServers(target, { cwd }) })));
+  handle('config:servers', withTarget((target, { cwd }) => ({ servers: mcp.listServers(target, { cwd }) })));
 
-  handle('config:check-servers', withTarget(async (target, { cwd }) => ({ health: await commands.checkServers(target, { cwd }) })));
+  handle('config:check-servers', withTarget(async (target, { cwd }) => ({ health: await mcp.checkServers(call, target, { cwd }) })));
 
   handle('config:add-server', withTarget(async (target, form) => {
-    const added = await commands.addServer(target, form);
+    const added = await mcp.addServer(call, target, form);
     // Main keeps the config (with any secret) only long enough to hand it to running chats.
-    const config = cfg.serverConfigOf(form);
+    const config = mcp.serverConfigOf(form);
     const refresh = await refreshChats(conversations, target, {
       cwd: form.cwd, scope: added.scope, part: 'mcp', change: { kind: 'server-added', name: added.name, config },
     });
@@ -99,16 +104,16 @@ function register({ conversations }) {
   }));
 
   handle('config:remove-server', withTarget(async (target, payload) => {
-    const removed = await commands.removeServer(target, payload);
+    const removed = await mcp.removeServer(call, target, payload);
     const refresh = await refreshChats(conversations, target, {
       cwd: payload.cwd, scope: payload.scope || 'user', part: 'mcp', change: { kind: 'server-removed', name: removed.name },
     });
     return { ...removed, ...refresh };
   }));
 
-  handle('config:plugins', withTarget((target, { cwd }) => commands.listPlugins(target, { cwd })));
+  handle('config:plugins', withTarget((target, { cwd }) => plugins.listPlugins(call, target, { cwd })));
 
-  handle('config:available-plugins', withTarget(async (target, { cwd }) => ({ available: await commands.availablePlugins(target, { cwd }) })));
+  handle('config:available-plugins', withTarget(async (target, { cwd }) => ({ available: await plugins.availablePlugins(call, target, { cwd }) })));
 
   /** Each plugin change: run it, then reload plugins in the chats it reaches. */
   const pluginChange = (fn) => withTarget(async (target, payload) => {
@@ -119,11 +124,11 @@ function register({ conversations }) {
     return { ...result, ...refresh };
   });
 
-  handle('config:install-plugin', pluginChange((t, p) => commands.installPlugin(t, p)));
-  handle('config:uninstall-plugin', pluginChange((t, p) => commands.uninstallPlugin(t, p)));
-  handle('config:plugin-enabled', pluginChange((t, p) => commands.setPluginEnabled(t, p)));
-  handle('config:add-marketplace', withTarget((t, p) => commands.addMarketplace(t, p)));
-  handle('config:remove-marketplace', pluginChange((t, p) => commands.removeMarketplace(t, p)));
+  handle('config:install-plugin', pluginChange((t, p) => plugins.installPlugin(call, t, p)));
+  handle('config:uninstall-plugin', pluginChange((t, p) => plugins.uninstallPlugin(call, t, p)));
+  handle('config:plugin-enabled', pluginChange((t, p) => plugins.setPluginEnabled(call, t, p)));
+  handle('config:add-marketplace', withTarget((t, p) => plugins.addMarketplace(call, t, p)));
+  handle('config:remove-marketplace', pluginChange((t, p) => plugins.removeMarketplace(call, t, p)));
 }
 
 module.exports = { register, targetOf, refreshChats };
