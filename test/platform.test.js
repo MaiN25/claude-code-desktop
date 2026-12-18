@@ -190,3 +190,28 @@ test('samePath: one folder by a link, by case on macOS and Windows, and before i
   assert.equal(isInside(path.join(root, 'link', 'skills'), dir), true);
   assert.equal(isInside(path.join(root, '.claude-gw'), dir), false, 'a sibling with the same prefix is not inside');
 });
+
+test('tildeOf shortens only the home folder and its children', () => {
+  assert.equal(Paths.tildeOf('/Users/mai', '/Users/mai'), '~');
+  assert.equal(Paths.tildeOf('/Users/mai/code', '/Users/mai'), '~/code');
+  assert.equal(Paths.tildeOf('/Users/mailer', '/Users/mai'), '/Users/mailer');
+  assert.equal(Paths.tildeOf('/Users/mailer/x', '/Users/mai'), '/Users/mailer/x');
+  assert.equal(Paths.tildeOf('/users/mai/code', '/Users/mai'), '/users/mai/code', 'POSIX stays case-sensitive');
+  assert.equal(Paths.tildeOf('c:\\users\\x\\code', 'C:\\Users\\x'), '~\\code');
+  assert.equal(Paths.tildeOf('c:\\users\\x', 'C:\\Users\\x'), '~');
+  assert.equal(Paths.tildeOf('C:\\Users\\xavier', 'C:\\Users\\x'), 'C:\\Users\\xavier');
+  assert.equal(Paths.tildeOf('C:/Users/x/code', 'C:\\Users\\x'), 'C:/Users/x/code');
+});
+
+test('folderKey unifies Windows spellings and leaves POSIX alone', () => {
+  assert.equal(Paths.folderKey('c:\\proj'), 'C:\\proj');
+  assert.equal(Paths.folderKey('C:/proj'), 'C:\\proj');
+  assert.equal(Paths.folderKey('C:\\proj\\'), 'C:\\proj');
+  assert.equal(Paths.folderKey('c:/a/b/'), 'C:\\a\\b');
+  assert.equal(Paths.folderKey('C:\\'), 'C:\\');
+  assert.equal(Paths.folderKey('c:'), 'C:\\');
+  assert.equal(Paths.folderKey('/Users/Mai/proj/'), '/Users/Mai/proj');
+  assert.equal(Paths.folderKey('/Users/Mai/proj'), '/Users/Mai/proj');
+  assert.equal(Paths.folderKey('/'), '/');
+  assert.equal(Paths.folderKey(''), '');
+});

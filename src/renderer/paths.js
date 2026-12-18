@@ -29,7 +29,30 @@
   }
 
   /** `~` for the home folder at the start of a path. */
-  const tildeOf = (p, home) => (p && home && p.startsWith(home) ? '~' + p.slice(home.length) : p || '');
+  const DRIVE = /^[A-Za-z]:/;
+  function tildeOf(p, home) {
+    if (!p || !home) return p || '';
+    // Drive-letter (Windows) paths compare without case; POSIX stays case-sensitive.
+    const win = DRIVE.test(p) && DRIVE.test(home);
+    const head = p.slice(0, home.length);
+    if (win ? head.toLowerCase() !== home.toLowerCase() : head !== home) return p;
+    const next = p.charAt(home.length);
+    // The home folder itself, or a child of it: never a sibling that shares the prefix (/Users/mailer).
+    return next === '' || next === '/' || next === '\\' ? '~' + p.slice(home.length) : p;
+  }
+
+  /**
+   * One key per folder, for grouping and comparing. Windows paths: drive letter
+   * uppercased, `/` turned into `\`; both drop a trailing separator except at the root.
+   */
+  function folderKey(p) {
+    let s = String(p || '');
+    const win = DRIVE.test(s);
+    if (win) s = s.charAt(0).toUpperCase() + s.slice(1).replace(/\//g, '\\');
+    const rootLen = win ? 3 : 1;
+    while (s.length > rootLen && /[\\/]$/.test(s)) s = s.slice(0, -1);
+    return win && s.length === 2 ? s + '\\' : s;
+  }
 
   /** Last two path segments, in the path's own separator. */
   function shortPathOf(shown) {
@@ -56,5 +79,5 @@
       });
   }
 
-  return { pathParts, baseName, projectRootOf, worktreeNameOf, tildeOf, shortPathOf, isMac, keyLabel };
+  return { pathParts, baseName, projectRootOf, worktreeNameOf, tildeOf, folderKey, shortPathOf, isMac, keyLabel };
 });
