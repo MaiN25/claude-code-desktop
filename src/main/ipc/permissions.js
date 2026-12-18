@@ -18,7 +18,7 @@ const setupSync = require('../setup-sync');
 const sessions = require('../sessions');
 const perms = require('../permissions');
 const { samePath } = require('../platform');
-const { handle } = require('./common');
+const { handle, providerOfTarget } = require('./common');
 
 const DEFAULT_TARGET = '~';
 const DEFAULT_DIR = path.join(os.homedir(), '.claude');
@@ -33,10 +33,8 @@ function sharesSettingsLive(provider) {
 
 /** `{ id, label, configDir, provider }` for a target id. */
 function targetOf(id) {
-  if (!id || id === DEFAULT_TARGET) return { id: DEFAULT_TARGET, label: '~/.claude', configDir: DEFAULT_DIR, provider: null };
-  if (typeof id !== 'string') throw new perms.PermissionsError('Pick a provider.');
-  const provider = profiles.getProvider(id);
-  if (!provider) throw new perms.PermissionsError(`Unknown provider "${id}".`);
+  const provider = providerOfTarget(id);
+  if (!provider) return { id: DEFAULT_TARGET, label: '~/.claude', configDir: DEFAULT_DIR, provider: null };
   return { id, label: provider.label, configDir: profiles.configDirOf(provider), provider };
 }
 
@@ -149,15 +147,8 @@ async function refreshChats(conversations, target, scope, cwd, permissions) {
   return { refreshed, notes };
 }
 
-/** A handler whose PermissionsError comes back as a plain failure. */
-const answered = (fn) => async (payload) => {
-  try {
-    return { ok: true, ...(await fn(payload)) };
-  } catch (err) {
-    if (!(err instanceof perms.PermissionsError)) throw err;
-    return { ok: false, error: err.message };
-  }
-};
+/** A handler whose answer is `ok: true` and its result. A throw is answered by `handle`. */
+const answered = (fn) => async (payload) => ({ ok: true, ...(await fn(payload)) });
 
 function register({ conversations }) {
   handle('permissions:list', answered((payload) => listing(conversations, payload)));

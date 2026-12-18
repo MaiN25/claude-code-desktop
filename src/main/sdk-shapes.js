@@ -13,6 +13,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { bareUrl } = require('./config-cli');
 
 const clip = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
 const textOr = (value, max = 200) => clip(value, max) || null;
@@ -65,16 +66,6 @@ function planUsageOf(response) {
     plan: textOr(response.subscription_type, 60),
     windows,
   };
-}
-
-/** A URL without its credentials, query or fragment, where tokens tend to sit. */
-function bareUrl(url) {
-  try {
-    const u = new URL(url);
-    return `${u.protocol}//${u.host}${u.pathname}`;
-  } catch {
-    return '';
-  }
 }
 
 /** What the connector popup may show of a server's status: nothing that can hold a secret. */

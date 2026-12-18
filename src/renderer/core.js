@@ -4,7 +4,7 @@
 const bridge = window.api;
 const { renderMarkdown, escapeHtml } = window.Markdown;
 const Groups = window.Groups;
-const { toolVerb, summarizeSteps, outlineSteps, applyPlanTool } = window.Steps;
+const { SUB_CHAT_TOOL, isSubagentTool, toolVerb, summarizeSteps, outlineSteps, applyPlanTool } = window.Steps;
 const Diff = window.Diff;
 const Paths = window.Paths;
 const { formatTokens, relativeTime, dayGroup, money, dayKey, bytes, formatDuration, plural } = window.Format;
@@ -335,14 +335,12 @@ function summarizeTool(name, input) {
       return input.description || '';
     case 'Skill':
       return input.skill || '';
-    case 'mcp__sub-chats__propose_sub_chat':
+    case SUB_CHAT_TOOL:
       return input.title || '';
     default:
       return pick('command', 'query', 'pattern', 'url', 'path', 'file_path', 'description', 'jql', 'statement') || '';
   }
 }
-
-const SUBAGENT_TOOLS = /^(Agent|Task)$/;
 
 /** Disclosure chevron; CSS rotates it rather than swapping the glyph. */
 const CARET_SVG =
