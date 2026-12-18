@@ -29,70 +29,6 @@ const loadPrefs = () => store.get();
 /** Merge a patch and write the prefs whole. Returns all of them. */
 const savePrefs = (patch) => store.update((all) => ({ ...all, ...patch }));
 
-/**
- * Cost settings, with their defaults. compactAt null keeps Claude Code's own
- * window, which a settings.json may have raised to 1M tokens.
- */
-function costPrefs(prefs) {
-  return {
-    compactAt: 'compactAt' in prefs ? prefs.compactAt : 200_000,
-    // 'inherit' | 'haiku' | 'sonnet' | 'opus'; 'auto' (the old per-task router) and unknown values read as 'inherit'.
-    subagentModel: ['haiku', 'sonnet', 'opus'].includes(prefs.subagentModel) ? prefs.subagentModel : 'inherit',
-    advancedTools: Boolean(prefs.advancedTools),
-    autoReview: prefs.autoReview || 'turn',
-    // 'on' | 'push' (also after a push) | 'off'; older prefs stored true/false.
-    topicCheck: prefs.topicCheck === false ? 'off' : ['on', 'push', 'off'].includes(prefs.topicCheck) ? prefs.topicCheck : 'on',
-    coldCompact: prefs.coldCompact !== false,
-    // The last mode chosen; Bypass is never restored at launch.
-    permissionMode: ['default', 'acceptEdits', 'auto', 'plan'].includes(prefs.permissionMode) ? prefs.permissionMode : 'default',
-    subagentsWait: prefs.subagentsWait !== false,
-    subagentUse: ['needed', 'free', 'off'].includes(prefs.subagentUse) ? prefs.subagentUse : 'needed',
-    // How long a chat you left idle keeps its CLI running: minutes, 'quit' or 'off'.
-    keepIdle: ['15', '60', 'quit', 'off'].includes(prefs.keepIdle) ? prefs.keepIdle : '15',
-  };
-}
-
-const objectOr = (value, fallback) => (value && typeof value === 'object' ? value : fallback);
-
-/**
- * The prefs the renderer starts with, each with its default. Anything that
- * needs more than the prefs themselves (profiles, a folder that must still
- * exist) is added by the caller.
- * @param {object} prefs  as loadPrefs returns them
- */
-function rendererPrefs(prefs) {
-  return {
-    model: prefs.model || null,
-    // Medium unless chosen otherwise: most chat turns do not need deep thinking.
-    effort: 'effort' in prefs ? prefs.effort : 'medium',
-    ...costPrefs(prefs),
-    chatModels: objectOr(prefs.chatModels, {}),
-    chatTools: objectOr(prefs.chatTools, {}),
-    lastProfile: prefs.lastProfile || null,
-    sidebarHidden: Boolean(prefs.sidebarHidden),
-    panelHidden: Boolean(prefs.panelHidden),
-    sidebarMode: prefs.sidebarMode || 'recent',
-    collapsedProjects: prefs.collapsedProjects || [],
-    collapsedParents: prefs.collapsedParents || [],
-    groups: Array.isArray(prefs.groups) ? prefs.groups : [],
-    showArchived: Boolean(prefs.showArchived),
-    openRows: prefs.openRows || [],
-    archived: prefs.archived || [],
-    pinned: prefs.pinned || [],
-    forks: objectOr(prefs.forks, {}),
-    shortcuts: Shortcuts.sanitizeOverrides(prefs.shortcuts),
-    mcpOff: objectOr(prefs.mcpOff, {}),
-    spend: objectOr(prefs.spend, {}),
-    desktopArchiveSeen: prefs.desktopArchiveSeen || [],
-    desktopGroupsSeen: prefs.desktopGroupsSeen || [],
-    archiveDecisions: prefs.archiveDecisions || {},
-    sidebarWidth: prefs.sidebarWidth || null,
-    panelWidth: prefs.panelWidth || null,
-    theme: prefs.theme || 'system',
-    keepAwake: Boolean(prefs.keepAwake),
-  };
-}
-
 const isString = (v) => typeof v === 'string';
 const isStringOrNull = (v) => v === null || isString(v);
 const isBoolean = (v) => typeof v === 'boolean';
@@ -100,47 +36,105 @@ const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
 const isNumberOrNull = (v) => v === null || isNumber(v);
 const isList = Array.isArray;
 const isMap = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const oneOf = (...values) => (v) => values.includes(v);
+
+/** Subagent tiers; 'inherit' leaves subagents on the chat's model. */
+const SUBAGENT_TIERS = ['haiku', 'sonnet', 'opus'];
+/** Modes restored at launch: Bypass never is. */
+const RESTORED_MODES = ['default', 'acceptEdits', 'auto', 'plan'];
+
+/**
+ * Every pref the renderer starts with or writes, in one table.
+ *   default    what a missing or invalid value reads as (a function makes a fresh one)
+ *   check      the shape a value must have, to be read and to be written
+ *   cost       also sent to chat processes (costPrefs)
+ *   bootstrap  false: written by the renderer but not sent at start-up
+ *   readOnly   true: set by hand in prefs.json, never written by the renderer
+ *   legacy     maps an older stored value onto the current ones before checking
+ *   restore    a narrower check applied on read only
+ * The renderer holds no defaults of its own; it shows what bootstrap sends.
+ */
+const PREF_SCHEMA = {
+  // null leaves the model and effort to Claude Code's own settings.json.
+  model: { default: null, check: isStringOrNull, legacy: (v) => v || null },
+  effort: { default: null, check: isStringOrNull },
+  // null keeps Claude Code's own window, which a settings.json may have raised to 1M tokens.
+  compactAt: { default: 200_000, check: isNumberOrNull, cost: true },
+  // 'auto' (the old per-task router) and unknown values read as 'inherit'.
+  subagentModel: { default: 'inherit', check: oneOf('inherit', ...SUBAGENT_TIERS), cost: true },
+  advancedTools: { default: false, check: isBoolean, cost: true, readOnly: true, legacy: Boolean },
+  autoReview: { default: 'turn', check: oneOf('turn', 'off'), cost: true },
+  // 'on' | 'push' (also after a push) | 'off'; older prefs stored true/false.
+  topicCheck: { default: 'on', check: oneOf('on', 'push', 'off'), cost: true, legacy: (v) => (v === false ? 'off' : v === true ? 'on' : v) },
+  coldCompact: { default: true, check: isBoolean, cost: true },
+  // The last mode chosen; Bypass is never restored at launch.
+  permissionMode: { default: 'default', check: isString, restore: oneOf(...RESTORED_MODES), cost: true },
+  subagentsWait: { default: true, check: isBoolean, cost: true },
+  subagentUse: { default: 'needed', check: oneOf('needed', 'free', 'off'), cost: true },
+  // How long a chat you left idle keeps its CLI running: minutes, 'quit' or 'off'.
+  keepIdle: { default: '15', check: oneOf('15', '60', 'quit', 'off'), cost: true },
+  chatModels: { default: () => ({}), check: isMap },
+  chatTools: { default: () => ({}), check: isMap },
+  lastProfile: { default: null, check: isString },
+  lastCwd: { default: null, check: isString, bootstrap: false },
+  sidebarHidden: { default: false, check: isBoolean },
+  panelHidden: { default: false, check: isBoolean },
+  sidebarMode: { default: 'recent', check: isString },
+  collapsedProjects: { default: () => [], check: isList },
+  collapsedParents: { default: () => [], check: isList },
+  groups: { default: () => [], check: isList },
+  showArchived: { default: false, check: isBoolean },
+  openRows: { default: () => [], check: isList },
+  archived: { default: () => [], check: isList },
+  pinned: { default: () => [], check: isList },
+  forks: { default: () => ({}), check: isMap },
+  shortcuts: { default: () => ({}), check: isMap, legacy: (v) => Shortcuts.sanitizeOverrides(v) },
+  mcpOff: { default: () => ({}), check: isMap },
+  spend: { default: () => ({}), check: isMap },
+  desktopArchiveSeen: { default: () => [], check: isList },
+  desktopGroupsSeen: { default: () => [], check: isList },
+  archiveDecisions: { default: () => ({}), check: isMap },
+  // null before a pane was ever resized.
+  sidebarWidth: { default: null, check: isNumberOrNull, legacy: (v) => v || null },
+  panelWidth: { default: null, check: isNumberOrNull, legacy: (v) => v || null },
+  theme: { default: 'system', check: isString },
+  keepAwake: { default: false, check: isBoolean, legacy: Boolean },
+};
+
+const defaultOf = (entry) => (typeof entry.default === 'function' ? entry.default() : entry.default);
+
+/** One pref as the renderer and chat processes see it: the saved value if valid, else the default. */
+function readPref(key, prefs) {
+  const entry = PREF_SCHEMA[key];
+  if (!(key in prefs)) return defaultOf(entry);
+  const raw = entry.legacy ? entry.legacy(prefs[key]) : prefs[key];
+  const ok = entry.check(raw) && (!entry.restore || entry.restore(raw));
+  return ok ? raw : defaultOf(entry);
+}
+
+const readAll = (prefs, keep) => {
+  const out = {};
+  for (const [key, entry] of Object.entries(PREF_SCHEMA)) if (keep(entry)) out[key] = readPref(key, prefs);
+  return out;
+};
+
+/** The settings a chat process needs, with their defaults. */
+const costPrefs = (prefs) => readAll(prefs, (e) => e.cost);
+
+/**
+ * The prefs the renderer starts with, each with its default. Anything that
+ * needs more than the prefs themselves (profiles, a folder that must still
+ * exist) is added by the caller.
+ * @param {object} prefs  as loadPrefs returns them
+ */
+const rendererPrefs = (prefs) => readAll(prefs, (e) => e.bootstrap !== false);
 
 /** The prefs the renderer may write, each with the shape it must have. */
-const RENDERER_PREFS = {
-  model: isStringOrNull,
-  effort: isStringOrNull,
-  compactAt: isNumberOrNull,
-  subagentModel: isString,
-  autoReview: isString,
-  topicCheck: isString,
-  coldCompact: isBoolean,
-  permissionMode: isString,
-  subagentsWait: isBoolean,
-  subagentUse: isString,
-  keepIdle: isString,
-  chatModels: isMap,
-  chatTools: isMap,
-  lastProfile: isString,
-  lastCwd: isString,
-  sidebarHidden: isBoolean,
-  panelHidden: isBoolean,
-  sidebarMode: isString,
-  collapsedProjects: isList,
-  collapsedParents: isList,
-  groups: isList,
-  showArchived: isBoolean,
-  openRows: isList,
-  archived: isList,
-  pinned: isList,
-  forks: isMap,
-  shortcuts: isMap,
-  mcpOff: isMap,
-  spend: isMap,
-  desktopArchiveSeen: isList,
-  desktopGroupsSeen: isList,
-  archiveDecisions: isMap,
-  // null before a pane was ever resized.
-  sidebarWidth: isNumberOrNull,
-  panelWidth: isNumberOrNull,
-  theme: isString,
-  keepAwake: isBoolean,
-};
+const RENDERER_PREFS = Object.fromEntries(
+  Object.entries(PREF_SCHEMA)
+    .filter(([, e]) => !e.readOnly)
+    .map(([key, e]) => [key, e.check]),
+);
 
 /**
  * Why the renderer may not write `patch`, or null when it may: every key must
@@ -157,4 +151,4 @@ function rendererPatchProblem(patch) {
   return null;
 }
 
-module.exports = { loadPrefs, savePrefs, costPrefs, rendererPrefs, rendererPatchProblem };
+module.exports = { loadPrefs, savePrefs, costPrefs, rendererPrefs, rendererPatchProblem, readPref, PREF_SCHEMA };

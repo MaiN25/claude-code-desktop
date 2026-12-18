@@ -7,7 +7,8 @@ const { rendererPrefs, rendererPatchProblem, costPrefs } = require('../src/main/
 test('the renderer starts from defaults when nothing was saved', () => {
   const prefs = rendererPrefs({});
   assert.equal(prefs.model, null);
-  assert.equal(prefs.effort, 'medium');
+  assert.equal(prefs.effort, null, "Claude Code's own effort unless one was chosen");
+  assert.equal(prefs.model, null);
   assert.equal(prefs.sidebarMode, 'recent');
   assert.equal(prefs.theme, 'system');
   assert.equal(prefs.keepAwake, false);

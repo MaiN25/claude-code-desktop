@@ -7,12 +7,11 @@
  */
 
 const { modelFor } = require('./profiles');
+const { readPref } = require('./prefs');
 const { getProvider } = require('./profiles-store');
 
-const TIERS = ['haiku', 'sonnet', 'opus'];
-
 /** A saved value: a fixed tier, or 'inherit' for anything else ('auto' from older versions too). */
-const normalizeSubagentModel = (v) => (TIERS.includes(v) ? v : 'inherit');
+const normalizeSubagentModel = (v) => readPref('subagentModel', { subagentModel: v });
 
 /**
  * The model for CLAUDE_CODE_SUBAGENT_MODEL, or null to leave subagents on the

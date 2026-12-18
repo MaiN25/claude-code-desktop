@@ -8,7 +8,7 @@ function resizeInput() {
 
 /**
  * The settings picked from a select in the panel. `key` names the pref, and
- * the state field too when `inState`; `load` reads the pref with its default,
+ * the state field too when `inState`; the bootstrap prefs already carry the defaults,
  * `write` turns the value into the option to show, `read` turns it back.
  * `custom` labels an option for a value set by hand in prefs.json.
  */
@@ -17,44 +17,40 @@ const SELECT_SETTINGS = [
     el: dom.compactAtSelect,
     key: 'compactAt',
     inState: true,
-    load: (v) => (v === undefined ? 200000 : v),
     write: (v) => (v ? String(v) : ''),
     read: (s) => (s ? Number(s) : null),
     custom: (v) => `${formatTokens(v)} tokens`,
     then: () => maybeNudgeCompact(),
   },
-  { el: dom.subagentSelect, key: 'subagentModel', inState: true, load: (v) => (['haiku', 'sonnet', 'opus'].includes(v) ? v : 'inherit') },
-  { el: dom.autoReviewSelect, key: 'autoReview', inState: true, load: (v) => v || 'turn' },
-  { el: dom.topicCheckSelect, key: 'topicCheck', inState: true, load: (v) => v || 'on' },
+  { el: dom.subagentSelect, key: 'subagentModel', inState: true },
+  { el: dom.autoReviewSelect, key: 'autoReview', inState: true },
+  { el: dom.topicCheckSelect, key: 'topicCheck', inState: true },
   {
     el: dom.coldCompactSelect,
     key: 'coldCompact',
     inState: true,
-    load: (v) => v !== false,
     write: (v) => (v ? 'on' : 'off'),
     read: (s) => s === 'on',
   },
   {
     el: dom.subagentsWaitSelect,
     key: 'subagentsWait',
-    load: (v) => v !== false,
     write: (v) => (v ? 'wait' : 'background'),
     read: (s) => s === 'wait',
   },
-  { el: dom.subagentUseSelect, key: 'subagentUse', load: (v) => v || 'needed' },
+  { el: dom.subagentUseSelect, key: 'subagentUse' },
   {
     el: document.getElementById('keep-idle-select'),
     key: 'keepIdle',
     inState: true,
-    load: (v) => v || '15',
     then: () => applyKeepIdle(),
   },
 ];
 
-/** Start-up: each setting from prefs into state and onto its select. */
+/** Start-up: each setting from the bootstrap prefs (defaults already applied) into state and onto its select. */
 function loadSelectSettings(prefs) {
   for (const setting of SELECT_SETTINGS) {
-    const value = setting.load(prefs[setting.key]);
+    const value = prefs[setting.key];
     if (setting.inState) state[setting.key] = value;
     const shown = setting.write ? setting.write(value) : value;
     if (setting.custom && ![...setting.el.options].some((o) => o.value === shown)) {

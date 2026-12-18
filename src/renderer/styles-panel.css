@@ -138,6 +138,7 @@
 .panel-row .trail.action:hover { color: var(--text); text-decoration: underline; }
 /* A long parent folder gives way to the project name instead of pushing the panel wide. */
 #env-parent { flex: 0 1 auto; min-width: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.panel-row.faint .value { color: var(--faint); }
 .panel-row.dim .value {
   color: var(--faint);
   text-decoration: line-through;

@@ -104,19 +104,19 @@ const state = {
   chatModels: {},
   /** Normally-off tools a chat turned on, by chat key: ["Artifact", ...]. */
   chatTools: {},
-  /** Auto-compact window in tokens (null: Claude Code's own) and the subagent tier. */
-  compactAt: 200000,
-  subagentModel: 'inherit',
+  /** Auto-compact window in tokens (null: Claude Code's own) and the subagent tier. Set from bootstrap; defaults live in prefs.js. */
+  compactAt: null,
+  subagentModel: null,
   /** 'turn': review each turn's file changes when it ends; 'off': only on request. */
-  autoReview: 'turn',
+  autoReview: null,
   /** Offer a new chat when a message in a long chat starts a new task. */
-  topicCheck: 'on',
+  topicCheck: null,
   /** A push succeeded in this chat since your last message: the next one may start fresh. */
   pushed: false,
   pendingPush: null,
   skipTopicCheck: false,
   /** Offer to compact a big chat whose cache expired, before its next message. */
-  coldCompact: true,
+  coldCompact: false,
   skipColdCheck: false,
   /** Models the backend offers, filled once a chat is attached. */
   models: [],
