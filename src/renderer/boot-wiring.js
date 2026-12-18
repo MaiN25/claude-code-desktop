@@ -113,6 +113,18 @@ function wirePanel() {
   dom.newChat.addEventListener('click', () => newChat({ keepFolder: true }));
   dom.refresh.addEventListener('click', refreshSessions);
   dom.cwdBtn.addEventListener('click', pickFolder);
+  const copyCwd = async () => {
+    if (!state.cwd) return;
+    try {
+      await navigator.clipboard.writeText(state.cwd);
+    } catch {
+      return;
+    }
+    dom.slCwd.textContent = 'Copied';
+    setTimeout(() => { dom.slCwd.textContent = tilde(state.cwd); }, 1200);
+  };
+  dom.slCwd.addEventListener('click', copyCwd);
+  dom.slCwd.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); copyCwd(); } });
   dom.themeBtn.addEventListener('click', toggleTheme);
   dom.panelBtn.addEventListener('click', togglePanel);
   dom.ctxRefresh.addEventListener('click', () => refreshContextUsage('full'));
