@@ -17,11 +17,11 @@ const { resolveProfile } = require('../profiles');
 const { ROUTING_ENV } = require('../provider-routing');
 const setupSync = require('../setup-sync');
 const { claudeBinary } = require('../cli-binary');
-const { caller, ConfigError } = require('../config-cli');
+const { caller } = require('../config-cli');
 const mcp = require('../mcp-servers');
 const plugins = require('../plugins');
 const { refreshChat, reaches, liveParts } = require('../chat-refresh');
-const { handle } = require('./common');
+const { handle, providerOfTarget } = require('./common');
 
 const DEFAULT_TARGET = '~';
 
@@ -36,25 +36,16 @@ function defaultEnv() {
 
 /** `{ id, label, configDir, env }` for a target id. Throws when the provider cannot run. */
 function targetOf(id) {
-  if (!id || id === DEFAULT_TARGET) {
+  const provider = providerOfTarget(id);
+  if (!provider) {
     return { id: DEFAULT_TARGET, label: '~/.claude', configDir: DEFAULT_CONFIG_DIR, env: defaultEnv() };
   }
-  if (typeof id !== 'string') throw new ConfigError('Pick a provider.');
-  const provider = profiles.getProvider(id);
-  if (!provider) throw new ConfigError(`Unknown provider "${id}".`);
   const { env } = resolveProfile(id, { sync: false });
   return { id, label: provider.label, configDir: profiles.configDirOf(provider), env };
 }
 
-/** The handler for one channel: a target, the call, and a ConfigError's remedy kept. */
-const withTarget = (fn) => async (payload) => {
-  try {
-    return { ok: true, ...(await fn(targetOf(payload.profileId), payload)) };
-  } catch (err) {
-    if (!(err instanceof ConfigError)) throw err;
-    return { ok: false, error: err.message, ...(err.remedy ? { remedy: err.remedy } : {}) };
-  }
-};
+/** The handler for one channel: a target, the call, and `ok: true` on the answer. A throw is answered by `handle`. */
+const withTarget = (fn) => async (payload) => ({ ok: true, ...(await fn(targetOf(payload.profileId), payload)) });
 
 /**
  * Bring every running chat the change reaches up to date. Returns notes for

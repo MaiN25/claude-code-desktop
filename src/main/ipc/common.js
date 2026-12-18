@@ -13,13 +13,22 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ProfileError } = require('../profiles-store');
+const profiles = require('../profiles-store');
 
-/** The failure answer for an error: its message, and a remedy when it has one. */
+/** The failure answer for an error: its message, and its remedy when it has one (ProfileError, ConfigError). */
 function fail(err) {
   const payload = { ok: false, error: err?.message || String(err) };
-  if (err instanceof ProfileError && err.remedy) payload.remedy = err.remedy;
+  if (err?.remedy) payload.remedy = err.remedy;
   return payload;
+}
+
+/** The provider a target id names, null for `~` (~/.claude itself). Throws a message for the person when it names none. */
+function providerOfTarget(id) {
+  if (!id || id === '~') return null;
+  if (typeof id !== 'string') throw new Error('Pick a provider.');
+  const provider = profiles.getProvider(id);
+  if (!provider) throw new Error(`Unknown provider "${id}".`);
+  return provider;
 }
 
 const NOT_RUNNING = 'That chat is no longer running.';
@@ -87,4 +96,4 @@ const oneOf = (v, allowed) => (allowed.includes(v) ? v : undefined);
 /** Keep only the strings of a list the renderer sent. */
 const strings = (list) => (Array.isArray(list) ? list.filter((n) => typeof n === 'string') : []);
 
-module.exports = { fail, guarded, handle, onConv, okOr, existingDir, strings, str, maybeStr, oneOf, NOT_RUNNING };
+module.exports = { providerOfTarget, fail, guarded, handle, onConv, okOr, existingDir, strings, str, maybeStr, oneOf, NOT_RUNNING };
