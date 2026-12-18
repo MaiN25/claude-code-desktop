@@ -166,3 +166,17 @@ test('compact adds the user\'s instructions after the app\'s steering', () => {
   assert.ok(textOf('  keep the API notes ').endsWith('. Also: keep the API notes'));
   assert.equal(textOf('y'.repeat(5000)).length, plain.length + ' Also: '.length + 2000);
 });
+
+test('carried settings drop what the project or local settings already set', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { withoutProjectOverrides } = require('../src/main/chat-options');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-proj-'));
+  fs.mkdirSync(path.join(cwd, '.claude'));
+  fs.writeFileSync(path.join(cwd, '.claude', 'settings.json'), JSON.stringify({ outputStyle: 'x', env: { A: '1' } }));
+  fs.writeFileSync(path.join(cwd, '.claude', 'settings.local.json'), JSON.stringify({ statusLine: {} }));
+  const carried = { outputStyle: 'y', statusLine: { type: 'command' }, attribution: { commit: '' }, permissions: { allow: ['a'] }, env: { A: '2', B: '3' } };
+  assert.deepEqual(withoutProjectOverrides(carried, cwd), { attribution: { commit: '' }, permissions: { allow: ['a'] }, env: { B: '3' } });
+  assert.equal(withoutProjectOverrides(carried, null), carried);
+});

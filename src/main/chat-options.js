@@ -91,6 +91,29 @@ const DEFAULT_HOLD_MS = 5 * 60_000;
 /** A provider folder's settings.json, or {} when it is missing or unreadable. */
 const readSettings = (configDir) => readJson(path.join(configDir, 'settings.json'), null) || {};
 
+/** Carried settings that a later layer replaces rather than merges. */
+const REPLACED_KEYS = ['outputStyle', 'statusLine', 'includeCoAuthoredBy', 'attribution', 'disableAllHooks'];
+
+/**
+ * Your carried settings, without what the project or local settings of `cwd`
+ * already set. The SDK passes them as flag settings, which outrank those, so
+ * a ~/.claude value would beat the repo's own in provider chats only. Lists
+ * and objects that merge (permissions, hooks) are kept whole; `env` loses just
+ * the variables the project sets.
+ */
+function withoutProjectOverrides(settings, cwd) {
+  if (!cwd || !settings || typeof settings !== 'object') return settings;
+  const layers = ['settings.json', 'settings.local.json'].map((f) => readJson(path.join(cwd, '.claude', f), null)).filter((l) => l && typeof l === 'object');
+  if (!layers.length) return settings;
+  const out = { ...settings };
+  for (const key of REPLACED_KEYS) if (layers.some((l) => key in l)) delete out[key];
+  if (out.env && typeof out.env === 'object') {
+    out.env = Object.fromEntries(Object.entries(out.env).filter(([k]) => !layers.some((l) => l.env && typeof l.env === 'object' && k in l.env)));
+    if (!Object.keys(out.env).length) delete out.env;
+  }
+  return out;
+}
+
 /** The model a chat runs when the picker is on Default: the provider's, else settings.json's. */
 function defaultModelOf(env, userSettings) {
   return env.ANTHROPIC_MODEL || userSettings.model || undefined;
@@ -196,7 +219,7 @@ function queryOptions(chat, { env, extraArgs, settings, mcpServers, plugins }, {
     // Where full copies of compressed replies go, so reading one back needs no permission card.
     additionalDirectories: [toolStore.ensureDir(toolStore.root())],
     // One settings object: the SDK's `settings` option replaces a --settings flag.
-    settings: { ...settings, bashOutputMaxChars: BASH_OUTPUT_MAX_CHARS },
+    settings: { ...withoutProjectOverrides(settings, chat.cwd), bashOutputMaxChars: BASH_OUTPUT_MAX_CHARS },
     ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
     resume: chat.resume,
     permissionMode: chat.permissionMode,
@@ -239,6 +262,7 @@ module.exports = {
   UNUSED_TOOLS,
   DEFAULT_HOLD_MS,
   readSettings,
+  withoutProjectOverrides,
   defaultModelOf,
   dialogExpiryMs,
   applyChatEnv,
