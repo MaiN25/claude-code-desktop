@@ -4,6 +4,10 @@
  * folder get, and add or remove a rule or set the default mode in the user
  * or folder-local settings.json (permissions.js does the file work).
  *
+ * Also the Claude Code settings sheet: set one of a short list of settings
+ * (permissions.SETTING_KEYS) in the target's user settings.json, and list
+ * the effective settings with their source file, secrets masked here.
+ *
  * A target is a provider id, or `~` for ~/.claude itself, as in the MCP
  * Servers and Plugins sheet. Running Claude Code processes watch their
  * settings files and pick a change up on their own; chats of providers that
@@ -119,7 +123,7 @@ async function listing(conversations, { profileId, cwd: rawCwd, conversationId }
  * providers that load ~/.claude's settings live had them as flag settings,
  * so a change to ~/.claude goes to them through applyFlagSettings.
  */
-async function refreshChats(conversations, target, scope, cwd, permissions) {
+async function refreshChats(conversations, target, scope, cwd, flagSettings) {
   let refreshed = 0;
   let reading = 0;
   const notes = [];
@@ -136,7 +140,7 @@ async function refreshChats(conversations, target, scope, cwd, permissions) {
     const query = conversation.query;
     if (!query || typeof query.applyFlagSettings !== 'function') continue;
     try {
-      await query.applyFlagSettings({ permissions: Object.keys(permissions).length ? permissions : null });
+      await query.applyFlagSettings(flagSettings);
       refreshed += 1;
     } catch (err) {
       const note = `An open chat could not take the change: ${String(err?.message || err).slice(0, 200)}`;
@@ -145,6 +149,36 @@ async function refreshChats(conversations, target, scope, cwd, permissions) {
   }
   if (reading) notes.push(`${reading === 1 ? 'The open chat reads' : `${reading} open chats read`} the file again on their own.`);
   return { refreshed, notes };
+}
+
+/** resolveSettings for a target and folder, or a note when it could not run. */
+async function resolvedAll(target, cwd) {
+  try {
+    const result = await sessions.withConfigDir(target.configDir, async (sdk) => {
+      if (typeof sdk.resolveSettings !== 'function') return null;
+      return sdk.resolveSettings(cwd ? { cwd } : { cwd: os.homedir(), settingSources: ['user'] });
+    });
+    if (!result) return { result: null, note: 'This Claude Code cannot list effective settings.' };
+    return { result };
+  } catch (err) {
+    return { result: null, note: `Effective settings could not be read: ${String(err?.message || err).slice(0, 200)}` };
+  }
+}
+
+/** Everything the Claude Code settings sheet shows: the user file's values for the editable keys, and the effective settings, masked. */
+async function settingsListing({ profileId, cwd: rawCwd }) {
+  const target = targetOf(profileId);
+  const cwd = folderOf(rawCwd);
+  const user = perms.readSettingsFile(perms.settingsPath('user', target));
+  const resolved = await resolvedAll(target, cwd);
+  return {
+    target: { id: target.id, label: target.label, configDir: target.configDir, sharesLive: sharesSettingsLive(target.provider) },
+    cwd,
+    file: { path: user.path, exists: user.exists, stamp: user.stamp, ...(user.error ? { error: user.error } : {}) },
+    values: perms.editableValues(user.settings),
+    effective: perms.effectiveRows(resolved.result),
+    notes: resolved.note ? [resolved.note] : [],
+  };
 }
 
 /** A handler whose answer is `ok: true` and its result. A throw is answered by `handle`. */
@@ -160,8 +194,23 @@ function register({ conversations }) {
     const file = perms.settingsPath(scope, { configDir: target.configDir, cwd });
     const change = { op: payload.op, list: payload.list, rule: payload.rule, mode: payload.mode };
     const written = perms.writeChange(file, change, payload.base);
-    const refresh = await refreshChats(conversations, target, scope, cwd, written.permissions);
+    const p = written.permissions;
+    const refresh = await refreshChats(conversations, target, scope, cwd, { permissions: Object.keys(p).length ? p : null });
     const fresh = await listing(conversations, payload);
+    return { ...fresh, ...refresh };
+  }));
+
+  handle('claude-settings:list', answered((payload) => settingsListing(payload)));
+
+  // User settings only; the key and value are checked in permissions.js, never trusted as sent.
+  handle('claude-settings:set', answered(async (payload) => {
+    const target = targetOf(payload.profileId);
+    const file = perms.settingsPath('user', target);
+    const { key } = perms.checkSetting(payload.key, payload.value);
+    const written = perms.writeChange(file, { op: 'set', key, value: payload.value }, payload.base);
+    const value = key in written.settings ? written.settings[key] : null;
+    const refresh = await refreshChats(conversations, target, 'user', null, { [key]: value });
+    const fresh = await settingsListing(payload);
     return { ...fresh, ...refresh };
   }));
 }
