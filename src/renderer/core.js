@@ -297,7 +297,7 @@ function parseKey(key) {
 /* ----------------------------- utilities ----------------------------- */
 
 const tilde = (p) => Paths.tildeOf(p, state.home);
-const { pathParts, baseName, projectRootOf, worktreeNameOf } = window.Paths;
+const { baseName, worktreeNameOf } = window.Paths;
 
 /** Last two path segments — enough to recognise a folder without the full path. */
 const shortPath = (p) => (p ? Paths.shortPathOf(tilde(p)) : '—');

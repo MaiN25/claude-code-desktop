@@ -368,10 +368,11 @@ function parseTranscript(text, { limit }) {
  *    disjoint `parentUuid` branches in one file and file order alone cannot be
  *    trusted across legs.
  *
- * `limit` keeps only the newest N and is a ceiling against a pathological
+ * Only the newest 6000 entries are kept: a ceiling against a pathological
  * history, not a view setting.
  */
-async function transcript(profileId, sessionId, { limit = 6000 } = {}) {
+async function transcript(profileId, sessionId) {
+  const limit = 6000;
   const merged = [];
   const seen = new Set();
   for (const { file } of legFiles(profileId, sessionId)) {
@@ -388,12 +389,12 @@ async function transcript(profileId, sessionId, { limit = 6000 } = {}) {
   merged.sort((a, b) => Date.parse(a.timestamp || 0) - Date.parse(b.timestamp || 0));
 
   if (merged.length) {
-    const kept = limit && merged.length > limit ? merged.slice(-limit) : merged;
+    const kept = merged.length > limit ? merged.slice(-limit) : merged;
     return normalize(kept, { mainThreadOnly: true });
   }
   // No files for any leg: fall back to the SDK's own reader.
   const viaSdk = await withProfile(profileId, ({ getSessionMessages }) =>
-    getSessionMessages(sessionId, { limit: limit || 400 }),
+    getSessionMessages(sessionId, { limit }),
   );
   return normalize(viaSdk, { mainThreadOnly: true });
 }

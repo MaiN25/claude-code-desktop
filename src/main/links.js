@@ -215,4 +215,4 @@ async function toolCount(profileId, sessionId) {
   return null;
 }
 
-module.exports = { hierarchy, readRegistry, childrenOf, toolCount };
+module.exports = { hierarchy, childrenOf, toolCount };

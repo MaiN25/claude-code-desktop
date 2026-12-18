@@ -71,7 +71,7 @@ const attrOf = (attrs, name) => new RegExp(`\\s${name}="([^"]*)"`).exec(attrs)?.
  * the host did not set_peer_delivery) gives one for mode-mismatch holds only.
  * The preview is the sender's untrusted words: display text, never markup.
  */
-function peerHoldOf(message, { expiryMs = null, now = Date.now() } = {}) {
+function peerHoldOf(message, { expiryMs = null } = {}) {
   if (message?.type !== 'system' || message.subtype !== 'peer_message_hold' || !message.hold_id) return null;
   const holdId = String(message.hold_id);
   if (message.state === 'released') return { kind: 'peer-hold-settled', holdId, outcome: 'delivered' };
@@ -80,7 +80,7 @@ function peerHoldOf(message, { expiryMs = null, now = Date.now() } = {}) {
   const raw = typeof message.preview?.text === 'string' ? message.preview.text : '';
   const envelope = HOLD_ENVELOPE.exec(raw);
   const attrs = envelope?.[1] || '';
-  const since = Date.parse(message.written_at) || now;
+  const since = Date.parse(message.written_at) || Date.now();
   return {
     kind: 'peer-hold',
     holdId,
@@ -357,7 +357,6 @@ module.exports = {
   rateLimitOf,
   peerMessageOf,
   peerHoldOf,
-  compactDoneEvent,
   failureNotice,
   storedSystemEvents,
 };

@@ -106,8 +106,8 @@ async function ev(expression, { timeout = 120_000 } = {}) {
 }
 
 /** Wait in the renderer until `cond` is truthy. */
-const until = (cond, { timeout = 90_000, every = 250 } = {}) =>
-  ev(`const end = Date.now() + ${timeout}; while (Date.now() < end) { const v = (${cond}); if (v) return v; await new Promise(r => setTimeout(r, ${every})); } throw new Error('waited too long for: ' + ${JSON.stringify(cond)});`, { timeout: timeout + 5000 });
+const until = (cond, { timeout = 90_000 } = {}) =>
+  ev(`const end = Date.now() + ${timeout}; while (Date.now() < end) { const v = (${cond}); if (v) return v; await new Promise(r => setTimeout(r, 250)); } throw new Error('waited too long for: ' + ${JSON.stringify(cond)});`, { timeout: timeout + 5000 });
 
 async function step(name, fn) {
   try {

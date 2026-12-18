@@ -33,14 +33,14 @@
   }
 
   /** "Payouts / Reviews": the group named unambiguously by its ancestry. */
-  function groupPath(groups, group, separator = ' / ') {
+  function groupPath(groups, group) {
     const names = [];
     let node = group;
     for (let hops = 0; node && hops < MAX_DEPTH; hops++) {
       names.unshift(node.name);
       node = byId(groups, node.parentId);
     }
-    return names.join(separator);
+    return names.join(' / ');
   }
 
   const subgroupsOf = (groups, group) => groups.filter((g) => g !== group && inSubtree(groups, g, group));
@@ -251,5 +251,5 @@
     return { groups, added, toppedUp };
   }
 
-  return { byId, childGroups, inSubtree, groupPath, subgroupsOf, subtreeKeys, groupTargets, normalizeGroups, NO_FOLDER, projectRows, isClaimed, mergeDesktopGroups };
+  return { byId, childGroups, inSubtree, groupPath, subtreeKeys, groupTargets, normalizeGroups, NO_FOLDER, projectRows, isClaimed, mergeDesktopGroups };
 });

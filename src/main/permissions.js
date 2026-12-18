@@ -383,9 +383,7 @@ function collect({ user, local, resolved = [], shared = null, live = null }) {
 }
 
 module.exports = {
-  LISTS,
   MODES,
-  EDITABLE,
   SCOPES,
   PermissionsError,
   checkRule,
@@ -393,12 +391,9 @@ module.exports = {
   checkScope,
   visible,
   settingsPath,
-  parseSettings,
   readSettingsFile,
   applyChange,
   formatSettings,
-  backupSettings,
   writeChange,
   collect,
-  sameStamp,
 };

@@ -150,4 +150,4 @@ async function restoreChat(key) {
 
 const listCompressed = () => Object.entries(readIndex()).map(([key, e]) => ({ key, ...e, files: e.files.length }));
 
-module.exports = { compressChat, restoreChat, listCompressed, gzipFile, gunzipFile, filesOf };
+module.exports = { compressChat, restoreChat, listCompressed, gzipFile, gunzipFile };

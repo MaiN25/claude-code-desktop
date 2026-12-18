@@ -101,4 +101,4 @@ function buildServer({ createSdkMcpServer, tool }, z, proposals) {
   return createSdkMcpServer({ name: SERVER, version: '1.0.0', tools: [propose] });
 }
 
-module.exports = { SERVER, TOOL, TOOL_ID, GUIDANCE, DESCRIPTION, Proposals, resultText, buildServer, MAX_BRIEF };
+module.exports = { SERVER, TOOL, TOOL_ID, GUIDANCE, Proposals, buildServer, MAX_BRIEF };

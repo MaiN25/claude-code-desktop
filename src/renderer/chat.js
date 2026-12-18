@@ -1189,8 +1189,9 @@ function readDrafts() {
   }
 }
 
-function saveDraft(text, key = chatKey()) {
+function saveDraft(text) {
   const drafts = readDrafts();
+  const key = chatKey();
   if (text && text.trim()) drafts[key] = text;
   else delete drafts[key];
   localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));

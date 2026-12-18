@@ -399,7 +399,6 @@ function providerFormActions(form, draft, { isNew, secret, onSaved, rerender }) 
       ...(secret.clear ? { secret: '' } : secret.value ? { secret: secret.value } : {}),
     };
     delete payload.hasStoredSecret;
-    delete payload.shareConnectors;
     const r = await bridge.saveProvider(payload);
     if (!r.ok) return (error.textContent = `${r.error}${r.remedy ? ' ' + r.remedy : ''}`);
     await onSaved(r.id);
@@ -450,7 +449,7 @@ function renderProfileSwitch() {
   // One chip with the current provider; its menu lists every provider, then "Manage providers…".
   const chip = node('button', 'chip provider-chip');
   chip.type = 'button';
-  const name = node('span', 'provider-chip-name');
+  const name = node('span');
   name.textContent = active ? active.label : 'No provider';
   chip.append(name, icon('chevron-down', { size: 12 }));
   chip.title = 'Provider for new chats';

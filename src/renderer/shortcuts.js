@@ -277,5 +277,5 @@
     return c ? c.label.replace(/^Sidebar: /, '') + (c.dialog ? '…' : '') : id;
   }
 
-  return { COMMANDS, menuLabel, normalize, canonical, usable, reservedBy, keyOfCode, fromEvent, display, sanitizeOverrides, effective, assign, reset };
+  return { COMMANDS, menuLabel, normalize, canonical, usable, reservedBy, fromEvent, display, sanitizeOverrides, effective, assign, reset };
 });

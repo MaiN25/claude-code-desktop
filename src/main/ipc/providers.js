@@ -85,4 +85,4 @@ function register({ send, window }) {
   });
 }
 
-module.exports = { register, syncOne };
+module.exports = { register };

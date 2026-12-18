@@ -201,4 +201,4 @@ function sweepOrphans() {
 
 const trackedCount = () => live.size;
 
-module.exports = { spawnTracked, killTree, killAll, killAllNow, sweepOrphans, trackedCount, signalGroup };
+module.exports = { spawnTracked, killTree, killAll, killAllNow, sweepOrphans, trackedCount };

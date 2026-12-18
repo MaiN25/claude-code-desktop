@@ -216,4 +216,4 @@ async function topicCheck({ profileId, title, recent, next }) {
   return { verdict: /^\W*new\W*$/.test(last) ? 'new' : 'same', costUsd };
 }
 
-module.exports = { runSubagent, titleChat, reviewDiff, rankSearch, topicCheck };
+module.exports = { titleChat, reviewDiff, rankSearch, topicCheck };

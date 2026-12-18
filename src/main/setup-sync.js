@@ -481,7 +481,6 @@ module.exports = {
   enabledPlugins,
   importLine,
   describeResult,
-  landsIn,
   ROUTING_ENV,
   BLOCKED_ENV,
 };

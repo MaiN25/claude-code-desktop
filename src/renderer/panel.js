@@ -299,7 +299,7 @@ function manageConnectorsLink() {
 }
 
 function connectorRow(server, disabled, box) {
-  const row = node('div', 'panel-row connector-row');
+  const row = node('div', 'panel-row');
   const glyph = node('span', 'glyph');
   glyph.appendChild(icon('plug', { size: 14 }));
   // The name is a button: it opens the details popover, by mouse or keyboard.
@@ -1298,7 +1298,7 @@ function renderPlanPanel() {
   const now = Date.now();
   for (const l of limits) {
     const item = node('div', `plan-window ${Spend.limitLevel(l)}`);
-    const name = node('span', 'plan-name');
+    const name = node('span');
     name.textContent = Spend.windowLabel(l);
     const pct = node('span', 'plan-pct');
     pct.textContent = l.status === 'rejected' ? 'limit reached' : `${Math.round(l.utilization * 100)}%`;

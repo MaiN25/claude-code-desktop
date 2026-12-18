@@ -91,4 +91,4 @@ const oneOf = (v, allowed) => (allowed.includes(v) ? v : undefined);
 /** Keep only the strings of a list the renderer sent. */
 const strings = (list) => (Array.isArray(list) ? list.filter((n) => typeof n === 'string') : []);
 
-module.exports = { fail, guarded, handle, forConversation, onConv, okOr, existingDir, strings, str, maybeStr, oneOf, NOT_RUNNING };
+module.exports = { fail, guarded, handle, onConv, okOr, existingDir, strings, str, maybeStr, oneOf, NOT_RUNNING };

@@ -127,7 +127,7 @@
     d.kinds.chat = d.usd;
     for (const k of Object.keys(d.tok)) d.tok[k] = rec.tok?.[k] || 0;
     let splitUsd = 0;
-    for (const [model, t] of Object.entries(rec.modelTok || {})) {
+    for (const t of Object.values(rec.modelTok || {})) {
       const parts = splitCost(t.usd || 0, t);
       for (const k of Object.keys(parts)) d.split[k] += parts[k];
       splitUsd += t.usd || 0;
@@ -316,5 +316,5 @@
     return parts.length ? parts.join(' · ') : null;
   }
 
-  return { WEIGHT, splitCost, addToDay, mergeDays, tokensOf, cacheTtlMs, cacheExpired, fromRecords, helpersOnly, contextNumbers, limitLabel, windowLabel, resetText, limitLevel, limitSummary, planLimits, mergePlanLimits, planName, providerName, accountText };
+  return { splitCost, addToDay, mergeDays, cacheExpired, fromRecords, helpersOnly, contextNumbers, limitLabel, windowLabel, resetText, limitLevel, limitSummary, planLimits, mergePlanLimits, planName, accountText };
 });

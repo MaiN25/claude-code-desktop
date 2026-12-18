@@ -108,4 +108,4 @@ function capReply(response, budgetTokens, save) {
   return Array.isArray(response) ? kept : { ...response, content: kept };
 }
 
-module.exports = { replyBudget, capReply, DEFAULT_WINDOW, THRESHOLD, TIDY_FROM };
+module.exports = { replyBudget, capReply, DEFAULT_WINDOW };
