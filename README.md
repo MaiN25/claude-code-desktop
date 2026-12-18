@@ -45,6 +45,8 @@ On Windows:
    bundled `claude.exe auth login`.
 5. Data is kept in `%APPDATA%\Claude Code`, compressed tool output in
    `%LOCALAPPDATA%\ClaudeCodeDesktop`.
+6. Chats waiting for you show as a dot on the taskbar icon (its tooltip says
+   how many), where macOS shows a Dock badge.
 
 ## Testing
 

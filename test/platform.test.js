@@ -190,3 +190,35 @@ test('samePath: one folder by a link, by case on macOS and Windows, and before i
   assert.equal(isInside(path.join(root, 'link', 'skills'), dir), true);
   assert.equal(isInside(path.join(root, '.claude-gw'), dir), false, 'a sibling with the same prefix is not inside');
 });
+
+test('the waiting badge follows each platform', () => {
+  const nativeImage = { createFromBitmap: (buf, o) => ({ buf, ...o, reps: [], addRepresentation(r) { this.reps.push(r); } }) };
+  const calls = [];
+  const win = { isDestroyed: () => false, setOverlayIcon: (...a) => calls.push(a) };
+  platform.setWaitingBadge(win, 3, { platform: 'win32', nativeImage });
+  platform.setWaitingBadge(win, 0, { platform: 'win32', nativeImage });
+  platform.setWaitingBadge(win, 2, { platform: 'win32', nativeImage });
+  assert.equal(calls[0][1], '3 waiting');
+  assert.equal(calls[0][0].width, 16);
+  assert.equal(calls[0][0].buf.length, 16 * 16 * 4);
+  const { buf } = calls[0][0];
+  const px = (x, y) => [...buf.subarray((y * 16 + x) * 4, (y * 16 + x) * 4 + 4)];
+  assert.deepEqual(px(8, 8), [0x42, 0x64, 0xc9, 0xff], 'centre is the accent, BGRA');
+  assert.deepEqual(px(0, 0), [0, 0, 0, 0], 'corner is clear');
+  assert.equal(calls[0][0].reps[0].scaleFactor, 2);
+  assert.equal(calls[0][0].reps[0].buffer.length, 32 * 32 * 4);
+  assert.deepEqual(calls[1], [null, '']);
+  assert.equal(calls[2][0], calls[0][0], 'the icon is made once');
+
+  const dead = { isDestroyed: () => true, setOverlayIcon: () => assert.fail('destroyed window') };
+  platform.setWaitingBadge(dead, 1, { platform: 'win32', nativeImage });
+  platform.setWaitingBadge(null, 1, { platform: 'win32', nativeImage });
+
+  const badges = [];
+  const app = { dock: { setBadge: (t) => badges.push(t) }, setBadgeCount: (n) => badges.push(n) };
+  platform.setWaitingBadge(win, 4, { platform: 'darwin', app });
+  platform.setWaitingBadge(win, 0, { platform: 'darwin', app });
+  platform.setWaitingBadge(win, 5, { platform: 'linux', app });
+  platform.setWaitingBadge(win, 1, { platform: 'linux', app: {} });
+  assert.deepEqual(badges, ['4', '', 5]);
+});

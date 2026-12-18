@@ -1,7 +1,7 @@
 'use strict';
 /**
  * IPC for the app as a whole: start-up state, prefs, the menu's recording
- * mode, the dock badge, focusing the window and keeping the computer awake.
+ * mode, the waiting badge, focusing the window and keeping the computer awake.
  */
 
 const fs = require('node:fs');
@@ -25,6 +25,8 @@ function register({ window }) {
   handle('app:bootstrap', () => {
     // A reload while the shortcuts sheet was recording must not leave the menu off.
     menu.setMenuState({ recording: false });
+    // A reload starts with no waiting chats; the old count would linger.
+    platform.setWaitingBadge(window(), 0, { app });
     const prefs = loadPrefs();
     return {
       ok: true,
@@ -60,7 +62,7 @@ function register({ window }) {
   });
 
   handle('app:badge', ({ text }) => {
-    if (process.platform === 'darwin' && app.dock) app.dock.setBadge(String(text || ''));
+    platform.setWaitingBadge(window(), Number(text) || 0, { app });
     return { ok: true };
   });
 
