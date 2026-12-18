@@ -191,8 +191,34 @@ function popoverActions(pop, server, disabled) {
   const sw = connectorSwitch(server.name, disabled);
   sw.dataset.key = 'switch';
   toggle.append(document.createTextNode('On in this chat'), sw);
-  actions.append(reconnect, toggle);
+  const ask = node('label', 'connector-pop-toggle muted small');
+  const askSwitch = node('button', `switch switch-sm${server.alwaysAsk ? ' on' : ''}`);
+  askSwitch.type = 'button';
+  askSwitch.dataset.key = 'always-ask';
+  askSwitch.setAttribute('role', 'switch');
+  askSwitch.setAttribute('aria-checked', String(Boolean(server.alwaysAsk)));
+  askSwitch.setAttribute('aria-label', `Always ask before using ${server.name}`);
+  askSwitch.title = 'Ask before every action of this connector, even in auto or bypass mode';
+  askSwitch.addEventListener('click', () => setAlwaysAsk(server.name, !server.alwaysAsk));
+  ask.append(document.createTextNode('Always ask'), askSwitch);
+  actions.append(reconnect, toggle, ask);
   return actions;
+}
+
+/** Force prompts for a connector under auto and bypass modes, or stop forcing them. */
+async function setAlwaysAsk(name, ask) {
+  const conversationId = state.conversationId;
+  if (!conversationId || !connectorPop) return;
+  const reply = await bridge.setMcpAlwaysAsk({ conversationId, name, ask });
+  if (state.conversationId !== conversationId) return;
+  if (reply?.ok) {
+    const server = state.connectors.find((s) => s.name === name);
+    if (server) server.alwaysAsk = ask;
+    if (connectorPop) connectorPop.result = { text: ask ? 'Will ask before every action, even in auto or bypass mode.' : 'Back to the chat\'s permission mode.' };
+  } else if (connectorPop) {
+    connectorPop.result = { error: true, text: `Could not change it: ${reply?.error || 'unknown error'}` };
+  }
+  renderConnectors();
 }
 
 const SIGN_IN_WAIT_MS = 5000;

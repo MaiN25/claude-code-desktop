@@ -29,6 +29,10 @@ const errText = (err) => err?.message || String(err);
 const NOT_ATTACHED = 'This chat is not attached.';
 const CLOSED = 'This conversation has been closed.';
 
+/** Skills among slash commands: the ones that are not Claude Code's own. */
+const skillsOf = (commands) =>
+  (commands || []).filter((c) => !c.builtin).map((c) => ({ name: String(c.name), description: String(c.description || '').slice(0, 400) }));
+
 class Conversation {
   /**
    * @param {object} opts
@@ -56,6 +60,8 @@ class Conversation {
     this.subagentsWait = subagentsWait !== false;
     this.subagentUse = SUBAGENT_USES.includes(subagentUse) ? subagentUse : 'needed';
     this.allowTools = Array.isArray(allowTools) ? allowTools : [];
+    /** Connectors forced to prompt under auto and bypass modes (setMcpAlwaysAsk). */
+    this.alwaysAsk = new Set();
     this.emit = emit;
 
     this.sessionId = resume || null;
@@ -329,7 +335,7 @@ class Conversation {
    * a key in the URL), so only the kind and a bare address leave this process.
    */
   mcpServerStatus() {
-    return this.#call(async (q) => ((await q.mcpServerStatus()) ?? []).filter((s) => s.name !== subChats.SERVER).map(connectorOf), []);
+    return this.#call(async (q) => ((await q.mcpServerStatus()) ?? []).filter((s) => s.name !== subChats.SERVER).map((s) => ({ ...connectorOf(s), alwaysAsk: this.alwaysAsk.has(s.name) })), []);
   }
 
   /** Connect one MCP server again: after a failure, or once you have signed in to it. */
@@ -398,6 +404,70 @@ class Conversation {
     });
     if (!result.ok && result.error !== NOT_ATTACHED) this.#emit({ kind: 'notice', level: 'warn', text: `Could not turn ${name} ${enabled ? 'on' : 'off'}: ${result.error}` });
     return result;
+  }
+
+  /**
+   * The subagents and skills this chat offers: { agents: [{ name, description,
+   * model }], skills: [{ name, description }] }. Skills are the slash commands
+   * that are not Claude Code's own.
+   */
+  agentsAndSkills() {
+    return this.#attempt(async () => {
+      const [agents, commands] = await Promise.all([this.query.supportedAgents(), this.query.supportedCommands()]);
+      return {
+        agents: (agents || []).map((a) => ({ name: String(a.name), description: String(a.description || '').slice(0, 400), model: a.model || null })),
+        skills: skillsOf(commands),
+      };
+    });
+  }
+
+  /**
+   * Re-read skills and output styles from disk, so changes made outside the
+   * app apply without restarting the chat. Returns { ok, skills, outputStyles }.
+   */
+  reloadSkillsAndStyles() {
+    return this.#attempt(async () => {
+      const skills = await this.query.reloadSkills();
+      const styles = await this.query.reloadOutputStyles();
+      return { skills: skillsOf(skills?.skills), outputStyles: (styles?.available_output_styles || []).map(String) };
+    });
+  }
+
+  /** The output style now in use and the ones on offer. Returns { ok, current, available }. */
+  outputStyles() {
+    return this.#attempt(async () => {
+      const init = await this.query.initializationResult();
+      return { current: this.outputStyle || init?.output_style || null, available: (init?.available_output_styles || []).map(String) };
+    });
+  }
+
+  /**
+   * Switch the output style of the running chat through the session's flag
+   * settings. The name must be one the chat lists. Returns { ok, applied:
+   * 'now' } or { ok: false, error }.
+   */
+  setOutputStyle(name) {
+    return this.#attempt(async () => {
+      const init = await this.query.initializationResult();
+      if (typeof name !== 'string' || !(init?.available_output_styles || []).includes(name)) throw new Error('Unknown output style.');
+      await this.query.applyFlagSettings({ outputStyle: name });
+      this.outputStyle = name;
+      return { applied: 'now' };
+    });
+  }
+
+  /**
+   * Force prompts for one connector even under auto or bypass mode (`ask`),
+   * or clear that. Tighten-only in the SDK. Returns { ok, warning?, error }.
+   */
+  setMcpAlwaysAsk(name, ask) {
+    return this.#attempt(async () => {
+      if (typeof name !== 'string' || !name) throw new Error('No connector named.');
+      const reply = await this.query.setMcpPermissionModeOverride(name, ask ? 'default' : null);
+      if (ask) this.alwaysAsk.add(name);
+      else this.alwaysAsk.delete(name);
+      return { warning: reply?.warning };
+    });
   }
 
   /** Models this backend offers, for the picker. */

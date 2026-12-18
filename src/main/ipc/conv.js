@@ -143,6 +143,24 @@ function register({ conversations, send }) {
     return conversation.mcpAuthenticate(name);
   });
 
+  // Per-connector "Always ask": force prompts under auto and bypass modes.
+  onConv('conv:mcp-always-ask', (conversation, { name, ask }) => {
+    if (!str(name)) return { ok: false, error: 'No connector named.' };
+    if (typeof ask !== 'boolean') return { ok: false, error: 'Ask or clear only.' };
+    return conversation.setMcpAlwaysAsk(name, ask);
+  });
+
+  onConv('conv:agents-skills', (conversation) => conversation.agentsAndSkills());
+
+  onConv('conv:reload-skills', (conversation) => conversation.reloadSkillsAndStyles());
+
+  onConv('conv:output-styles', (conversation) => conversation.outputStyles());
+
+  onConv('conv:output-style', (conversation, { name }) => {
+    if (!str(name, 200)) return { ok: false, error: 'No output style named.' };
+    return conversation.setOutputStyle(name);
+  });
+
   onConv('conv:commands', async (conversation) => ({ ok: true, commands: await conversation.supportedCommands() }));
 
   // `/compact <instructions>`: what to keep, added to the app's own steering.
