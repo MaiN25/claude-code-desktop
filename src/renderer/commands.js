@@ -25,6 +25,8 @@
     { name: 'login', description: 'Sign in, or add or switch a provider', action: 'providers' },
     { name: 'mcp', description: 'Turn connectors on or off for this chat', action: 'connectors' },
     { name: 'model', description: 'Pick the model for this chat', action: 'model' },
+    // Not `review`: that name is Claude Code's own and this must not hide it.
+    { name: 'multireview', description: 'Review the working diff in three read-only passes (costs a few cents; asks first)', action: 'multi-review', argumentHint: '[fresh]' },
     { name: 'permissions', aliases: ['allowed-tools'], description: 'See and change permission rules', action: 'permissions' },
     { name: 'stats', description: 'Show spend, in the info panel', action: 'spend' },
     { name: 'usage', description: 'Show plan usage and spend, in the info panel', action: 'usage' },

@@ -63,6 +63,8 @@ contextBridge.exposeInMainWorld('api', {
   syncProviderSetup: invoke('providers:sync'),
   summarizeChat: invoke('subagent:summarize'),
   reviewDiff: invoke('subagent:review'),
+  reviewPrepare: invoke('review:prepare'),
+  reviewRun: invoke('review:run'),
   searchChats: invoke('sessions:search'),
   rankSearch: invoke('subagent:rank'),
   topicCheck: invoke('subagent:topic'),

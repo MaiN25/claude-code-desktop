@@ -121,6 +121,7 @@ that first. This table is the map.
 | `subagent-tier.js` | Maps the *Subagent model* setting (same as chat, or a fixed Haiku/Sonnet/Opus) to a model name for sub-agents that name none. |
 | `subagents.js` | Helper queries with no MCP, no `CLAUDE.md`, few or no tools, a cheap model and no saved session: chat titles, diff review, search ranking, new-topic check. |
 | `review.js` | File excerpts for a diff review, and a cache so the same diff is never reviewed twice. |
+| `review-pipeline.js` | `/multireview`: the working diff (`collectDiff`), three read-only passes run together through `subagents.reviewPass`, their findings grouped by agreement with no model call (`groupFindings`), and a price estimate for the confirm card. Opt-in only; a finished review is cached by diff in `reviews.json`. |
 | `task-notes.js` | Parses a background sub-agent's completion note into a card. |
 
 ## Renderer

@@ -49,6 +49,8 @@ async function runAppCommand({ action, args }) {
       if (!(await ensureConversation())) return;
       if (state.busy) return showResult('Claude is still working.', 'Compact once the reply has finished.');
       return compactChat(args);
+    case 'multi-review':
+      return runMultiReview(args);
     case 'connectors':
       return openConnectorsSheet();
     case 'model':

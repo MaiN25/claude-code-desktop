@@ -15,6 +15,7 @@ const links = require('../links');
 const desktopGroups = require('../desktop-groups');
 const subagents = require('../subagents');
 const review = require('../review');
+const pipeline = require('../review-pipeline');
 const notes = require('../notes');
 const chatNames = require('../chat-names');
 const { dataDir } = require('../platform');
@@ -135,6 +136,42 @@ function register({ conversations, send }) {
     const r = await subagents.reviewDiff({ profileId, cwd: dir, filePath, diff: text, excerpt, whole: Boolean(whole) });
     if (r.text && !r.partial) reviews.set(filePath, key, { text: r.text, costUsd: r.costUsd });
     return { ok: true, ...r };
+  });
+
+  /** `/review` step 1: what would be reviewed and a rough price. No model, no tokens. */
+  handle('review:prepare', async ({ cwd }) => {
+    const d = await pipeline.collectDiff(existingDir(cwd));
+    if (!d.ok) return { ok: false, error: d.error };
+    reviews ||= review.reviewCache(path.join(dataDir(), 'reviews.json'));
+    const cached = reviews.get('pipeline', d.diff);
+    return {
+      ok: true, files: d.files, chars: d.chars, truncated: d.truncated, source: d.source,
+      estimate: pipeline.estimateCost(d.chars), cached: Boolean(cached),
+    };
+  });
+
+  /** `/review` step 2: three read-only passes over the diff, grouped by agreement. The same diff is never run twice unless `fresh`. */
+  let pipelineRunning = false;
+  handle('review:run', async ({ profileId, cwd, fresh }) => {
+    if (pipelineRunning) return { ok: false, error: 'A review is already running.' };
+    const dir = existingDir(cwd);
+    const d = await pipeline.collectDiff(dir);
+    if (!d.ok) return { ok: false, error: d.error };
+    reviews ||= review.reviewCache(path.join(dataDir(), 'reviews.json'));
+    const cached = fresh ? null : reviews.get('pipeline', d.diff);
+    if (cached) return { ok: true, text: cached.text, costUsd: 0, cached: true, passes: cached.passes };
+    pipelineRunning = true;
+    try {
+      const r = await pipeline.runPipeline({
+        ...d,
+        runPass: ({ pass, prompt }) => subagents.reviewPass({ profileId: profileId || 'ai', cwd: dir, pass, prompt }),
+      });
+      // Only a run where every pass finished is kept; a cut or failed one is paid for again on retry.
+      if (r.ok && !/Possibly cut short|Failed:/.test(r.text)) reviews.set('pipeline', d.diff, { text: r.text, costUsd: r.costUsd, passes: r.passes });
+      return r;
+    } finally {
+      pipelineRunning = false;
+    }
   });
 
   /** S3 step 1: keyword search over listed chats, no model, no tokens. A newer search stops the one before. */

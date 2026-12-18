@@ -163,6 +163,60 @@ function reviewBody(result) {
 }
 
 /**
+ * `/multireview`: three read-only passes over the folder's working diff, on
+ * request only. It shows the price and asks first; a finished review of the
+ * same diff is shown again at no charge. `fresh` runs it anew.
+ */
+async function runMultiReview(args = '') {
+  const prep = await bridge.reviewPrepare({ cwd: state.cwd });
+  if (!prep.ok) return showResult(prep.error);
+  const fresh = /\bfresh\b/i.test(args);
+  const est = prep.estimate;
+  if (!prep.cached || fresh) {
+    const ok = await askConfirm(
+      `Review ${plural(prep.files.length, 'file')} in three passes?`,
+      `${prep.source}, ${prep.chars.toLocaleString('en-US')} characters. Three read-only helpers (two Sonnet, one Haiku) `
+        + `check it separately and the results are grouped by agreement. About ${money(est.usd)} (${money(est.low)} to ${money(est.high)}).`
+        + `${prep.truncated ? ' The diff is long: only its first 60,000 characters are reviewed.' : ''}`,
+      'Run review',
+    );
+    if (!ok) return;
+  }
+  const card = node('div', 'review auto-review');
+  const head = node('div', 'auto-review-head');
+  head.textContent = `Reviewing ${plural(prep.files.length, 'file')} in three passes…`;
+  card.appendChild(head);
+  appendTurn(MAIN_LANE, card);
+  autoScroll();
+  const result = await bridge.reviewRun({ profileId: currentProfileId(), cwd: state.cwd, fresh });
+  head.textContent = `Review of ${plural(prep.files.length, 'file')} (${prep.source})`;
+  card.appendChild(multiReviewBody(result));
+  autoScroll();
+}
+
+/** A finished multi-pass review: the grouped findings and what it cost. */
+function multiReviewBody(result) {
+  const out = node('div', 'review-body md');
+  if (!result.ok) {
+    bannerForKnownError(result.error);
+    out.textContent = `Review failed: ${result.error}`;
+    out.classList.add('error');
+    return out;
+  }
+  out.innerHTML = renderMarkdown(result.text || 'No findings.');
+  const cost = node('div', 'review-cost');
+  cost.textContent = result.cached
+    ? 'Three read-only passes · saved earlier, no charge'
+    : `Three read-only passes · ${money(result.costUsd || 0)}`;
+  out.appendChild(cost);
+  if (!result.cached) {
+    recordSpend(result.costUsd, null, { kind: 'review' });
+    renderSpend();
+  }
+  return out;
+}
+
+/**
  * After a turn that changed files, one review of all its changes, unless
  * turned off. One call for the turn costs less than one per edit, and it
  * sees how the changes fit together. It runs in the background.

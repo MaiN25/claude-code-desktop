@@ -498,6 +498,19 @@ resolved to the theme on screen, going from light to dark took two clicks.
 window follows the OS live. The icon is a crescent for dark, a rayed sun for
 light, and a half-filled disc while following the system.
 
+### Multi-pass review (`/multireview`)
+
+Type `/multireview` to review the folder's working diff (uncommitted changes,
+or this branch against `main` when the tree is clean). It never runs by
+itself: it shows the price first (about 3 to 10 cents for a normal diff) and
+waits for Run review. Three read-only helpers look at the same diff apart from
+each other and from the chat: *Correctness* and *Deletion first* on Sonnet,
+*Fresh eyes* on Haiku. Their findings come back as one list, grouped by how
+many passes raised the same problem (same file, nearby lines, same topic).
+Passes that disagree are both shown; none is picked. The same diff reviewed
+again is free; `/multireview fresh` runs it anew. The name is not `/review`
+so Claude Code's own `/review` stays available.
+
 ### Starting a session in the installed app
 
 The SDK resolves its own native CLI binary relative to `sdk.mjs`, and in the

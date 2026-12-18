@@ -165,6 +165,25 @@ function reviewDiff({ profileId, cwd, filePath, diff, excerpt = '', whole = fals
   });
 }
 
+/**
+ * One pass of `/review` (see review-pipeline.js): read-only, own system
+ * prompt, no queue, so the three passes run together. At most 3 passes are
+ * ever started by one `/review`, so this cannot fan out.
+ */
+function reviewPass({ profileId, cwd, pass, prompt }) {
+  return runSubagent({
+    profileId,
+    cwd,
+    model: pass.model,
+    tools: ['Read', 'Grep', 'Glob'],
+    maxTurns: 5,
+    timeoutMs: 180_000,
+    queue: false,
+    system: pass.system,
+    prompt,
+  });
+}
+
 /** S3: rank keyword hits for a plain-language question. */
 async function rankSearch({ profileId, question, candidates }) {
   const list = candidates
@@ -224,4 +243,4 @@ async function topicCheck({ profileId, title, recent, next }) {
   return { verdict: /^\W*new\W*$/.test(last) ? 'new' : 'same', costUsd };
 }
 
-module.exports = { titleChat, reviewDiff, rankSearch, topicCheck };
+module.exports = { titleChat, reviewDiff, reviewPass, rankSearch, topicCheck };
