@@ -18,6 +18,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { makeScratch, finishRun, finishOnSignal } from './smoke-cleanup.mjs';
 
@@ -557,6 +558,33 @@ try {
       throw new Error('not in Recent after a restart');
     });
     return 'listed after the reply and after reopening the app';
+  });
+
+  await step('A dropped image and a pasted screenshot both get chips, with a compression tooltip', async () => {
+    // A real 2400x1600 PNG on disk, attached through the function the drop handler calls.
+    const w = 2400, h = 1600, raw = Buffer.alloc((w * 3 + 1) * h);
+    for (let y = 0; y < h; y += 1) for (let x = 0; x < w * 3; x += 1) raw[y * (w * 3 + 1) + 1 + x] = (x * 7 + y * 3) & 255;
+    const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+    const crc = (b) => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+    const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const body = Buffer.concat([Buffer.from(type), data]); const sum = Buffer.alloc(4); sum.writeUInt32BE(crc(body)); return Buffer.concat([len, body, sum]); };
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+    const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+    const dropped = path.join(workDir, 'dropped-big.png');
+    fs.writeFileSync(dropped, png);
+    await ev(`state.attachments = []; addAttachments(${JSON.stringify([dropped])});`);
+    const tip = await until(`(() => { const t = document.querySelector('#attachments .attachment span')?.title || ''; return t.includes('→') ? t : ''; })()`, { timeout: 15_000 });
+    if (!/1568|1[0-4]\d\d×/.test(tip) || !tip.includes('tokens')) throw new Error(`tooltip: ${tip}`);
+    // A paste event holding a small PNG, as a screenshot would.
+    await ev(`state.attachments = [];
+      const c = document.createElement('canvas'); c.width = 40; c.height = 30; c.getContext('2d').fillRect(0, 0, 40, 30);
+      const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+      const dt = new DataTransfer(); dt.items.add(new File([blob], 'shot.png', { type: 'image/png' }));
+      dom.input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));`);
+    const chip = await until(`(() => { const t = document.querySelector('#attachments .attachment span')?.title || ''; return /pasted-\\d+\\.png/.test(t) ? t : ''; })()`, { timeout: 15_000 });
+    // Text pastes are left alone.
+    const plain = await ev(`const dt = new DataTransfer(); dt.setData('text/plain', 'hello'); const e = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }); dom.input.dispatchEvent(e); state.attachments = []; renderAttachments(); return e.defaultPrevented;`);
+    if (plain) throw new Error('a text paste was intercepted');
+    return `${tip.split('\n').pop()}; pasted: ${chip.split('\n')[0].split('/').pop()}`;
   });
 
   await step('No script errors during the run', async () => {

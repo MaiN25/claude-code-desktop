@@ -13,6 +13,10 @@ const { createHash } = require('node:crypto');
 const MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 const MAX_BYTES = 200 * 1024 * 1024;
 
+const IMAGE_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const SWEPT = /\.(txt|png|jpg|gif|webp)$/;
+
 const dirOf = (root) => path.join(root, 'tool-output');
 
 /**
@@ -59,13 +63,33 @@ function save(dataDir, text, { tool = 'tool' } = {}) {
   }
 }
 
+/**
+ * Save a pasted image (Uint8Array or ArrayBuffer) as pasted-<time>.<ext> in the
+ * same folder, readable by this user only; the sweep removes it with the rest.
+ * Returns the path, or throws a short error for a bad type or size.
+ */
+let lastStamp = 0;
+function saveImage(dataDir, bytes, mime, { now = Date.now() } = {}) {
+  const ext = IMAGE_EXT[mime];
+  if (!ext) throw new Error('Only PNG, JPEG, GIF or WebP images can be pasted.');
+  const data = bytes instanceof ArrayBuffer ? Buffer.from(bytes) : ArrayBuffer.isView(bytes) ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) : null;
+  if (!data || !data.length) throw new Error('The pasted image is empty.');
+  if (data.length > MAX_IMAGE_BYTES) throw new Error('The pasted image is larger than 20 MB.');
+  const dir = dirOf(dataDir);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  lastStamp = Math.max(now, lastStamp + 1); // two pastes in one millisecond must not collide
+  const file = path.join(dir, `pasted-${lastStamp}.${ext}`);
+  fs.writeFileSync(file, data, { mode: 0o600 });
+  return file;
+}
+
 /** Remove copies older than a week, then the oldest until under the size cap. */
 function sweep(dataDir, { maxAgeMs = MAX_AGE_MS, maxBytes = MAX_BYTES, now = Date.now() } = {}) {
   const dir = dirOf(dataDir);
   let files;
   try {
     files = fs.readdirSync(dir)
-      .filter((n) => n.endsWith('.txt'))
+      .filter((n) => SWEPT.test(n))
       .map((n) => {
         const file = path.join(dir, n);
         const st = fs.statSync(file);
@@ -94,4 +118,4 @@ function sweep(dataDir, { maxAgeMs = MAX_AGE_MS, maxBytes = MAX_BYTES, now = Dat
   return removed;
 }
 
-module.exports = { save, sweep, dirOf, ensureDir, root };
+module.exports = { save, saveImage, IMAGE_EXT, MAX_IMAGE_BYTES, sweep, dirOf, ensureDir, root };

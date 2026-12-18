@@ -198,3 +198,16 @@ test('chat handlers refuse ids, modes and decisions the renderer should not send
     assert.doesNotMatch(r.error, /Unknown provider/, channel);
   }
 });
+
+test('attach:save-image checks type and size, then saves a private pasted-*.ext file', async () => {
+  const save = (p) => call('attach:save-image', p);
+  const png = new Uint8Array([137, 80, 78, 71]).buffer;
+  const ok = await save({ bytes: png, type: 'image/png' });
+  assert.equal(ok.ok, true);
+  assert.match(path.basename(ok.path), /^pasted-\d+\.png$/);
+  assert.equal(fs.statSync(ok.path).mode & 0o777, 0o600);
+  assert.equal((await save({ bytes: png, type: 'image/svg+xml' })).ok, false);
+  assert.equal((await save({ bytes: 'nope', type: 'image/png' })).ok, false);
+  assert.equal((await save({ bytes: new ArrayBuffer(0), type: 'image/png' })).ok, false);
+  assert.equal((await save({ bytes: new ArrayBuffer(20 * 1024 * 1024 + 1), type: 'image/gif' })).ok, false);
+});

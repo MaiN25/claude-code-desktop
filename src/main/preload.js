@@ -1,7 +1,7 @@
 'use strict';
 /** The only bridge between renderer and main: a small, explicit API surface. */
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const invoke = (channel) => (payload) => ipcRenderer.invoke(channel, payload);
 
@@ -91,6 +91,16 @@ contextBridge.exposeInMainWorld('api', {
 
   pickFolder: invoke('dialog:pick-folder'),
   pickFiles: invoke('dialog:pick-files'),
+  imageInfo: invoke('attach:image-info'),
+  saveImage: invoke('attach:save-image'),
+  /** The real path of a dropped File; '' when it has none (dragged from a browser). */
+  pathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return '';
+    }
+  },
   reveal: invoke('shell:reveal'),
 
   /** Streamed conversation events. Returns an unsubscribe function. */

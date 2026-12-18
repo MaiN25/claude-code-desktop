@@ -12,7 +12,9 @@ const { dialog, shell } = require('electron');
 const sessions = require('../sessions');
 const archive = require('../archive');
 const worktrees = require('../worktrees');
-const { handle } = require('./common');
+const { handle, oneOf } = require('./common');
+const toolStore = require('../tool-store');
+const imagePrep = require('../image-prep');
 const Paths = require('../../renderer/paths');
 
 function register({ conversations, send, window }) {
@@ -69,6 +71,20 @@ function register({ conversations, send, window }) {
     const result = await dialog.showOpenDialog(window(), { properties: ['openFile', 'multiSelections'] });
     if (result.canceled) return { ok: false, canceled: true };
     return { ok: true, paths: result.filePaths };
+  });
+
+  // Size and token estimate of an attached image, for its chip's tooltip.
+  handle('attach:image-info', ({ path: file }) => {
+    const info = typeof file === 'string' && file.length < 4096 ? imagePrep.imageInfo(file) : null;
+    return info ? { ok: true, ...info } : { ok: false };
+  });
+
+  // A pasted image: the renderer sends its bytes, main keeps it in the cache folder and names the file.
+  handle('attach:save-image', ({ bytes, type }) => {
+    const mime = oneOf(type, Object.keys(toolStore.IMAGE_EXT));
+    if (!mime) return { ok: false, error: 'Only PNG, JPEG, GIF or WebP images can be pasted.' };
+    if (!(bytes instanceof ArrayBuffer) && !ArrayBuffer.isView(bytes)) return { ok: false, error: 'No image data.' };
+    return { ok: true, path: toolStore.saveImage(toolStore.root(), bytes, mime) };
   });
 
   // Only a real file or folder, named in full: this opens the system file browser on it.

@@ -1,6 +1,18 @@
 'use strict';
 /* DOM listeners for the composer, sidebar, window and panel settings, each group as one wire* function that boot.js calls once at start-up. Also the select settings table and keep-awake toggle. Definitions only. */
 
+/** Paste handler for the composer: images on the clipboard are saved and attached; text pastes are left alone. */
+async function onPasteImages(e) {
+  const images = [...(e.clipboardData?.items || [])].filter((i) => i.kind === 'file' && i.type.startsWith('image/')).map((i) => i.getAsFile()).filter(Boolean);
+  if (!images.length) return;
+  e.preventDefault();
+  for (const file of images) {
+    const r = await bridge.saveImage({ bytes: await file.arrayBuffer(), type: file.type });
+    if (r.ok) addAttachments([r.path]);
+    else showBanner(r.error || 'Could not attach the pasted image.');
+  }
+}
+
 function resizeInput() {
   dom.input.style.height = 'auto';
   dom.input.style.height = Math.min(dom.input.scrollHeight, 220) + 'px';
@@ -236,7 +248,10 @@ function wireFileDrop() {
     dom.dropOverlay.hidden = true;
     if (!draggingFiles(e)) return;
     e.preventDefault();
-    const paths = [...(e.dataTransfer?.files || [])].map((f) => f.path).filter(Boolean);
+    const files = [...(e.dataTransfer?.files || [])];
+    const paths = files.map((f) => bridge.pathForFile(f)).filter(Boolean);
     if (paths.length) addAttachments(paths);
+    if (paths.length < files.length) showBanner('Some dropped items have no file on this computer (dragged from a browser?), so they were not attached.');
   });
+  dom.input.addEventListener('paste', onPasteImages);
 }
