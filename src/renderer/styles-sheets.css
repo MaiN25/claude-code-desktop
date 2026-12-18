@@ -126,7 +126,8 @@
 .wt-meta { grid-column: 2; font-size: 12px; color: var(--muted); }
 .wt-why { grid-column: 2; font-size: 12px; color: var(--warn); }
 .wt-why:empty { display: none; }
-.wt-row.keep { opacity: 0.7; cursor: default; }
+.wt-row.keep { opacity: 0.85; }
+.wt-row.blocked { opacity: 0.6; cursor: default; }
 .wt-branches { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 4px; }
 
 /* ------------------------- fork, rewind and edit ------------------------- */

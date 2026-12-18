@@ -109,7 +109,7 @@ that first. This table is the map.
 | `desktop-groups.js` | Groups made in Claude Desktop, read from its config. Read-only. |
 | `watch.js` | Watches transcript and store folders, debounced, and tells the renderer when history changed elsewhere. Ignores writes from chats this window is running. A store change drops the cached `chats.js` read at once. |
 | `archive.js` | Compresses a finished chat's transcripts to `.gz` and restores them. Deletes an original only after the copy reads back with the same hash. |
-| `worktrees.js` | Finds leftover git worktrees and removes only the ones that cannot lose work. |
+| `worktrees.js` | Finds leftover git worktrees and removes the ones that cannot lose work; a worktree with changes or unpushed commits goes only when the user ticks it (`force`), and a running or locked one never. |
 
 ### Token and cost control
 

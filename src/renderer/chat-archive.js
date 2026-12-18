@@ -101,7 +101,9 @@ function renderCompressed() {
 
 /**
  * Worktrees chats left behind, grouped by repo. Safe ones (nothing uncommitted,
- * nothing unpushed, no chat running in them) are ticked; the rest say why not.
+ * nothing unpushed, no chat running in them) are ticked; the rest say why not
+ * and can be ticked by hand to override, except one a chat is running in or
+ * that is locked. Removing a worktree archives the chats that ran in it.
  */
 async function openWorktrees() {
   const { sheet, sub, close } = openSheet({ title: 'Clean up worktrees', className: 'worktrees-sheet' });
@@ -111,7 +113,7 @@ async function openWorktrees() {
   if (!data.ok) return (sub.textContent = data.error);
   const removable = data.items.filter((i) => i.action !== 'keep');
   sub.textContent = data.items.length
-    ? `${plural(data.items.length, 'worktree')} in ${plural(data.repos, 'folder')}. ${removable.length} can go safely, freeing about ${bytes(data.removableBytes)}. Only clean worktrees whose commits are all on a remote are offered.`
+    ? `${plural(data.items.length, 'worktree')} in ${plural(data.repos, 'folder')}. ${removable.length} can go safely, freeing about ${bytes(data.removableBytes)}. Clean ones with every commit on a remote are ticked; tick any other to remove it anyway.`
     : 'No worktrees besides your main checkouts. Nothing to clean.';
 
   const picked = new Set(removable);
@@ -139,11 +141,11 @@ function worktreeSheetList(items, picked, onChange) {
 }
 
 function worktreeSheetRow(item, picked, onChange) {
-  const row = node('label', `wt-row ${item.action}`);
+  const row = node('label', `wt-row ${item.blocked ? 'blocked' : item.action}`);
   const box = node('input');
   box.type = 'checkbox';
   box.checked = picked.has(item);
-  box.disabled = item.action === 'keep';
+  box.disabled = Boolean(item.blocked);
   box.addEventListener('change', () => {
     if (box.checked) picked.add(item);
     else picked.delete(item);
@@ -179,22 +181,34 @@ function worktreeRemoveBar(picked, sub, close) {
   update();
   go.addEventListener('click', async () => {
     const items = [...picked];
+    const risky = items.filter((i) => i.action === 'keep');
     const ok = await askConfirm(
       `Remove ${plural(items.length, 'worktree')}?`,
-      'Their folders are deleted with `git worktree remove` (never forced). Each is re-checked for unpushed commits first. Chat history is not touched.',
+      risky.length
+        ? `${risky.map((i) => `${worktreeNameOf(i.path) || tilde(i.path)} (${i.reasons.join(', ')})`).join('; ')}. Uncommitted changes there are lost for good. Commits not on a remote stay on their branch, which is kept unless it is merged. Their chats are archived.`
+        : 'Their folders are deleted with `git worktree remove` (never forced). Each is re-checked for unpushed commits first. Their chats are archived; history is not touched.',
       'Remove worktrees',
     );
     if (!ok) return;
     go.disabled = true;
     go.textContent = 'Removing…';
-    const r = await bridge.removeWorktrees({ items: items.map(({ repo, path, branch }) => ({ repo, path, branch })), deleteBranches: bbox.checked });
+    const r = await bridge.removeWorktrees({
+      items: items.map(({ repo, path, branch, action }) => ({ repo, path, branch, force: action === 'keep' })),
+      deleteBranches: bbox.checked,
+    });
     if (!r.ok) return (sub.textContent = r.error);
-    const done = r.results.filter((x) => x.ok).length;
+    const removed = new Set(r.results.filter((x) => x.ok).map((x) => x.path));
+    const done = removed.size;
     const failed = r.results.filter((x) => !x.ok);
+    const chatKeys = items.filter((i) => removed.has(i.path)).flatMap((i) => i.chats.map((c) => c.key));
+    if (chatKeys.length) {
+      await archiveKeys([...new Set(chatKeys)], true);
+      renderSessions();
+    }
     close();
     const summary = `Removed ${plural(done, 'worktree')}.`;
     if (failed.length) showBanner(summary, `${failed.length} kept: ${failed[0].error}`);
-    else showResult(summary, 'Their chats keep their history; opening one runs from the nearest folder that still exists.');
+    else showResult(summary, 'Their chats are archived with their history; restoring one runs from the nearest folder that still exists.');
   });
   actions.append(branches, spacer, go);
   return { actions, update };

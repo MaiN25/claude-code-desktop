@@ -69,6 +69,28 @@ test('only clean, pushed worktrees are offered; gone ones are pruned', async () 
   assert.ok(!sh(f.repo, 'worktree', 'list').includes('/gone'), 'gone worktree pruned');
 });
 
+test('force removes a dirty or unpushed worktree the user picked, but never a running one', async () => {
+  const f = fixture();
+  fs.writeFileSync(path.join(f.dirty, 'b.txt'), 'x');
+  fs.writeFileSync(path.join(f.ahead, 'c.txt'), 'y');
+  sh(f.ahead, 'add', '.');
+  sh(f.ahead, 'commit', '-qm', 'local only');
+  const result = await scan([{ cwd: f.repo, title: 'main', sessionId: 's0', profileId: 'ai' }], { running: new Set([f.clean]) });
+  const by = Object.fromEntries(result.items.map((i) => [path.basename(i.path), i]));
+  assert.equal(by.dirty.blocked, false);
+  assert.equal(by.clean.blocked, true, 'a running chat blocks it');
+
+  const done = await remove(
+    [by.dirty, by.ahead, by.clean].map((i) => ({ repo: i.repo, path: i.path, branch: i.branch, force: true })),
+    { deleteBranches: true, running: new Set([f.clean]) },
+  );
+  assert.equal(fs.existsSync(f.dirty), false, 'dirty worktree removed');
+  assert.equal(fs.existsSync(f.ahead), false, 'unpushed worktree removed');
+  assert.ok(fs.existsSync(f.clean), 'running one kept');
+  assert.equal(done.find((d) => d.path === f.ahead).branchDeleted, false, 'unmerged branch kept so its commit survives');
+  assert.ok(sh(f.repo, 'branch', '--list', path.basename(f.ahead)).trim(), 'branch with the unpushed commit still exists');
+});
+
 test('remove skips a worktree a running chat uses', async () => {
   const f = fixture();
   const done = await remove([{ repo: f.repo, path: f.clean }], { running: new Set([f.clean]) });

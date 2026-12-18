@@ -11,6 +11,11 @@
  * A worktree whose folder is already gone is offered for pruning, which only
  * drops git's record of it. Removal uses `git worktree remove` without
  * --force, so git itself re-checks the first rule.
+ *
+ * The user can override that for a worktree they pick by hand (`force: true`
+ * on its item): uncommitted changes are then discarded and unpushed commits
+ * are left only on their branch. A chat running in it, or a lock, still
+ * blocks removal.
  */
 
 const { execFile } = require('node:child_process');
@@ -85,7 +90,9 @@ async function scan(sessions, { running = new Set() } = {}) {
       if (item.dirty) item.reasons.push(`${item.dirty} uncommitted change${item.dirty === 1 ? '' : 's'}`);
       if (item.unpushed) item.reasons.push(`${item.unpushed} commit${item.unpushed === 1 ? '' : 's'} not on any remote`);
       if (item.locked) item.reasons.push('locked');
-      if ([...running].some(inside)) item.reasons.push('a chat is running in it');
+      const busy = [...running].some(inside);
+      if (busy) item.reasons.push('a chat is running in it');
+      item.blocked = busy || wt.locked;
       item.action = item.reasons.length ? 'keep' : 'remove';
       item.size = await du(wt.path);
       try {
@@ -106,9 +113,11 @@ async function scan(sessions, { running = new Set() } = {}) {
 }
 
 /**
- * Remove the given worktrees ({repo, path, branch}). Never forced: git refuses
- * a worktree with changes. With `deleteBranches`, a branch is deleted only
- * with `git branch -d`, which refuses one that is not merged.
+ * Remove the given worktrees ({repo, path, branch, force?}). Without `force`
+ * git refuses a worktree with changes and unpushed commits stop it. With it,
+ * the user has chosen to discard uncommitted changes; unpushed commits stay
+ * on the branch. With `deleteBranches`, a branch is deleted only with
+ * `git branch -d`, which refuses one that is not merged.
  */
 async function remove(items, { deleteBranches = false, running = new Set() } = {}) {
   const results = [];
@@ -124,12 +133,14 @@ async function remove(items, { deleteBranches = false, running = new Set() } = {
       continue;
     }
     // Re-check at removal time: the scan may be minutes old.
-    const ahead = await git(['rev-list', '--count', 'HEAD', '--not', '--remotes'], it.path);
-    if (!ahead.ok || Number(ahead.out) > 0) {
-      results.push({ path: it.path, ok: false, error: 'has commits that are not on any remote' });
-      continue;
+    if (!it.force) {
+      const ahead = await git(['rev-list', '--count', 'HEAD', '--not', '--remotes'], it.path);
+      if (!ahead.ok || Number(ahead.out) > 0) {
+        results.push({ path: it.path, ok: false, error: 'has commits that are not on any remote' });
+        continue;
+      }
     }
-    const r = await git(['worktree', 'remove', it.path], it.repo);
+    const r = await git(['worktree', 'remove', ...(it.force ? ['--force'] : []), it.path], it.repo);
     const result = { path: it.path, ok: r.ok, error: r.ok ? null : r.err };
     if (r.ok && deleteBranches && it.branch) {
       const b = await git(['branch', '-d', it.branch], it.repo);
