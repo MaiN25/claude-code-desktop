@@ -77,11 +77,11 @@ test('a channel about a chat that is gone says so', async () => {
 test('a running chat gets its own call, with the renderer input checked', async () => {
   const calls = [];
   conversations.set('c1', {
-    send: (text, attachments) => (calls.push([text, attachments]), 'uuid-1'),
+    send: (text, attachments) => (calls.push([text, attachments]), { uuid: 'uuid-1', images: [] }),
     respondToPermission: () => false,
   });
   try {
-    assert.deepEqual(await call('conv:send', { conversationId: 'c1', text: 'hi', attachments: ['/a.png', 7] }), { ok: true, uuid: 'uuid-1' });
+    assert.deepEqual(await call('conv:send', { conversationId: 'c1', text: 'hi', attachments: ['/a.png', 7] }), { ok: true, uuid: 'uuid-1', images: [] });
     assert.deepEqual(calls, [['hi', ['/a.png']]]);
     const answered = await call('conv:permission', { conversationId: 'c1', requestId: 'r', decision: 'allow' });
     assert.equal(answered.ok, false);

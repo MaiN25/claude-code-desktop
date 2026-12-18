@@ -427,3 +427,38 @@
 }
 ::-webkit-scrollbar-thumb:hover { background: var(--raised); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* Pictures attached to a message: small thumbnails above the words, right-aligned like the bubble. */
+.user-images {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+  max-width: min(100%, 85%);
+}
+.user-image {
+  display: block;
+  max-height: 120px;
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  min-width: 24px;
+  min-height: 24px;
+  object-fit: contain;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  cursor: zoom-in;
+}
+.user-image-missing { font-size: 12px; color: var(--faint); padding: 4px 8px; border: 1px dashed var(--border-soft); border-radius: 8px; }
+.image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.7);
+  cursor: zoom-out;
+}
+.image-lightbox img { max-width: 90vw; max-height: 90vh; object-fit: contain; border-radius: 6px; }

@@ -135,7 +135,13 @@ async function sendNow(text, epoch = chatEpoch) {
     state.firstSent = { text, at: Date.now() };
     renderSessions();
   }
-  addUserMessage(text || `(${state.attachments.length} attachment(s))`, MAIN_LANE);
+  // The pictures that were really sent (compressed), above the words.
+  const sentImages = result.images || [];
+  if (sentImages.length) {
+    addUserMessage(text, MAIN_LANE, [...sentImages, ...(text ? [{ kind: 'text', text }] : [])]);
+  } else {
+    addUserMessage(text || `(${state.attachments.length} attachment(s))`, MAIN_LANE);
+  }
   if (queued) {
     state.queuedCount += 1;
     const bubble = dom.messages.lastElementChild?.querySelector('.bubble-user');

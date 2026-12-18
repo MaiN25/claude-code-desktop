@@ -19,7 +19,7 @@ const { subagentModelFor } = require('./subagent-tier');
 const subChats = require('./sub-chats');
 const { loadSdk } = require('./sdk');
 const { translate, usableCommands } = require('./messages');
-const { InputQueue, buildContent, compactText } = require('./chat-input');
+const { InputQueue, buildMessage, compactText } = require('./chat-input');
 const { SUBAGENT_USES, DEFAULT_HOLD_MS, readSettings, defaultModelOf, dialogExpiryMs, applyChatEnv, queryOptions } = require('./chat-options');
 const { accountOf, planUsageOf, connectorOf, modelOf, mcpAuthOf } = require('./sdk-shapes');
 const { ChatCards } = require('./chat-cards');
@@ -278,8 +278,9 @@ class Conversation {
     if (this.disposed) throw new Error(CLOSED);
     // The id lets a message still waiting in Claude Code's queue be taken back.
     const uuid = randomUUID();
-    this.#pushUser(buildContent(text, attachments), uuid);
-    return uuid;
+    const { content, images } = buildMessage(text, attachments);
+    this.#pushUser(content, uuid);
+    return { uuid, images };
   }
 
   /** Take a queued message back before it runs. False once it has started. */

@@ -11,6 +11,7 @@
  */
 
 const { blocksOf } = require('./transcript-io');
+const { imageParts } = require('./user-images');
 const { assistantBlockEvents, userBlockEvents, hasTaskNotification, peerMessageOf, failureNotice, storedSystemEvents } = require('./messages');
 
 // The user side of a transcript is not just what the user typed. The CLI wraps
@@ -123,6 +124,8 @@ function userParts(blocks) {
     }
   }
   push('text', raw.slice(at));
+  // Pictures first, as the thumbnails above the words; image-only messages still show.
+  parts.unshift(...imageParts(blocks));
 
   for (const part of parts) {
     if (part.kind === 'text' && COMPACT_SUMMARY.test(part.text)) part.kind = 'compact';

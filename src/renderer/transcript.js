@@ -39,6 +39,72 @@ function userBubble(text) {
   return wrap;
 }
 
+/** "1.2 MB" / "340 KB" for a thumbnail tooltip. */
+const imageSizeText = (bytes) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+
+/** The picture larger, over the chat; a click or Escape closes it. */
+function openImageLarge(src, label) {
+  const overlay = node('div', 'image-lightbox');
+  const big = document.createElement('img');
+  big.src = src;
+  big.alt = label;
+  overlay.appendChild(big);
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKey, true);
+  };
+  const onKey = (e) => {
+    if (e.key !== 'Escape') return;
+    e.stopPropagation();
+    close();
+  };
+  overlay.addEventListener('click', close);
+  document.addEventListener('keydown', onKey, true);
+  document.body.appendChild(overlay);
+}
+
+/**
+ * A row of thumbnails for the images on one message. Each is an <img> whose
+ * src is a data: URL built from base64 the main process already checked
+ * (type and characters, see user-images.js); the data is only set once the
+ * row scrolls into view, so a long replay does not decode every picture.
+ */
+function imageRow(images) {
+  const row = node('div', 'user-images');
+  for (const image of images) {
+    const label = `${image.name || 'Pasted image'} · ${imageSizeText(image.bytes)}`;
+    if (!image.data) {
+      const chip = node('span', 'user-image-missing');
+      chip.textContent = `Image, ${imageSizeText(image.bytes)} (too large to preview)`;
+      row.appendChild(chip);
+      continue;
+    }
+    const src = `data:${image.mediaType};base64,${image.data}`;
+    const img = document.createElement('img');
+    img.className = 'user-image';
+    img.alt = image.name || 'Pasted image';
+    img.title = label;
+    img.tabIndex = 0;
+    img.addEventListener('click', () => openImageLarge(src, label));
+    img.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') openImageLarge(src, label);
+    });
+    const load = () => { img.src = src; };
+    if ('IntersectionObserver' in window) {
+      const seen = new IntersectionObserver((entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        seen.disconnect();
+        load();
+      });
+      seen.observe(img);
+    } else {
+      load();
+    }
+    row.appendChild(img);
+  }
+  return row;
+}
+
 /** A collapsed card holding text that is quoted rather than written. */
 function quotedCard(name, text) {
   const card = makeCard(name, lineCount(text), { collapsed: true });
@@ -63,8 +129,16 @@ function addUserMessage(text, laneKey, parts = null, meta = {}) {
     return;
   }
   let first = true;
+  const hasText = parts.some((p) => p.kind === 'text');
+  const images = parts.filter((p) => p.kind === 'image');
   for (const part of parts) {
-    if (part.kind === 'text') {
+    if (part.kind === 'image') {
+      // One row for all of a message's pictures, where its first one is.
+      if (part !== images[0]) continue;
+      const turn = appendTurn(laneKey, imageRow(images));
+      if (main && first && !hasText) addMessageActions(turn, { role: 'user', text, ...meta });
+      first = false;
+    } else if (part.kind === 'text') {
       const turn = appendTurn(laneKey, userBubble(part.text));
       if (main && first) addMessageActions(turn, { role: 'user', text, ...meta });
       first = false;
