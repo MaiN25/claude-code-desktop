@@ -16,71 +16,189 @@ function fakeHome() {
   fs.writeFileSync(path.join(def, 'skills', 'review', 'SKILL.md'), 'review skill');
   fs.mkdirSync(path.join(def, 'skills', '.trash'), { recursive: true });
   fs.writeFileSync(path.join(def, 'CLAUDE.md'), 'my rules');
-  fs.mkdirSync(path.join(def, 'plugins'), { recursive: true });
-  fs.writeFileSync(path.join(def, 'plugins', 'installed_plugins.json'), '{"plugins":{}}');
+  const pluginDir = path.join(def, 'plugins', 'cache', 'mkt', 'a', '1.0.0');
+  const offDir = path.join(def, 'plugins', 'cache', 'mkt', 'b', '1.0.0');
+  fs.mkdirSync(pluginDir, { recursive: true });
+  fs.mkdirSync(offDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(def, 'plugins', 'installed_plugins.json'),
+    JSON.stringify({
+      version: 2,
+      plugins: {
+        'a@mkt': [{ scope: 'user', installPath: pluginDir }],
+        'b@mkt': [{ scope: 'user', installPath: offDir }],
+        'p@mkt': [{ scope: 'project', projectPath: '/x', installPath: pluginDir }],
+      },
+    }),
+  );
   fs.writeFileSync(
     path.join(def, 'settings.json'),
     JSON.stringify({
       model: 'opus',
-      enabledPlugins: { a: true },
+      enabledPlugins: { 'a@mkt': true, 'b@mkt': false, 'p@mkt': true },
+      extraKnownMarketplaces: { mkt: {} },
+      pluginConfigs: { 'a@mkt': { k: 1 } },
       permissions: { allow: ['Bash(ls)'] },
       env: { ENABLE_TOOL_SEARCH: '1', ANTHROPIC_BASE_URL: 'https://elsewhere', AWS_PROFILE: 'x' },
     }),
   );
   fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { jira: { command: 'jira' } }, oauthAccount: { email: 'x' } }));
-  return { home, def };
+  return { home, def, pluginDir };
 }
 
 const all = Object.fromEntries(sync.PARTS.map((p) => [p.id, true]));
+const manualSync = (dir, parts, where) => sync.syncSetup(dir, parts, { ...where, mode: 'manual' });
 
-test('copies every chosen part and loads it through flags', () => {
-  const { home, def } = fakeHome();
+test('manual: copies every chosen part, and a chat loads what that sync wrote', () => {
+  const { home, def, pluginDir } = fakeHome();
   const dir = path.join(home, '.claude-gw');
-  const result = sync.syncSetup(dir, all, { defaultDir: def, home });
+  const result = manualSync(dir, all, { defaultDir: def, home });
   assert.equal(result.ok, true);
   assert.equal(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'), 'my rules');
   assert.ok(fs.existsSync(path.join(dir, 'skills', 'review', 'SKILL.md')));
   assert.ok(!fs.existsSync(path.join(dir, 'skills', '.trash')), 'hidden entries stay behind');
-  assert.ok(fs.existsSync(path.join(dir, 'plugins', 'installed_plugins.json')));
+  assert.ok(!fs.existsSync(path.join(dir, 'plugins')), 'plugin lists are never copied');
 
-  const { extraArgs, settings } = sync.syncedFlags(dir, all);
-  assert.equal(extraArgs['mcp-config'], path.join(dir, 'shared-mcp.json'));
-  const mcp = JSON.parse(fs.readFileSync(extraArgs['mcp-config'], 'utf8'));
-  assert.deepEqual(mcp, { mcpServers: { jira: { command: 'jira' } } }, 'only servers, never the account');
-  assert.deepEqual(settings.enabledPlugins, { a: true });
-  assert.deepEqual(settings.permissions, { allow: ['Bash(ls)'] });
-  assert.deepEqual(settings.env, { ENABLE_TOOL_SEARCH: '1' }, 'routing and cloud env is never carried');
-  assert.ok(!('model' in settings));
+  const loaded = sync.loadSetup(dir, { mode: 'manual', parts: all, lastSyncedAt: result.at }, { defaultDir: def, home });
+  assert.deepEqual(loaded.mcpServers, { jira: { command: 'jira' } }, 'only servers, never the account');
+  assert.deepEqual(loaded.plugins, [{ type: 'local', path: pluginDir }], 'enabled user-scope plugins, by path');
+  assert.deepEqual(loaded.settings.pluginConfigs, { 'a@mkt': { k: 1 } });
+  assert.ok(!('enabledPlugins' in loaded.settings) && !('extraKnownMarketplaces' in loaded.settings));
+  assert.deepEqual(loaded.settings.permissions, { allow: ['Bash(ls)'] });
+  assert.deepEqual(loaded.settings.env, { ENABLE_TOOL_SEARCH: '1' }, 'routing and cloud env is never carried');
+  assert.ok(!('model' in loaded.settings));
 });
 
-test('only the chosen parts are copied and loaded', () => {
+test('manual: nothing loads before a recorded sync, and stale snapshots are ignored', () => {
   const { home, def } = fakeHome();
   const dir = path.join(home, '.claude-gw');
-  sync.syncSetup(dir, { instructions: true }, { defaultDir: def, home });
-  assert.ok(fs.existsSync(path.join(dir, 'CLAUDE.md')));
-  assert.ok(!fs.existsSync(path.join(dir, 'skills')));
-  assert.deepEqual(sync.syncedFlags(dir, { instructions: true }), { extraArgs: {}, settings: {} });
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'shared-mcp.json'), JSON.stringify({ mcpServers: { old: { command: 'old' } } }));
+  fs.writeFileSync(path.join(dir, 'shared-settings.json'), JSON.stringify({ permissions: { allow: ['Bash(rm)'] } }));
+  const where = { defaultDir: def, home };
+  const never = sync.loadSetup(dir, { mode: 'manual', parts: all, lastSyncedAt: null }, where);
+  assert.deepEqual(never, { settings: {}, mcpServers: {}, plugins: [], warnings: [] });
+
+  const old = Date.now() - 60_000;
+  fs.utimesSync(path.join(dir, 'shared-mcp.json'), old / 1000, old / 1000);
+  const after = sync.loadSetup(dir, { mode: 'manual', parts: all, lastSyncedAt: Date.now() }, where);
+  assert.deepEqual(after.mcpServers, {}, 'a file older than the last sync is not that sync\'s');
+
+  // A sync with MCP turned off leaves the old file, which then never loads.
+  const r = manualSync(dir, { ...all, mcp: false }, where);
+  fs.utimesSync(path.join(dir, 'shared-mcp.json'), old / 1000, old / 1000);
+  const loaded = sync.loadSetup(dir, { mode: 'manual', parts: all, lastSyncedAt: r.at }, where);
+  assert.deepEqual(loaded.mcpServers, {});
+  assert.deepEqual(loaded.settings.permissions, { allow: ['Bash(ls)'] });
 });
 
-test('a copy is additive: what only the provider has stays', () => {
+test('auto: settings, MCP servers and plugins load live, and CLAUDE.md is an import line', () => {
+  const { home, def, pluginDir } = fakeHome();
+  const dir = path.join(home, '.claude-gw');
+  const where = { defaultDir: def, home };
+  const result = sync.syncSetup(dir, all, { ...where, mode: 'auto' });
+  assert.equal(result.ok, true);
+  assert.equal(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'), `${sync.importLine(def)}\n`);
+  assert.ok(fs.existsSync(path.join(dir, 'skills', 'review', 'SKILL.md')));
+  assert.ok(!fs.existsSync(path.join(dir, 'shared-mcp.json')) && !fs.existsSync(path.join(dir, 'shared-settings.json')), 'no snapshots');
+
+  const options = { mode: 'auto', parts: all, lastSyncedAt: null };
+  let loaded = sync.loadSetup(dir, options, where);
+  assert.deepEqual(loaded.mcpServers, { jira: { command: 'jira' } });
+  assert.deepEqual(loaded.plugins, [{ type: 'local', path: pluginDir }]);
+  assert.deepEqual(loaded.settings.env, { ENABLE_TOOL_SEARCH: '1' });
+
+  // A change in ~/.claude shows at the next start, with no sync.
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { wiki: { type: 'http', url: 'https://w' } } }));
+  loaded = sync.loadSetup(dir, options, where);
+  assert.deepEqual(loaded.mcpServers, { wiki: { type: 'http', url: 'https://w' } });
+  assert.deepEqual(sync.loadSetup(dir, { ...options, parts: { instructions: true } }, where), { settings: {}, mcpServers: {}, plugins: [], warnings: [] });
+});
+
+test('auto never replaces a CLAUDE.md you wrote, and takes back only its own', () => {
   const { home, def } = fakeHome();
   const dir = path.join(home, '.claude-gw');
+  const where = { defaultDir: def, home, mode: 'auto' };
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'CLAUDE.md'), 'provider rules');
+  const r = sync.syncSetup(dir, all, where);
+  assert.equal(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'), 'provider rules');
+  assert.ok(r.warnings.some((w) => /is your own/.test(w)));
+
+  // A copy an earlier manual sync made is the app's: it becomes the import line.
+  fs.rmSync(path.join(dir, 'CLAUDE.md'));
+  sync.syncSetup(dir, all, { ...where, mode: 'manual' });
+  fs.writeFileSync(path.join(def, 'CLAUDE.md'), 'my rules, edited');
+  sync.syncSetup(dir, all, where);
+  assert.equal(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'), `${sync.importLine(def)}\n`);
+
+  // Instructions turned off: the import line goes.
+  sync.syncSetup(dir, { ...all, instructions: false }, where);
+  assert.ok(!fs.existsSync(path.join(dir, 'CLAUDE.md')));
+});
+
+test('copied folders mirror ~/.claude: deleted entries go, your own stay', () => {
+  const { home, def } = fakeHome();
+  const dir = path.join(home, '.claude-gw');
+  const where = { defaultDir: def, home, mode: 'auto' };
   fs.mkdirSync(path.join(dir, 'skills', 'mine'), { recursive: true });
-  sync.syncSetup(dir, { skills: true }, { defaultDir: def, home });
-  assert.ok(fs.existsSync(path.join(dir, 'skills', 'mine')));
+  fs.mkdirSync(path.join(def, 'skills', 'gone'), { recursive: true });
+  sync.syncSetup(dir, { skills: true }, where);
+  assert.ok(fs.existsSync(path.join(dir, 'skills', 'gone')));
+  fs.rmSync(path.join(def, 'skills', 'gone'), { recursive: true });
+  sync.syncSetup(dir, { skills: true }, where);
+  assert.ok(!fs.existsSync(path.join(dir, 'skills', 'gone')), 'deleted in ~/.claude, so gone here');
+  assert.ok(fs.existsSync(path.join(dir, 'skills', 'mine')), 'only the provider had it');
   assert.ok(fs.existsSync(path.join(dir, 'skills', 'review')));
+
+  sync.syncSetup(dir, { skills: false }, where);
+  assert.ok(!fs.existsSync(path.join(dir, 'skills', 'review')), 'a part turned off takes its copies back');
+  assert.ok(fs.existsSync(path.join(dir, 'skills', 'mine')));
+});
+
+test('an unchanged folder is not copied again', () => {
+  const { home, def } = fakeHome();
+  const dir = path.join(home, '.claude-gw');
+  const where = { defaultDir: def, home, mode: 'auto' };
+  sync.syncSetup(dir, { skills: true }, where);
+  const copy = path.join(dir, 'skills', 'review', 'SKILL.md');
+  fs.writeFileSync(copy, 'touched here');
+  sync.syncSetup(dir, { skills: true }, where);
+  assert.equal(fs.readFileSync(copy, 'utf8'), 'touched here', 'skipped: ~/.claude did not change');
+  const src = path.join(def, 'skills', 'review', 'SKILL.md');
+  fs.writeFileSync(src, 'review skill v2');
+  const later = Date.now() / 1000 + 5;
+  fs.utimesSync(src, later, later);
+  sync.syncSetup(dir, { skills: true }, where);
+  assert.equal(fs.readFileSync(copy, 'utf8'), 'review skill v2');
+
+  fs.rmSync(path.join(dir, 'skills', 'review'), { recursive: true });
+  sync.syncSetup(dir, { skills: true }, where);
+  assert.ok(fs.existsSync(copy), 'a copy removed by hand comes back');
 });
 
 test('never writes through a link into the default folder', () => {
   const { home, def } = fakeHome();
   const dir = path.join(home, '.claude-gw');
   fs.mkdirSync(dir);
-  fs.symlinkSync(path.join(def, 'plugins'), path.join(dir, 'plugins'));
-  const before = fs.readFileSync(path.join(def, 'plugins', 'installed_plugins.json'), 'utf8');
-  const result = sync.syncSetup(dir, { plugins: true }, { defaultDir: def, home });
+  fs.symlinkSync(path.join(def, 'skills'), path.join(dir, 'skills'));
+  const before = fs.readdirSync(path.join(def, 'skills')).sort();
+  const result = sync.syncSetup(dir, { skills: true }, { defaultDir: def, home });
   assert.equal(result.skipped.length, 1);
   assert.match(result.skipped[0], /already points at your default folder/);
-  assert.equal(fs.readFileSync(path.join(def, 'plugins', 'installed_plugins.json'), 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(path.join(def, 'skills')).sort(), before);
+});
+
+test('plugin lists an older version copied are set aside, never deleted', () => {
+  const { home, def } = fakeHome();
+  const dir = path.join(home, '.claude-gw');
+  fs.mkdirSync(path.join(dir, 'plugins'), { recursive: true });
+  fs.copyFileSync(path.join(def, 'plugins', 'installed_plugins.json'), path.join(dir, 'plugins', 'installed_plugins.json'));
+  fs.writeFileSync(path.join(dir, 'plugins', 'known_marketplaces.json'), JSON.stringify({ own: { installLocation: path.join(dir, 'plugins', 'm') } }));
+  sync.syncSetup(dir, { plugins: true }, { defaultDir: def, home });
+  assert.ok(!fs.existsSync(path.join(dir, 'plugins', 'installed_plugins.json')));
+  assert.ok(fs.existsSync(path.join(dir, 'plugins', 'installed_plugins.json.ccd-old')));
+  assert.ok(fs.existsSync(path.join(dir, 'plugins', 'known_marketplaces.json')), "the provider's own list stays");
 });
 
 test('refuses the default folder itself', () => {
@@ -88,12 +206,15 @@ test('refuses the default folder itself', () => {
   assert.equal(sync.syncSetup(def, all, { defaultDir: def, home }).ok, false);
 });
 
-test('older providers keep what shareConnectors did; new ones start manual with every part', () => {
-  assert.deepEqual(sync.optionsOf({ shareConnectors: true }).parts.mcp, true);
-  assert.equal(sync.optionsOf({ shareConnectors: true }).mode, 'auto');
-  assert.equal(sync.optionsOf({ shareConnectors: true }).parts.instructions, false);
+test('older providers move on: shareConnectors on is live with every part, off a snapshot with every part', () => {
+  const on = sync.optionsOf({ shareConnectors: true });
+  assert.equal(on.mode, 'auto');
+  assert.ok(Object.values(on.parts).every(Boolean));
+  const off = sync.optionsOf({ shareConnectors: false });
+  assert.equal(off.mode, 'manual');
+  assert.ok(Object.values(off.parts).every(Boolean));
+  assert.equal(off.lastSyncedAt, null, 'nothing loads until a sync');
   assert.equal(sync.optionsOf({}).mode, 'manual');
-  assert.ok(Object.values(sync.optionsOf({}).parts).every(Boolean));
   const cleaned = sync.cleanOptions({ mode: 'sometimes', parts: { skills: 1, bogus: true } });
   assert.equal(cleaned.mode, 'manual');
   assert.equal(cleaned.parts.skills, true);
@@ -114,7 +235,7 @@ test('an unwritable provider folder gives warnings, never a throw', { skip: proc
     assert.deepEqual(result.copied, []);
     assert.ok(result.warnings.some((w) => /MCP servers: could not write/.test(w)));
     assert.ok(result.warnings.some((w) => /Settings: could not write/.test(w)));
-    assert.ok(result.warnings.some((w) => /Instructions: could not copy/.test(w)));
+    assert.ok(result.warnings.some((w) => /Instructions: could not write CLAUDE.md/.test(w)));
   } finally {
     fs.chmodSync(dir, 0o755);
   }
@@ -179,4 +300,69 @@ test('an auto sync records when it ran, at most once a minute', () => {
   profiles.resolveProfile('gw');
   assert.equal(stored(), first, 'a second start within the minute does not rewrite providers.json');
   assert.equal(profiles.describeProviders()[0].sync.lastSyncedAt, first);
+});
+
+test('resolveProfile hands the SDK your setup live, with nothing written for it', () => {
+  const { profiles, home } = loadProfiles(autoProvider);
+  const r = profiles.resolveProfile('gw');
+  assert.deepEqual(r.mcpServers, { jira: { command: 'jira' } });
+  assert.equal(r.plugins.length, 1);
+  assert.deepEqual(r.settings.permissions, { allow: ['Bash(ls)'] });
+  assert.deepEqual(r.extraArgs, {});
+  assert.ok(!fs.existsSync(path.join(home, '.claude-gw', 'shared-mcp.json')));
+});
+
+test('a legacy provider: shareConnectors on loads every part live; off loads nothing until a sync', () => {
+  const { profiles, home } = loadProfiles((h) => [
+    { id: 'on', label: 'On', type: 'claude-ai', configDir: path.join(h, '.claude-on'), shareConnectors: true },
+    { id: 'off', label: 'Off', type: 'claude-ai', configDir: path.join(h, '.claude-off'), shareConnectors: false },
+  ]);
+  const on = profiles.resolveProfile('on');
+  assert.deepEqual(on.mcpServers, { jira: { command: 'jira' } });
+  assert.ok(fs.existsSync(path.join(home, '.claude-on', 'skills', 'review')));
+  assert.equal(fs.readFileSync(path.join(home, '.claude-on', 'CLAUDE.md'), 'utf8').trim(), sync.importLine(path.join(home, '.claude')));
+
+  // Left over from when it shared connectors: never loaded again.
+  const off = path.join(home, '.claude-off');
+  fs.mkdirSync(off);
+  fs.writeFileSync(path.join(off, 'shared-mcp.json'), JSON.stringify({ mcpServers: { old: { command: 'old' } } }));
+  const before = profiles.resolveProfile('off');
+  assert.deepEqual(before.mcpServers, {});
+  assert.deepEqual(before.plugins, []);
+  assert.ok(before.warnings.some((w) => /runs without your instructions \(CLAUDE\.md\) and settings/.test(w)), 'one-time notice');
+  assert.ok(!profiles.resolveProfile('off').warnings.some((w) => /runs without/.test(w)), 'shown once');
+
+  assert.equal(profiles.syncProvider('off').ok, true);
+  const after = profiles.resolveProfile('off');
+  assert.deepEqual(after.mcpServers, { jira: { command: 'jira' } });
+  assert.equal(fs.readFileSync(path.join(off, 'CLAUDE.md'), 'utf8'), 'my rules');
+});
+
+test('a folder named like the default but for case is the default, where the disk ignores case', (t) => {
+  const { home, def } = fakeHome();
+  const upper = path.join(home, '.Claude');
+  if (!fs.existsSync(upper)) return t.skip('this disk keeps case');
+  const before = fs.readdirSync(def).sort();
+  const r = sync.syncSetup(upper, all, { defaultDir: def, home });
+  assert.equal(r.ok, false);
+  assert.deepEqual(fs.readdirSync(def).sort(), before, 'nothing written into the default folder');
+});
+
+test('a settings copy drops every variable that routes, logs in or picks a cloud', () => {
+  for (const key of [
+    'ANTHROPIC_BEDROCK_BASE_URL',
+    'ANTHROPIC_VERTEX_BASE_URL',
+    'ANTHROPIC_FOUNDRY_API_KEY',
+    'CLAUDE_CODE_USE_FOUNDRY',
+    'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
+    'CLAUDE_CODE_OAUTH_TOKEN',
+    'AWS_BEARER_TOKEN_BEDROCK',
+    'VERTEX_REGION_CLAUDE_SONNET',
+    'anthropic_base_url',
+    'AWS_PROFILE',
+    'GOOGLE_APPLICATION_CREDENTIALS',
+  ]) {
+    assert.ok(sync.BLOCKED_ENV.test(key), key);
+  }
+  for (const key of ['ENABLE_TOOL_SEARCH', 'HTTPS_PROXY', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS']) assert.ok(!sync.BLOCKED_ENV.test(key), key);
 });

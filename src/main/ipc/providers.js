@@ -79,10 +79,8 @@ function register({ send, window }) {
     const provider = profiles.getProvider(id);
     if (!provider) return { ok: false, error: `Unknown provider "${id}".` };
     const dir = profiles.configDirOf(provider);
-    // Windows has no `claude` on PATH unless the CLI was installed separately;
-    // the copy bundled with the app does the same sign-in.
-    const exe = process.platform === 'win32' ? claudeBinary() || 'claude' : 'claude';
-    const command = platform.openSignInTerminal({ configDir: dir, isDefault: dir === profiles.DEFAULT_CONFIG_DIR, exe });
+    const exe = platform.signInExe({ bundled: claudeBinary });
+    const command = platform.openSignInTerminal({ configDir: dir, isDefault: platform.samePath(dir, profiles.DEFAULT_CONFIG_DIR), exe });
     return { ok: true, command };
   });
 }
