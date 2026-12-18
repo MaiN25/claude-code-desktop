@@ -69,6 +69,8 @@ async function runAppCommand({ action, args }) {
       return openProviders(state.profileId);
     case 'permissions':
       return openPermissions();
+    case 'claude-settings':
+      return openClaudeSettings();
     default:
       return undefined;
   }

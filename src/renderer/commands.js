@@ -19,6 +19,7 @@
   const APP_COMMANDS = [
     { name: 'clear', aliases: ['reset', 'new'], description: 'Start a new chat', action: 'new-chat' },
     { name: 'compact', description: 'Compact the chat, keeping goals, decisions and open tasks', action: 'compact' },
+    { name: 'config', aliases: ['settings'], description: 'Change Claude Code settings', action: 'claude-settings' },
     { name: 'context', description: 'Show what fills the context, in the info panel', action: 'context' },
     { name: 'cost', description: 'Show spend, in the info panel', action: 'spend' },
     { name: 'login', description: 'Sign in, or add or switch a provider', action: 'providers' },
