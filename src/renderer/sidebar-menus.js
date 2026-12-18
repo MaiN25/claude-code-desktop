@@ -130,7 +130,7 @@ function sessionMenuItems(session) {
     { label: archived ? 'Unarchive chat' : 'Archive chat', action: () => setArchived([key], !archived) },
     { label: 'Archive and compress…', action: () => markDone([session]) },
     { label: session.aiSummary ? 'Refresh summary' : 'Summarize chat', action: () => summarizeChatFromMenu(session) },
-    { label: 'Generate artifact…', action: () => generateArtifact(session) },
+    { label: 'Make a shareable page…', action: () => generateArtifact(session) },
     { label: 'Rename chat…', action: () => renameChatFromMenu(session) },
     { label: 'Delete chat…', danger: true, action: () => deleteChatFromMenu(session) },
   ];

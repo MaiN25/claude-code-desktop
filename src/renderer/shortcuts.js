@@ -28,7 +28,7 @@
     { id: 'compact', label: 'Compact chat', group: 'Chats', default: '' },
     { id: 'focus-input', label: 'Go to message box', group: 'Chats', default: '' },
     { id: 'search-chats', label: 'Search chats', group: 'Chats', default: 'CmdOrCtrl+K' },
-    { id: 'toggle-sidebar', label: 'Show or hide sidebar', group: 'View', default: 'CmdOrCtrl+B' },
+    { id: 'toggle-sidebar', label: 'Show or hide the sidebar', group: 'View', default: 'CmdOrCtrl+B' },
     { id: 'toggle-panel', label: 'Show or hide the info panel', group: 'View', default: 'CmdOrCtrl+I' },
     { id: 'toggle-theme', label: 'Switch dark and light', group: 'View', default: 'CmdOrCtrl+Shift+L' },
     { id: 'follow-system-theme', label: 'Follow system appearance', group: 'View', default: '' },
