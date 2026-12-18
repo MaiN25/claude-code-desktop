@@ -180,7 +180,7 @@ function saveProvider(input) {
   // Saved as ~/.claude when it is that folder by another name, so plain comparisons elsewhere hold.
   existing.configDir = isDefaultDir(dir) ? DEFAULT_CONFIG_DIR : dir;
   // A save that says nothing about syncing keeps the choices it had.
-  existing.sync = input.sync ? setupSync.cleanOptions(input.sync, setupSync.optionsOf(existing)) : setupSync.optionsOf(existing);
+  existing.sync = input.sync ? setupSync.cleanOptions(input.sync, setupSync.optionsOf(existing).lastSyncedAt) : setupSync.optionsOf(existing);
   delete existing.shareConnectors;
   existing.keychainItem = String(input.keychainItem || '').trim();
   const fields = {};

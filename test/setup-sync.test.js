@@ -364,7 +364,7 @@ test('a settings copy drops every variable that routes, logs in or picks a cloud
     'AWS_PROFILE',
     'GOOGLE_APPLICATION_CREDENTIALS',
   ]) {
-    assert.ok(sync.BLOCKED_ENV.test(key), key);
+    assert.ok(sync.blockedEnv(key), key);
   }
-  for (const key of ['ENABLE_TOOL_SEARCH', 'HTTPS_PROXY', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS']) assert.ok(!sync.BLOCKED_ENV.test(key), key);
+  for (const key of ['ENABLE_TOOL_SEARCH', 'HTTPS_PROXY', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS']) assert.ok(!sync.blockedEnv(key), key);
 });

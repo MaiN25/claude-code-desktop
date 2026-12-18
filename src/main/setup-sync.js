@@ -19,10 +19,10 @@
  *    Sync now, the menu), and a chat loads only what the last recorded sync
  *    wrote.
  *
- * Copied folders mirror ~/.claude: an entry the app copied before and you
- * have since deleted goes from the provider too. An entry only the provider
- * has is never touched. Plugins are never copied: their installed copies are
- * loaded from ~/.claude/plugins by path, read only.
+ * Copied folders mirror ~/.claude (folder-mirror.js): an entry the app
+ * copied before and you have since deleted goes from the provider too. An
+ * entry only the provider has is never touched. Plugins are never copied:
+ * their installed copies are loaded from ~/.claude/plugins by path, read only.
  *
  * Never carried over: credentials, the account file, history, live sessions,
  * the model, and any env variable that routes requests or picks a provider.
@@ -32,11 +32,11 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { readJson, writeJson } = require('./json-file');
 const { isInside } = require('./platform');
 const { ROUTING_ENV } = require('./provider-routing');
+const { signatureOf, stillThere, mirrorDir } = require('./folder-mirror');
 
 /** The parts of a setup, in the order the provider editor lists them. */
 const PARTS = [
@@ -66,8 +66,8 @@ const SETTINGS_KEYS = {
   settings: ['permissions', 'hooks', 'statusLine', 'outputStyle', 'env', 'attribution', 'includeCoAuthoredBy'],
 };
 
-/** env variables never carried over in settings: the routing ones, and any cloud credentials. */
-const BLOCKED_ENV = { test: (key) => ROUTING_ENV.test(key) || /^(AWS_|GOOGLE_|VERTEX_)/i.test(key) };
+/** Whether an env variable is never carried over in settings: the routing ones, and any cloud credentials. */
+const blockedEnv = (key) => ROUTING_ENV.test(key) || /^(AWS_|GOOGLE_|VERTEX_)/i.test(key);
 
 /** Snapshot files a manual sync writes into the provider's folder. */
 const MCP_FILE = 'shared-mcp.json';
@@ -80,43 +80,33 @@ const OLD_PLUGIN_LISTS = ['installed_plugins.json', 'known_marketplaces.json'];
 /** A snapshot file counts as the last sync's when written at most this long before it was recorded. */
 const CLOCK_SLACK_MS = 2000;
 
-const allParts = (on) => Object.fromEntries(PARTS.map((p) => [p.id, on]));
 const labelOf = (id) => PARTS.find((p) => p.id === id).label;
 const hash = (text) => crypto.createHash('sha256').update(text).digest('hex');
+
+/**
+ * Sync choices, cleaned: known parts and modes only. From the editor, with
+ * the time of the provider's last sync, or as stored.
+ * @returns {{ mode: 'manual'|'auto', parts: Record<string, boolean>, lastSyncedAt: number|null }}
+ */
+function cleanOptions(input, lastSyncedAt) {
+  return {
+    mode: MODES.includes(input.mode) ? input.mode : 'manual',
+    parts: Object.fromEntries(PARTS.map((p) => [p.id, Boolean(input.parts?.[p.id])])),
+    lastSyncedAt: lastSyncedAt || null,
+  };
+}
 
 /**
  * A provider's sync choices. Providers saved before parts existed had one
  * switch, `shareConnectors`: on, they move to live loading of every part; set
  * off, to snapshots of every part, loaded only once you sync.
- * @returns {{ mode: 'manual'|'auto', parts: Record<string, boolean>, lastSyncedAt: number|null }}
  */
-function optionsOf(provider = {}) {
-  const sync = provider.sync;
-  if (sync && typeof sync === 'object') {
-    const parts = allParts(false);
-    for (const p of PARTS) parts[p.id] = Boolean(sync.parts?.[p.id]);
-    return { mode: MODES.includes(sync.mode) ? sync.mode : 'manual', parts, lastSyncedAt: sync.lastSyncedAt || null };
-  }
-  if (provider.shareConnectors) return { mode: 'auto', parts: allParts(true), lastSyncedAt: null };
-  return { mode: 'manual', parts: allParts(true), lastSyncedAt: null };
+function optionsOf(provider) {
+  const { sync } = provider;
+  if (sync && typeof sync === 'object') return cleanOptions(sync, sync.lastSyncedAt);
+  const every = Object.fromEntries(PARTS.map((p) => [p.id, true]));
+  return { mode: provider.shareConnectors ? 'auto' : 'manual', parts: every, lastSyncedAt: null };
 }
-
-/** Sync choices from the editor, cleaned: known parts and modes only. */
-function cleanOptions(input = {}, previous = {}) {
-  const parts = allParts(false);
-  for (const p of PARTS) parts[p.id] = Boolean(input.parts?.[p.id]);
-  return {
-    mode: MODES.includes(input.mode) ? input.mode : 'manual',
-    parts,
-    lastSyncedAt: previous.lastSyncedAt || null,
-  };
-}
-
-/**
- * True when writing `target` would write inside `root`: through a link, or
- * by a name that differs only in case on macOS and Windows (`~/.Claude`).
- */
-const landsIn = (target, root) => isInside(target, root);
 
 /** The line a provider's CLAUDE.md holds to read yours live. Forward slashes: Claude Code reads imports that way everywhere. */
 const importLine = (defaultDir) => `@${path.join(defaultDir, 'CLAUDE.md').split(path.sep).join('/')}`;
@@ -137,7 +127,7 @@ function pickSettings(source, parts) {
     for (const key of keys) if (key in source) out[key] = source[key];
   }
   if (out.env && typeof out.env === 'object') {
-    out.env = Object.fromEntries(Object.entries(out.env).filter(([k]) => !BLOCKED_ENV.test(k)));
+    out.env = Object.fromEntries(Object.entries(out.env).filter(([k]) => !blockedEnv(k)));
     if (!Object.keys(out.env).length) delete out.env;
   }
   return out;
@@ -176,55 +166,10 @@ function enabledPlugins(defaultDir) {
 
 /* --------------------------------- copying -------------------------------- */
 
+/** `.ccd-sync.json`: the CLAUDE.md hash, and each folder's copied names and source signature, from the last sync. */
 function readManifest(configDir) {
   const m = readJson(path.join(configDir, MANIFEST_FILE), null);
   return m && typeof m === 'object' ? { entries: {}, signatures: {}, ...m } : { entries: {}, signatures: {} };
-}
-
-/** A plain entry name, never a path: the manifest sits in a folder other tools write to. */
-const plainName = (name) => typeof name === 'string' && name && name === path.basename(name) && name !== '.' && name !== '..';
-
-/** Names, sizes and times of everything under a folder: changes when anything in it does. */
-function signatureOf(dir) {
-  const lines = [];
-  const walk = (at, rel, depth) => {
-    let names;
-    try {
-      names = fs.readdirSync(at).sort();
-    } catch {
-      return;
-    }
-    for (const name of names) {
-      if (!rel && name.startsWith('.')) continue;
-      const full = path.join(at, name);
-      let st;
-      try {
-        st = fs.statSync(full);
-      } catch {
-        continue;
-      }
-      const r = rel ? `${rel}/${name}` : name;
-      lines.push(`${r}:${st.isDirectory() ? 'd' : st.size}:${Math.round(st.mtimeMs)}`);
-      if (st.isDirectory() && depth < 12) walk(full, r, depth + 1);
-    }
-  };
-  walk(dir, '', 0);
-  return hash(lines.join('\n'));
-}
-
-/**
- * Make `dst` hold `src`'s top-level entries: copy each, and remove the ones
- * the app copied before (`previous`) that `src` no longer has. Hidden
- * top-level entries (.trash) stay behind. Returns the names now copied.
- */
-function mirrorDir(src, dst, previous) {
-  const names = fs.existsSync(src) ? fs.readdirSync(src).filter((n) => !n.startsWith('.')) : [];
-  for (const name of previous) {
-    if (plainName(name) && !names.includes(name)) fs.rmSync(path.join(dst, name), { recursive: true, force: true });
-  }
-  if (names.length) fs.mkdirSync(dst, { recursive: true });
-  for (const name of names) fs.cpSync(path.join(src, name), path.join(dst, name), { recursive: true, force: true });
-  return names;
 }
 
 /**
@@ -269,9 +214,9 @@ function placeInstructions(configDir, defaultDir, { mode, on }, manifest, result
 /** Plugin lists an older version copied into the provider: they let its CLI write into ~/.claude/plugins. Set aside, never deleted. */
 function setAsideOldPluginLists(configDir, defaultDir, result) {
   const dir = path.join(configDir, 'plugins');
-  if (!fs.existsSync(dir) || landsIn(dir, defaultDir)) return;
+  if (!fs.existsSync(dir) || isInside(dir, defaultDir)) return;
   const pointsIn = (value) =>
-    typeof value === 'string' ? path.isAbsolute(value) && landsIn(value, defaultDir) : value && typeof value === 'object' && Object.values(value).some(pointsIn);
+    typeof value === 'string' ? path.isAbsolute(value) && isInside(value, defaultDir) : value && typeof value === 'object' && Object.values(value).some(pointsIn);
   for (const name of OLD_PLUGIN_LISTS) {
     const file = path.join(dir, name);
     const list = readJson(file, null);
@@ -286,6 +231,78 @@ function setAsideOldPluginLists(configDir, defaultDir, result) {
 }
 
 /**
+ * Mirror one part's folder (skills, agents, …) into the provider's folder,
+ * skipping it when its source is unchanged since the last sync and every
+ * entry copied then is still there. A part turned off mirrors nothing, so
+ * what the app copied for it goes.
+ */
+function mirrorPart(part, configDir, defaultDir, on, manifest, result, fail) {
+  const rel = FOLDERS[part];
+  const src = path.join(defaultDir, rel);
+  const dst = path.join(configDir, rel);
+  const previous = Array.isArray(manifest.entries[part]) ? manifest.entries[part] : [];
+  if (!on && !previous.length) return;
+  if (isInside(dst, defaultDir)) {
+    if (on) result.skipped.push(`${labelOf(part)}: ${rel} already points at your default folder`);
+    return;
+  }
+  const sig = on ? signatureOf(src) : null;
+  if (sig && sig === manifest.signatures[part] && stillThere(dst, previous)) {
+    if (previous.length) result.copied.push(labelOf(part));
+    return;
+  }
+  try {
+    const names = mirrorDir(on ? src : path.join(configDir, '.ccd-none'), dst, previous);
+    manifest.entries[part] = names;
+    if (sig) manifest.signatures[part] = sig;
+    else delete manifest.signatures[part];
+    if (names.length) result.copied.push(labelOf(part));
+  } catch (err) {
+    fail(`${labelOf(part)}: could not copy ${rel} (${err.message})`);
+  }
+}
+
+/** A manual sync's snapshots of your MCP servers and settings. Mode 600: env, hooks and server entries can carry tokens. */
+function writeSnapshots(configDir, defaultDir, home, parts, result, fail) {
+  if (parts.mcp) {
+    const servers = mcpServersOf(home);
+    if (servers) {
+      try {
+        writeJson(path.join(configDir, MCP_FILE), { mcpServers: servers }, { mode: 0o600, indent: 2 });
+        result.copied.push(labelOf('mcp'));
+      } catch (err) {
+        fail(`${labelOf('mcp')}: could not write ${MCP_FILE} (${err.message})`);
+      }
+    } else {
+      result.warnings.push('MCP servers: could not read ~/.claude.json.');
+    }
+  }
+  if (!parts.settings && !parts.plugins) return;
+  const snapshot = settingsSnapshot(defaultDir, parts);
+  if (snapshot) {
+    try {
+      writeJson(path.join(configDir, SETTINGS_FILE), snapshot, { mode: 0o600, indent: 2 });
+      if (parts.settings) result.copied.push(labelOf('settings'));
+    } catch (err) {
+      fail(`${labelOf('settings')}: could not write ${SETTINGS_FILE} (${err.message})`);
+    }
+  } else if (parts.settings) {
+    result.warnings.push('Settings: could not read ~/.claude/settings.json.');
+  }
+}
+
+/** The parts loaded live, never written: listed as synced, but not counted when deciding whether the sync worked. */
+function liveParts(defaultDir, parts, mode) {
+  const live = [];
+  if (parts.plugins && enabledPlugins(defaultDir).length) live.push(labelOf('plugins'));
+  if (mode !== 'manual') {
+    if (parts.mcp) live.push(labelOf('mcp'));
+    if (parts.settings) live.push(labelOf('settings'));
+  }
+  return live;
+}
+
+/**
  * Bring the chosen parts of the default setup into `configDir`. In `auto`
  * mode this places the CLAUDE.md import line and mirrors the copied folders
  * (skipping any whose source has not changed); in `manual` mode it also
@@ -295,12 +312,12 @@ function setAsideOldPluginLists(configDir, defaultDir, result) {
  * that was tried failed.
  * @param {string} configDir the provider's own config folder
  * @param {Record<string, boolean>} parts which parts to bring
- * @param {{ defaultDir?: string, home?: string, mode?: 'manual'|'auto' }} [where]
+ * @param {{ defaultDir: string, home: string, mode?: 'manual'|'auto' }} where
  * @returns {{ ok: boolean, copied: string[], skipped: string[], warnings: string[], at: number }}
  */
-function syncSetup(configDir, parts, { defaultDir = path.join(os.homedir(), '.claude'), home = os.homedir(), mode = 'manual' } = {}) {
+function syncSetup(configDir, parts, { defaultDir, home, mode = 'manual' }) {
   const result = { ok: true, copied: [], skipped: [], warnings: [], at: Date.now() };
-  if (!configDir || landsIn(configDir, defaultDir) || landsIn(defaultDir, configDir)) {
+  if (!configDir || isInside(configDir, defaultDir) || isInside(defaultDir, configDir)) {
     return { ...result, ok: false, warnings: ['This provider uses your default folder, so there is nothing to sync.'] };
   }
   try {
@@ -320,71 +337,10 @@ function syncSetup(configDir, parts, { defaultDir = path.join(os.homedir(), '.cl
   } catch (err) {
     fail(`${labelOf('instructions')}: could not write CLAUDE.md (${err.message})`);
   }
-
-  for (const [part, rel] of Object.entries(FOLDERS)) {
-    const src = path.join(defaultDir, rel);
-    const dst = path.join(configDir, rel);
-    const previous = Array.isArray(manifest.entries[part]) ? manifest.entries[part] : [];
-    if (!parts[part] && !previous.length) continue;
-    if (landsIn(dst, defaultDir)) {
-      if (parts[part]) result.skipped.push(`${labelOf(part)}: ${rel} already points at your default folder`);
-      continue;
-    }
-    const sig = parts[part] ? signatureOf(src) : null;
-    const intact = previous.every((n) => !plainName(n) || fs.existsSync(path.join(dst, n)));
-    if (sig && sig === manifest.signatures[part] && intact) {
-      if (previous.length) result.copied.push(labelOf(part));
-      continue;
-    }
-    try {
-      // A part turned off mirrors nothing: what the app copied for it goes.
-      const names = mirrorDir(parts[part] ? src : path.join(configDir, '.ccd-none'), dst, previous);
-      manifest.entries[part] = names;
-      if (sig) manifest.signatures[part] = sig;
-      else delete manifest.signatures[part];
-      if (names.length) result.copied.push(labelOf(part));
-    } catch (err) {
-      fail(`${labelOf(part)}: could not copy ${rel} (${err.message})`);
-    }
-  }
-
+  for (const part of Object.keys(FOLDERS)) mirrorPart(part, configDir, defaultDir, Boolean(parts[part]), manifest, result, fail);
   setAsideOldPluginLists(configDir, defaultDir, result);
-  // Loaded live, never written: listed as synced, but not counted when deciding whether the sync worked.
-  const live = [];
-  if (parts.plugins && enabledPlugins(defaultDir).length) live.push(labelOf('plugins'));
-
-  if (mode === 'manual') {
-    if (parts.mcp) {
-      const servers = mcpServersOf(home);
-      if (servers) {
-        try {
-          writeJson(path.join(configDir, MCP_FILE), { mcpServers: servers }, { mode: 0o600, indent: 2 });
-          result.copied.push(labelOf('mcp'));
-        } catch (err) {
-          fail(`${labelOf('mcp')}: could not write ${MCP_FILE} (${err.message})`);
-        }
-      } else {
-        result.warnings.push('MCP servers: could not read ~/.claude.json.');
-      }
-    }
-    if (parts.settings || parts.plugins) {
-      const snapshot = settingsSnapshot(defaultDir, parts);
-      if (snapshot) {
-        try {
-          // Mode 600: env and hooks can carry tokens.
-          writeJson(path.join(configDir, SETTINGS_FILE), snapshot, { mode: 0o600, indent: 2 });
-          if (parts.settings) result.copied.push(labelOf('settings'));
-        } catch (err) {
-          fail(`${labelOf('settings')}: could not write ${SETTINGS_FILE} (${err.message})`);
-        }
-      } else if (parts.settings) {
-        result.warnings.push('Settings: could not read ~/.claude/settings.json.');
-      }
-    }
-  } else {
-    if (parts.mcp) live.push(labelOf('mcp'));
-    if (parts.settings) live.push(labelOf('settings'));
-  }
+  const live = liveParts(defaultDir, parts, mode);
+  if (mode === 'manual') writeSnapshots(configDir, defaultDir, home, parts, result, fail);
 
   try {
     writeJson(path.join(configDir, MANIFEST_FILE), manifest, { indent: 2 });
@@ -417,7 +373,7 @@ function freshSnapshot(configDir, file, lastSyncedAt) {
  * @param {{ mode: string, parts: Record<string, boolean>, lastSyncedAt: number|null }} options
  * @returns {{ settings: object, mcpServers: object, plugins: { type: 'local', path: string }[], warnings: string[] }}
  */
-function loadSetup(configDir, { mode, parts, lastSyncedAt }, { defaultDir = path.join(os.homedir(), '.claude'), home = os.homedir() } = {}) {
+function loadSetup(configDir, { mode, parts, lastSyncedAt }, { defaultDir, home }) {
   const out = { settings: {}, mcpServers: {}, plugins: [], warnings: [] };
   if (mode === 'auto') {
     if (parts.settings || parts.plugins) out.settings = settingsSnapshot(defaultDir, parts) || {};
@@ -464,7 +420,6 @@ function describeResult(name, result) {
 
 module.exports = {
   PARTS,
-  MODES,
   optionsOf,
   cleanOptions,
   syncSetup,
@@ -473,5 +428,5 @@ module.exports = {
   enabledPlugins,
   importLine,
   describeResult,
-  BLOCKED_ENV,
+  blockedEnv,
 };
