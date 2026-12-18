@@ -280,3 +280,7 @@
   background: var(--warn);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 22%, transparent);
 }
+
+/* Agents and skills section: the output style picker row. */
+.panel-select { flex: 1; min-width: 0; margin-left: 8px; }
+#agents-skills .panel-row { align-items: center; }

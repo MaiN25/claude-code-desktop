@@ -2,6 +2,8 @@
 /*
  * Info panel: context use and the compact nudge, model and effort pickers,
  * background tasks and output files, the status line, and the theme.
+ * Agents and skills with a Reload button, and the output style picker, are
+ * built here (their section is added to the panel at load).
  * Its other sections have their own files, loaded right after this one:
  * panel-connectors.js (connector rows and the Connectors sheet),
  * panel-connector-popover.js (one connector's details and sign-in), and
@@ -148,7 +150,7 @@ function renderModelPicker() {
   select.innerHTML = '';
   const def = node('option');
   def.value = '';
-  def.textContent = 'Default model';
+  def.textContent = "Claude Code's default model";
   if (state.model) def.title = `Your CLI setting, now ${state.model}`;
   select.appendChild(def);
   // The SDK lists its own "default" entry; ours already stands for it.
@@ -179,6 +181,7 @@ function renderModelPicker() {
 }
 
 async function loadModels() {
+  refreshAgentsAndSkills();
   const current = currentProfileId();
   // Each provider has its own list; reload after a switch instead of showing the last one's.
   if (!state.conversationId || (state.models.length && state.modelsFor === current)) return;
@@ -217,6 +220,136 @@ async function chooseModel({ model, effort }) {
       ...(effort !== undefined ? { effort: state.effort } : {}),
     });
   }
+}
+
+/* ------------------- agents, skills and output style ------------------- */
+
+/** What the chat offers: { chat, agents, skills, styles: { current, available }, note, busy }. */
+const extras = { chat: null, agents: [], skills: [], styles: null, note: null, busy: false };
+let extrasBox = null;
+
+function ensureExtrasSection() {
+  if (extrasBox?.isConnected) return extrasBox;
+  const anchor = dom.bgTasks?.closest('.panel-section');
+  if (!anchor) return null;
+  const section = node('div', 'panel-section');
+  const title = node('div', 'panel-title');
+  title.appendChild(node('span')).textContent = 'Agents and skills';
+  const reload = node('button', 'btn btn-ghost btn-sm');
+  reload.type = 'button';
+  reload.dataset.key = 'reload';
+  reload.textContent = 'Reload';
+  reload.title = 'Re-read skills, agents and output styles from disk, so changes made outside the app apply to this chat';
+  reload.addEventListener('click', reloadAgentsAndSkills);
+  title.appendChild(reload);
+  extrasBox = node('div');
+  extrasBox.id = 'agents-skills';
+  section.append(title, extrasBox);
+  anchor.parentNode.insertBefore(section, anchor);
+  return extrasBox;
+}
+
+function extrasList(heading, items, empty) {
+  const wrap = node('div');
+  wrap.appendChild(node('div', 'panel-subtitle')).textContent = `${heading} (${items.length})`;
+  if (!items.length) wrap.appendChild(node('div', 'panel-empty')).textContent = empty;
+  for (const item of items) {
+    const row = node('div', 'panel-row');
+    const name = node('span', 'value');
+    name.textContent = item.name;
+    row.title = [item.description, item.model && item.model !== 'inherit' ? `Model: ${item.model}` : ''].filter(Boolean).join('\n');
+    row.appendChild(name);
+    wrap.appendChild(row);
+  }
+  return wrap;
+}
+
+function renderAgentsAndSkills() {
+  const box = ensureExtrasSection();
+  if (!box) return;
+  const live = Boolean(state.conversationId) && extras.chat === state.conversationId;
+  box.innerHTML = '';
+  const reload = box.parentNode.querySelector('[data-key="reload"]');
+  reload.disabled = !live || extras.busy;
+  if (!live) {
+    box.appendChild(node('div', 'panel-empty')).textContent = 'Start a chat to see its agents and skills.';
+    return;
+  }
+  box.appendChild(extrasList('Agents', extras.agents, 'No agents.'));
+  box.appendChild(extrasList('Skills', extras.skills, 'No skills.'));
+  if (extras.styles) {
+    const row = node('div', 'panel-row');
+    const label = node('span', 'muted small');
+    label.textContent = 'Output style';
+    const select = node('select', 'panel-select');
+    select.dataset.key = 'output-style';
+    select.setAttribute('aria-label', 'Output style');
+    const names = [...new Set([...(extras.styles.available || []), extras.styles.current].filter(Boolean))];
+    for (const name of names) {
+      const opt = node('option');
+      opt.value = name;
+      opt.textContent = name;
+      select.appendChild(opt);
+    }
+    select.value = extras.styles.current || '';
+    select.addEventListener('change', () => chooseOutputStyle(select.value));
+    row.append(label, select);
+    box.appendChild(row);
+  }
+  if (extras.note) {
+    const note = node('div', `connector-note small${extras.note.error ? ' error' : ''}`);
+    note.setAttribute('role', 'status');
+    note.textContent = extras.note.text;
+    box.appendChild(note);
+  }
+}
+
+async function refreshAgentsAndSkills() {
+  const id = state.conversationId;
+  if (!id) {
+    extras.chat = null;
+    return renderAgentsAndSkills();
+  }
+  const [list, styles] = await Promise.all([bridge.getAgentsAndSkills({ conversationId: id }), bridge.getOutputStyles({ conversationId: id })]);
+  if (state.conversationId !== id) return;
+  extras.chat = id;
+  if (list?.ok) {
+    extras.agents = list.agents;
+    extras.skills = list.skills;
+  }
+  if (styles?.ok) extras.styles = { current: styles.current, available: styles.available };
+  renderAgentsAndSkills();
+}
+
+async function reloadAgentsAndSkills() {
+  const id = state.conversationId;
+  if (!id || extras.busy) return;
+  extras.busy = true;
+  extras.note = { text: 'Reloading…' };
+  renderAgentsAndSkills();
+  const result = await bridge.reloadSkills({ conversationId: id });
+  extras.busy = false;
+  if (state.conversationId !== id) return;
+  extras.note = result?.ok
+    ? { text: `Reloaded: ${result.skills.length} skills, ${result.outputStyles.length} output styles. Applies from the next message.` }
+    : { error: true, text: `Could not reload: ${result?.error || 'unknown error'}` };
+  if (result?.ok && extras.styles) extras.styles.available = result.outputStyles;
+  await refreshAgentsAndSkills();
+}
+
+/** Change the output style of the running chat; the note says whether and when it applies. */
+async function chooseOutputStyle(name) {
+  const id = state.conversationId;
+  if (!id || !name) return;
+  const result = await bridge.setOutputStyle({ conversationId: id, name });
+  if (state.conversationId !== id) return;
+  if (result?.ok) {
+    extras.styles = { ...extras.styles, current: name };
+    extras.note = { text: `Output style "${name}" applies to this chat from the next message.` };
+  } else {
+    extras.note = { error: true, text: `Not applied to this running chat (${result?.error || 'unknown error'}). It does not carry over to a restart: set outputStyle in your settings instead.` };
+  }
+  renderAgentsAndSkills();
 }
 
 /* ------------------------- background tasks ------------------------- */
@@ -449,3 +582,5 @@ function setTheme(theme) {
 SYSTEM_DARK.addEventListener('change', () => {
   if (state.theme === 'system') applyTheme('system');
 });
+
+renderAgentsAndSkills();
