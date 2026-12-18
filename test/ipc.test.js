@@ -36,13 +36,13 @@ Module._load = function loadWithFakeElectron(request, ...rest) {
   return request === 'electron' ? fakeElectron : load.call(this, request, ...rest);
 };
 
-const { guarded, fail, NOT_RUNNING } = require('../src/main/ipc/common');
+const { guarded, fail, str, maybeStr, oneOf, NOT_RUNNING } = require('../src/main/ipc/common');
 const { ProfileError } = require('../src/main/profiles');
 
 const conversations = new Map();
 const sent = [];
 const context = { conversations, send: (channel, payload) => sent.push([channel, payload]), window: () => null };
-for (const area of ['app', 'providers', 'sessions', 'conv', 'housekeeping']) require(`../src/main/ipc/${area}`).register(context);
+for (const area of ['app', 'providers', 'sessions', 'conv', 'housekeeping', 'config', 'permissions']) require(`../src/main/ipc/${area}`).register(context);
 
 const call = (channel, payload) => handlers.get(channel)(null, payload);
 
@@ -133,4 +133,68 @@ test('an unknown provider is a failure answer, not a throw', async () => {
   const r = await call('sessions:rename', { profileId: 'nope', sessionId: 's', title: 't' });
   assert.equal(r.ok, false);
   assert.match(r.error, /Unknown provider/);
+});
+
+test('the permissions sheet writes only user and local settings', async () => {
+  for (const scope of ['project', 'managed', 'flag', undefined]) {
+    const r = await call('permissions:change', { profileId: '~', scope, op: 'add', list: 'allow', rule: 'Read' });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /Only your user settings/);
+  }
+  const unknown = await call('permissions:change', { profileId: 'nope', scope: 'user', op: 'add', list: 'allow', rule: 'Read' });
+  assert.deepEqual(unknown, { ok: false, error: 'Unknown provider "nope".' });
+  const noFolder = await call('permissions:change', { profileId: '~', scope: 'local', op: 'add', list: 'allow', rule: 'Read', cwd: 'relative' });
+  assert.match(noFolder.error, /Open a folder/);
+});
+
+test('the input checks take short text and listed values only', () => {
+  assert.equal(str('abc'), 'abc');
+  assert.equal(str(''), '');
+  assert.equal(str('x'.repeat(201)), undefined);
+  assert.equal(str('x'.repeat(201), 300), 'x'.repeat(201));
+  for (const bad of [undefined, null, 7, {}, ['a']]) assert.equal(str(bad), undefined);
+  assert.equal(maybeStr(undefined), true);
+  assert.equal(maybeStr(null), true);
+  assert.equal(maybeStr(''), true);
+  assert.equal(maybeStr('x'.repeat(41), 40), false);
+  assert.equal(maybeStr(3), false);
+  assert.equal(oneOf('plan', ['default', 'plan']), 'plan');
+  assert.equal(oneOf('evil', ['default', 'plan']), undefined);
+  assert.equal(oneOf(undefined, ['default']), undefined);
+});
+
+test('chat handlers refuse ids, modes and decisions the renderer should not send', async () => {
+  const modes = [];
+  conversations.set('c3', {
+    setPermissionMode: (mode) => (modes.push(mode), { ok: true }),
+    setModelAndEffort: () => true,
+    respondToPermission: () => true,
+  });
+  try {
+    assert.deepEqual(await call('conv:permission-mode', { conversationId: 'c3', mode: 'acceptEdits' }), { ok: true });
+    for (const mode of ['yolo', 3, undefined]) assert.equal((await call('conv:permission-mode', { conversationId: 'c3', mode })).ok, false);
+    assert.deepEqual(modes, ['acceptEdits']);
+    assert.equal((await call('conv:start', { profileId: 'x', permissionMode: 'yolo' })).ok, false);
+    assert.equal((await call('conv:start', { profileId: 42 })).ok, false);
+    assert.deepEqual(await call('conv:model', { conversationId: 'c3', model: null, effort: 'high' }), { ok: true });
+    assert.equal((await call('conv:model', { conversationId: 'c3', model: { evil: 1 } })).ok, false);
+    assert.equal((await call('conv:permission', { conversationId: 'c3', requestId: 'r', decision: 'whatever' })).ok, false);
+    assert.deepEqual(await call('conv:permission', { conversationId: 'c3', requestId: 'r', decision: 'deny' }), { ok: true });
+  } finally {
+    conversations.delete('c3');
+  }
+  for (const [channel, payload] of [
+    ['sessions:rename', { profileId: 'p', sessionId: 's', title: '' }],
+    ['sessions:rename', { profileId: 'p', sessionId: 's', title: 'x'.repeat(1001) }],
+    ['sessions:rename', { profileId: 'p', sessionId: { a: 1 }, title: 't' }],
+    ['sessions:locate', { profileId: 'p', sessionId: 's', role: 'system', text: 'hi' }],
+    ['sessions:locate', { profileId: 'p', sessionId: 's', role: 'user', text: 5 }],
+    ['sessions:delete', { profileId: 'p' }],
+    ['sessions:subagent-transcript', { profileId: 'p', sessionId: 's' }],
+    ['sessions:fork', { profileId: 'p', sessionId: 's', upTo: 7 }],
+  ]) {
+    const r = await call(channel, payload);
+    assert.equal(r.ok, false, `${channel} ${JSON.stringify(payload).slice(0, 80)}`);
+    assert.doesNotMatch(r.error, /Unknown provider/, channel);
+  }
 });

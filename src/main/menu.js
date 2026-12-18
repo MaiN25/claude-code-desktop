@@ -38,15 +38,18 @@ function buildMenu() {
   }
   const keys = Shortcuts.effective(loadPrefs().shortcuts, mac);
   // A menu item for a command: its label, its current keys and its message to the window.
-  const item = (id, label, extra = {}) => ({
-    label,
+  // Wording comes from shortcuts.js, so menu, tooltips and the shortcuts sheet agree.
+  const item = (id, extra = {}) => ({
+    label: Shortcuts.menuLabel(id),
     ...(keys[id] ? { accelerator: keys[id] } : {}),
     click: () => send(`menu:${id}`),
     ...extra,
   });
-  const providers = item('providers', 'Providers…');
-  const syncSetup = item('sync-setup', 'Sync Setup to All Providers');
-  const shortcuts = item('shortcuts', 'Keyboard Shortcuts…');
+  const providers = item('providers');
+  const syncSetup = item('sync-setup');
+  const manageConfig = item('manage-config');
+  const permissions = item('permissions');
+  const shortcuts = item('shortcuts');
   const template = [
     // macOS keeps app items under the app's name; Windows and Linux put them
     // in File and Help, and have no Services, Hide or Zoom.
@@ -57,7 +60,9 @@ function buildMenu() {
             { role: 'about' },
             { type: 'separator' },
             providers,
+            permissions,
             syncSetup,
+            manageConfig,
             shortcuts,
             { type: 'separator' },
             { role: 'services' },
@@ -73,19 +78,19 @@ function buildMenu() {
     {
       label: 'File',
       submenu: [
-        item('new-chat', 'New Chat'),
-        item('pick-folder', 'Open Folder…'),
-        ...(mac ? [] : [{ type: 'separator' }, providers, syncSetup, shortcuts, { type: 'separator' }, { role: 'quit' }]),
+        item('new-chat'),
+        item('pick-folder'),
+        ...(mac ? [] : [{ type: 'separator' }, providers, permissions, syncSetup, manageConfig, shortcuts, { type: 'separator' }, { role: 'quit' }]),
       ],
     },
     {
       label: 'Chat',
       submenu: [
-        item('interrupt', 'Stop'),
-        item('compact', 'Compact Chat'),
+        item('interrupt'),
+        item('compact'),
         { type: 'separator' },
-        item('focus-input', 'Go to Message Box'),
-        item('search-chats', 'Search Chats'),
+        item('focus-input'),
+        item('search-chats'),
       ],
     },
     {
@@ -103,26 +108,26 @@ function buildMenu() {
     {
       label: 'View',
       submenu: [
-        item('toggle-sidebar', 'Toggle Sidebar'),
-        item('toggle-panel', 'Toggle Info Panel'),
-        item('toggle-theme', 'Toggle Dark Mode'),
-        item('follow-system-theme', 'Follow System Appearance'),
+        item('toggle-sidebar'),
+        item('toggle-panel'),
+        item('toggle-theme'),
+        item('follow-system-theme'),
         { type: 'separator' },
         // One radio group: Electron groups radios between separators, so these
         // three read as a single choice and show which one is current.
-        item('mode-recent', 'Recent', { type: 'radio', checked: shown.sidebarMode === 'recent' }),
-        item('mode-project', 'By Project', { type: 'radio', checked: shown.sidebarMode === 'project' }),
-        item('mode-group', 'Groups', { type: 'radio', checked: shown.sidebarMode === 'group' }),
+        item('mode-recent', { type: 'radio', checked: shown.sidebarMode === 'recent' }),
+        item('mode-project', { type: 'radio', checked: shown.sidebarMode === 'project' }),
+        item('mode-group', { type: 'radio', checked: shown.sidebarMode === 'group' }),
         { type: 'separator' },
-        item('collapse-sidebar', 'Collapse All in Sidebar'),
-        item('expand-groups', 'Expand All Groups'),
-        item('collapse-steps', 'Collapse All Steps'),
-        item('expand-steps', 'Expand All Steps'),
+        item('collapse-sidebar'),
+        item('expand-groups'),
+        item('collapse-steps'),
+        item('expand-steps'),
         { type: 'separator' },
-        item('review-stale', 'Review Inactive Chats…'),
-        item('compress-archived', 'Compress Archived Chats…'),
-        item('worktrees', 'Clean Up Worktrees…'),
-        item('show-archived', 'Show Archived Chats', { type: 'checkbox', checked: shown.archivedShown }),
+        item('review-stale'),
+        item('compress-archived'),
+        item('worktrees'),
+        item('show-archived', { type: 'checkbox', checked: shown.archivedShown }),
         { type: 'separator' },
         { role: 'reload' },
         { role: 'toggleDevTools' },
@@ -177,7 +182,7 @@ function textMenu(params, contents) {
   const text = selectionText.trim();
   if (text && process.platform === 'darwin') {
     const short = text.length > 24 ? `${text.slice(0, 24)}…` : text;
-    items.push({ label: `Look Up “${short}”`, click: () => contents.showDefinitionForSelection() });
+    items.push({ label: `Look up “${short}”`, click: () => contents.showDefinitionForSelection() });
     sep();
   }
   if (isEditable) {
@@ -190,8 +195,8 @@ function textMenu(params, contents) {
   if (isEditable || text) items.push({ role: 'selectAll' });
   if (linkURL && isWebUrl(linkURL)) {
     sep();
-    items.push({ label: 'Open Link in Browser', click: () => shell.openExternal(linkURL) });
-    items.push({ label: 'Copy Link', click: () => clipboard.writeText(linkURL) });
+    items.push({ label: 'Open link in browser', click: () => shell.openExternal(linkURL) });
+    items.push({ label: 'Copy link', click: () => clipboard.writeText(linkURL) });
   }
   if (items.length && items[items.length - 1].type === 'separator') items.pop();
   return items;

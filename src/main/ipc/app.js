@@ -9,31 +9,14 @@ const os = require('node:os');
 const { app, powerSaveBlocker } = require('electron');
 const { profileHealth } = require('../profiles');
 const platform = require('../platform');
-const { loadPrefs, savePrefs, costPrefs } = require('../prefs');
+const { loadPrefs, savePrefs, rendererPrefs, rendererPatchProblem } = require('../prefs');
 const menu = require('../menu');
 const Shortcuts = require('../../renderer/shortcuts');
 const { handle } = require('./common');
 
-/**
- * Something the app cannot run without on this computer, as { reason, remedy },
- * or null. On Windows Claude Code needs Git Bash for its shell tool.
- */
-let gitBashChecked;
-function setupProblem() {
-  if (process.platform !== 'win32') return null;
-  if (gitBashChecked === undefined) gitBashChecked = platform.gitBashPath();
-  if (gitBashChecked) {
-    // Claude Code finds a standard install itself; this covers the rest.
-    process.env.CLAUDE_CODE_GIT_BASH_PATH ||= gitBashChecked;
-    return null;
-  }
-  return {
-    reason: 'Claude Code needs Git for Windows, and it was not found.',
-    remedy: 'Install Git for Windows from git-scm.com, or set CLAUDE_CODE_GIT_BASH_PATH to its bash.exe, then restart the app.',
-  };
-}
-
-const objectOr = (value, fallback) => (value && typeof value === 'object' ? value : fallback);
+/** Checked once: finding Git Bash can run `where git`. */
+let setupChecked;
+const setupProblem = () => (setupChecked === undefined ? (setupChecked = platform.setupProblem()) : setupChecked);
 
 /** Keeps the machine from sleeping while a long run is in flight. */
 let keepAwakeId = null;
@@ -46,42 +29,17 @@ function register({ window }) {
     return {
       ok: true,
       profiles: profileHealth(),
-      model: prefs.model || null,
-      // Medium unless chosen otherwise: most chat turns do not need deep thinking.
-      effort: 'effort' in prefs ? prefs.effort : 'medium',
-      ...costPrefs(prefs),
-      chatModels: objectOr(prefs.chatModels, {}),
-      chatTools: objectOr(prefs.chatTools, {}),
+      ...rendererPrefs(prefs),
       home: os.homedir(),
       platform: process.platform,
       setupProblem: setupProblem(),
-      lastProfile: prefs.lastProfile || null,
       lastCwd: prefs.lastCwd && fs.existsSync(prefs.lastCwd) ? prefs.lastCwd : os.homedir(),
-      sidebarHidden: Boolean(prefs.sidebarHidden),
-      panelHidden: Boolean(prefs.panelHidden),
-      sidebarMode: prefs.sidebarMode || 'recent',
-      collapsedProjects: prefs.collapsedProjects || [],
-      collapsedParents: prefs.collapsedParents || [],
-      groups: Array.isArray(prefs.groups) ? prefs.groups : [],
-      showArchived: Boolean(prefs.showArchived),
-      openRows: prefs.openRows || [],
-      archived: prefs.archived || [],
-      pinned: prefs.pinned || [],
-      forks: objectOr(prefs.forks, {}),
-      shortcuts: Shortcuts.sanitizeOverrides(prefs.shortcuts),
-      mcpOff: objectOr(prefs.mcpOff, {}),
-      spend: objectOr(prefs.spend, {}),
-      desktopArchiveSeen: prefs.desktopArchiveSeen || [],
-      desktopGroupsSeen: prefs.desktopGroupsSeen || [],
-      archiveDecisions: prefs.archiveDecisions || {},
-      sidebarWidth: prefs.sidebarWidth || null,
-      panelWidth: prefs.panelWidth || null,
-      theme: prefs.theme || 'system',
-      keepAwake: Boolean(prefs.keepAwake),
     };
   });
 
   handle('prefs:set', (patch) => {
+    const problem = rendererPatchProblem(patch);
+    if (problem) return { ok: false, error: problem };
     const shortcutsChanged = 'shortcuts' in patch;
     if (shortcutsChanged) patch = { ...patch, shortcuts: Shortcuts.sanitizeOverrides(patch.shortcuts) };
     const prefs = savePrefs(patch);

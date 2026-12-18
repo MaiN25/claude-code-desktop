@@ -167,6 +167,8 @@ for (const area of [
   require('./ipc/sessions'),
   require('./ipc/conv'),
   require('./ipc/housekeeping'),
+  require('./ipc/config'),
+  require('./ipc/permissions'),
 ]) {
   area.register(context);
 }

@@ -1,5 +1,5 @@
 'use strict';
-/* Transcript: messages, tool cards, diffs, fork/rewind/edit, subsessions, turn folding. */
+/* Transcript: messages, tool cards, diffs, branch/rewind/edit, subagent lanes, turn folding. */
 
 /* --------------------------- chat rendering --------------------------- */
 
@@ -340,8 +340,8 @@ function addAssistantText(text, laneKey, kind = 'text', meta = {}) {
 /* ------------------------- fork, rewind and edit ------------------------- */
 
 /**
- * A message waiting for the current reply to end. Edit, rewind and fork do
- * not apply until it runs; × takes it back out of Claude Code's queue.
+ * A message waiting for the current reply to end. Edit, rewind and branch do
+ * not apply until it runs; the close button takes it back out of Claude Code's queue.
  */
 function markQueued(bubble, uuid) {
   bubble.classList.add('queued');
@@ -354,8 +354,8 @@ function markQueued(bubble, uuid) {
 }
 
 /**
- * Follow a sent-while-working message through Claude Code's states. The ×
- * is offered only while it is really waiting: taken back any earlier or
+ * Follow a sent-while-working message through Claude Code's states. The close
+ * button is offered only while it is really waiting: taken back any earlier or
  * later, it would run anyway.
  */
 function updateQueuedMessage(uuid, cmdState) {
@@ -388,7 +388,7 @@ function addQueuedCancel(bubble, uuid) {
   if (bubble.querySelector('.queued-cancel')) return;
   const turn = bubble.closest('.turn');
   const x = node('button', 'queued-cancel');
-  x.textContent = '×';
+  x.appendChild(icon('close', { size: 12 }));
   x.title = 'Take this message back';
   x.setAttribute('aria-label', 'Take this queued message back');
   x.addEventListener('click', async (e) => {
@@ -422,7 +422,7 @@ function unmarkQueued() {
  */
 function addMessageActions(turn, meta) {
   if (!turn || turn.querySelector(':scope > .msg-actions')) return;
-  // Kept on the turn so a text selection inside it can find its fork point.
+  // Kept on the turn so a text selection inside it can find its branch point.
   turn.msgMeta = meta;
   const bar = node('div', `msg-actions ${meta.role}`);
   const action = (label, title, run) => {
@@ -436,10 +436,10 @@ function addMessageActions(turn, meta) {
     bar.appendChild(b);
   };
   if (meta.role === 'user') {
-    action('Edit', 'Edit and resend as a new branch; the original stays', () => editMessage(turn, meta));
+    action('Edit', 'Edit and resend as a branch; the original stays', () => editMessage(turn, meta));
     action('Rewind', 'Go back to before this message, optionally restoring files', () => rewindTo(meta));
   }
-  action('Fork', meta.role === 'user' ? 'New chat with the history before this message' : 'New chat with the history up to here', () =>
+  action('Branch from here', meta.role === 'user' ? 'New chat with the history before this message' : 'New chat with the history up to here', () =>
     forkFrom(meta),
   );
   turn.appendChild(bar);
@@ -481,17 +481,17 @@ async function branchAt(upTo, leg, suffix, named = '') {
   return session;
 }
 
-/** Fork at a message; true once the new chat is open. `title` names it instead of "<title> (fork)". */
+/** Branch at a message; true once the new chat is open. `title` names it instead of "<title> (branch)". */
 async function forkFrom(meta, { title = '' } = {}) {
   const m = await resolveMeta(meta);
   if (!m) {
     showBanner('Could not find that message in the saved chat yet.', 'Wait for the reply to finish, then try again.');
     return false;
   }
-  // Forking at your message means "before it": the branch ends with the reply you answered.
+  // Branching at your message means "before it": the branch ends with the reply you answered.
   const upTo = m.role === 'user' ? m.parentUuid : m.uuid;
   if (m.role === 'user' && !upTo) {
-    await newChat({ keepFolder: true, notice: 'That was the first message, so the fork starts empty.' });
+    await newChat({ keepFolder: true, notice: 'That was the first message, so the branch starts empty.' });
     return true;
   }
   return !!(await branchAt(upTo, m.leg, 'fork', title));
@@ -499,7 +499,7 @@ async function forkFrom(meta, { title = '' } = {}) {
 
 /**
  * Why the message in `turn` cannot be forked from right now, or '' when it
- * can. The same fork point as the Fork action under the message.
+ * can. The same branch point as Branch from here under the message.
  */
 function forkBlockedReason(turn) {
   if (!turn) return 'Select text inside a single message';
@@ -508,8 +508,8 @@ function forkBlockedReason(turn) {
   if (turn.msgMeta) return '';
   const stream = state.lanes.get(MAIN_LANE)?.stream;
   if (stream && stream.target?.closest?.('.turn') === turn) return 'This reply is still streaming: wait for it to finish';
-  if (turn.closest('.card')) return 'Only messages in the main chat can start a side chat';
-  return 'This part of the message cannot be a fork point';
+  if (turn.closest('.card')) return 'Only messages in the main chat can be branched';
+  return 'This part of the message cannot be a branch point';
 }
 
 function editMessage(turn, meta) {
@@ -524,7 +524,7 @@ function editMessage(turn, meta) {
   const cancel = node('button', 'btn btn-ghost btn-sm');
   cancel.textContent = 'Cancel';
   const save = node('button', 'btn btn-accent btn-sm');
-  save.textContent = 'Send as new branch';
+  save.textContent = 'Send as branch';
   actions.append(cancel, save);
   box.append(area, actions);
   bubble.hidden = true;
@@ -840,7 +840,10 @@ function addToolResult(toolId, text, isError, laneKey) {
  * Turn an existing tool card into a subsession host: a badge, and a nested lane
  * container its subagent's turns render into.
  */
-function markAsSubsession(toolId, { description, subagentType, agentId, spawnDepth } = {}) {
+function markAsSubsession(toolId, { description, subagentType, agentId, spawnDepth, taskId } = {}) {
+  // The CLI's task id is what stopping one subagent needs.
+  const tracked = state.tasks.get(toolId);
+  if (tracked && taskId && !tracked.taskId) tracked.taskId = taskId;
   const existing = state.subsessions.get(toolId);
   if (existing) {
     if (agentId && !existing.agentId) existing.agentId = agentId;
@@ -851,16 +854,16 @@ function markAsSubsession(toolId, { description, subagentType, agentId, spawnDep
 
   const { card, laneKey } = entry;
   if (description) card.sub.textContent = description;
-  const badge = subagentType || (spawnDepth > 1 ? `nested ×${spawnDepth}` : 'subsession');
+  const badge = subagentType || (spawnDepth > 1 ? `nested ×${spawnDepth}` : 'subagent');
   return hostSubsession(toolId, card, { badge, laneKey, agentId });
 }
 
 /** Fallback host for a subsession whose spawning card was never seen. */
 function attachSubsessionCard(toolId, { description, subagentType, agentId } = {}) {
-  const card = makeCard('Subsession', description || '', { collapsed: false });
+  const card = makeCard('Subagent', description || '', { collapsed: false });
   appendTurn(MAIN_LANE, card.root);
   state.toolIndex.set(toolId, { card, laneKey: MAIN_LANE });
-  return hostSubsession(toolId, card, { badge: subagentType || 'subsession', agentId });
+  return hostSubsession(toolId, card, { badge: subagentType || 'subagent', agentId });
 }
 
 /**
@@ -887,7 +890,7 @@ async function loadSubsession(toolId) {
   host.loaded = true;
 
   const loading = node('div', 'lane-loading');
-  loading.textContent = 'Loading subsession…';
+  loading.textContent = 'Loading subagent transcript…';
   host.laneContainer.appendChild(loading);
 
   const result = await bridge.getSubagentTranscript({
@@ -948,7 +951,7 @@ function updateOrphanHeading() {
   if (!heading) return;
   const remaining = state.orphanCards.size;
   if (!remaining) heading.remove();
-  else heading.textContent = `Subsessions not yet linked to a parent call (${remaining})`;
+  else heading.textContent = `Subagents not yet linked to a parent call (${remaining})`;
 }
 
 /** Subagents whose parent tool call is nowhere in the rendered tree. */
@@ -959,11 +962,11 @@ function renderOrphanSubsessions() {
   if (!orphans.length) return;
 
   const head = node('div', 'orphan-head');
-  head.textContent = `Subsessions not yet linked to a parent call (${orphans.length})`;
+  head.textContent = `Subagents not yet linked to a parent call (${orphans.length})`;
   dom.messages.appendChild(head);
 
   for (const agent of orphans) {
-    const card = makeCard('Subsession', agent.title, { collapsed: true });
+    const card = makeCard('Subagent', agent.title, { collapsed: true });
     hostSubsession(`orphan:${agent.agentId}`, card, { badge: 'nested', agentId: agent.agentId });
     const turn = appendTurn(MAIN_LANE, card.root);
     state.orphanCards.set(agent.agentId, { card, turn });
@@ -995,6 +998,9 @@ function addQuestionCard({ requestId, input }) {
   sealStream(MAIN_LANE);
   const questions = Array.isArray(input?.questions) ? input.questions : [];
   const card = node('div', 'permission question-card');
+  const qTitle = node('div', 'permission-title');
+  qTitle.textContent = 'Claude asks';
+  card.appendChild(qTitle);
   const answers = {};
   const blocks = [];
 
@@ -1068,7 +1074,7 @@ function addQuestionCard({ requestId, input }) {
   }
 
   const actions = node('div', 'permission-actions');
-  actions.append(submit, skip);
+  actions.append(skip, submit);
   card.appendChild(actions);
   refresh();
   appendTurn(MAIN_LANE, card);
@@ -1103,8 +1109,12 @@ function addPlanCard({ requestId, input, planText }) {
   keep.textContent = 'Keep planning';
   const note = node('input', 'input plan-note');
   note.placeholder = 'What should change? (optional)';
-  actions.append(approve, keep, note);
-  card.append(title, body, actions);
+  note.setAttribute('aria-label', 'What should change');
+  note.addEventListener('input', () => {
+    keep.textContent = note.value.trim() ? 'Send changes' : 'Keep planning';
+  });
+  actions.append(keep, approve);
+  card.append(title, body, note, actions);
   appendTurn(MAIN_LANE, card);
   autoScroll(true);
 
@@ -1116,7 +1126,7 @@ function addPlanCard({ requestId, input, planText }) {
   });
   keep.addEventListener('click', async () => {
     const why = note.value.trim();
-    settleCard(card, [actions], why ? `Keep planning: ${why}` : 'Keep planning.');
+    settleCard(card, [actions, note], why ? `Changes sent: ${why}` : 'Keep planning.');
     await respond(requestId, 'deny', {
       message: why ? `Keep planning. The user wants this changed: ${why}` : 'Keep planning; the user is not ready to start.',
     });
@@ -1166,11 +1176,78 @@ function addTaskCard(toolId, input) {
   const pill = node('span', 'task-pill');
   pill.textContent = 'In progress';
   head.append(name, pill);
+  let stop = null;
+  let stopError = null;
+  // Replayed history has no live task to stop.
+  if (!state.replaying) {
+    stopError = node('span', 'task-stop-error');
+    stopError.hidden = true;
+    stop = node('button', 'task-stop');
+    stop.type = 'button';
+    stop.textContent = 'Stop';
+    stop.title = 'Stop this subagent; the chat keeps going';
+    stop.addEventListener('click', (e) => {
+      // Inside <summary>: do not fold the card.
+      e.preventDefault();
+      e.stopPropagation();
+      stopSubagent(toolId);
+    });
+    head.append(stopError, stop);
+  }
   const body = node('div', 'task-body md');
   body.innerHTML = `<p class="muted">Working on: ${escapeHtml(String(input?.prompt || '').slice(0, 300))}${String(input?.prompt || '').length > 300 ? '…' : ''}</p>`;
   box.append(head, body);
   appendTurn(MAIN_LANE, box).classList.add('task-card-row');
-  state.taskCards.set(toolId, { box, pill, body, name: name.textContent });
+  state.taskCards.set(toolId, { box, pill, body, name: name.textContent, stop, stopError });
+}
+
+/** The CLI's task id for a subagent call: from its task_started frame, else the one live task by that name. */
+function subagentTaskId(task) {
+  if (task.taskId) return task.taskId;
+  const live = runningAgents().filter((t) => t.description === task.description);
+  return live.length === 1 ? live[0].taskId : null;
+}
+
+/** The card's Stop button and error, from the task's stopping state. */
+function showTaskStop(toolId) {
+  const card = state.taskCards.get(toolId);
+  const task = state.tasks.get(toolId);
+  if (!card?.stop || !task) return;
+  card.stop.disabled = Boolean(task.stopping);
+  card.stop.textContent = task.stopping ? 'Stopping…' : 'Stop';
+  card.stopError.textContent = task.stopError || '';
+  card.stopError.hidden = !task.stopError;
+}
+
+/**
+ * Stop one subagent and leave the chat running. It reads Stopping… until the
+ * task's own events settle it as stopped; a failure shows on its card and row.
+ */
+async function stopSubagent(toolId) {
+  const task = state.tasks.get(toolId);
+  if (!task || task.status !== 'running' || task.stopping) return;
+  const taskId = subagentTaskId(task);
+  const conversationId = state.conversationId;
+  if (!taskId || !conversationId) {
+    task.stopError = 'Cannot stop it from here: its task is not known yet.';
+  } else {
+    if (!task.taskId) {
+      // Found by name in the live list: keep it, so leaving the list reads as stopped.
+      task.taskId = taskId;
+      task.listed = true;
+    }
+    task.stopping = true;
+    task.stopError = null;
+    showTaskStop(toolId);
+    renderBackgroundTasks();
+    const r = await bridge.stopTask({ conversationId, taskId }).catch((err) => ({ ok: false, error: err?.message || String(err) }));
+    if (!r?.ok) {
+      task.stopping = false;
+      task.stopError = r?.error || 'Could not stop it.';
+    }
+  }
+  showTaskStop(toolId);
+  renderBackgroundTasks();
 }
 
 const TASK_LABELS = { done: 'Finished', stopped: 'Stopped', failed: 'Failed', running: 'In progress' };
@@ -1181,6 +1258,10 @@ function settleTaskCard(toolId, status, result) {
   if (!card) return null;
   card.box.className = `task-card ${status}`;
   card.pill.textContent = TASK_LABELS[status] || status;
+  if (status !== 'running') {
+    card.stop?.remove();
+    card.stopError?.remove();
+  }
   if (result) {
     card.body.innerHTML = renderMarkdown(result);
     card.box.open = true;
@@ -1248,6 +1329,8 @@ function finishTask(toolId, status, { description } = {}) {
   if (!task) return;
   task.status = status;
   task.finishedAt = Date.now();
+  task.stopping = false;
+  task.stopError = null;
   renderBackgroundTasks();
 }
 
@@ -1283,11 +1366,160 @@ function settlePermissionCard(requestId, text) {
   settleCard(card, [card?.querySelector('.permission-actions')], text);
 }
 
+/* ------------------------- connector requests ------------------------- */
+
+const elicitationCard = (requestId) => [...document.querySelectorAll('.elicitation-card')].find((c) => c.dataset.requestId === requestId);
+
+/** A card Claude Code withdrew, or the chat cancelled on a stop. */
+function settleElicitationCard(requestId, text) {
+  const card = elicitationCard(requestId);
+  settleCard(card, [card?.querySelector('.permission-actions'), card?.querySelector('.elicitation-form'), card?.querySelector('.elicitation-error')], text);
+}
+
+/** One form field from the main process's checked list, as an input with its label. */
+function elicitationInput(field) {
+  const row = node('label', 'elicitation-field');
+  const name = node('span', 'elicitation-label');
+  name.textContent = field.title + (field.required ? ' *' : '');
+  let input;
+  if (field.type === 'boolean') {
+    input = node('input');
+    input.type = 'checkbox';
+    input.checked = field.default === true;
+    row.classList.add('elicitation-check');
+  } else if (field.type === 'enum') {
+    input = node('select', 'input');
+    if (!field.required) input.append(new Option('', ''));
+    for (const o of field.options || []) input.append(new Option(o.label || o.value, o.value));
+    if (typeof field.default === 'string') input.value = field.default;
+  } else {
+    input = node('input', 'input');
+    input.type = field.type === 'string' ? 'text' : 'number';
+    if (field.type === 'integer') input.step = '1';
+    if (field.default !== undefined) input.value = String(field.default);
+  }
+  input.dataset.field = field.name;
+  row.append(name, input);
+  if (field.description) {
+    const hint = node('span', 'elicitation-hint muted small');
+    hint.textContent = field.description;
+    row.appendChild(hint);
+  }
+  return { row, read: () => (field.type === 'boolean' ? input.checked : input.value) };
+}
+
+/**
+ * An MCP server asking for input (`mcp-elicitation`): a sign-in page to open
+ * (url) or a few fields (form). Its words are shown as text, never markup, and
+ * only an http(s) link is opened, through the app's external-link path. After
+ * a sign-in, the server is reconnected and the connectors panel read again.
+ */
+function addElicitationCard(event) {
+  if (elicitationCard(event.requestId)) return;
+  sealStream(MAIN_LANE);
+  const { requestId, server, mode, url } = event;
+  const card = node('div', 'permission elicitation-card');
+  card.dataset.requestId = requestId;
+  const title = node('div', 'permission-title');
+  const who = node('strong');
+  who.textContent = server || 'A connector';
+  title.append(who, mode === 'url' ? ' asks you to sign in' : ' asks for details');
+  card.appendChild(title);
+  if (event.message) {
+    const message = node('div', 'elicitation-message');
+    message.textContent = event.message;
+    card.appendChild(message);
+  }
+  const error = node('div', 'elicitation-error small');
+  error.hidden = true;
+  const actions = node('div', 'permission-actions');
+  const answer = async (action, content, label) => {
+    for (const b of actions.querySelectorAll('button')) b.disabled = true;
+    const r = await bridge.respondToElicitation({ conversationId: state.conversationId, requestId, action, content });
+    if (r?.ok || /no longer waiting/i.test(r?.error || '')) {
+      settleElicitationCard(requestId, r?.ok ? label : 'No longer waiting for an answer.');
+      return Boolean(r?.ok);
+    }
+    error.textContent = r?.error || 'Could not send the answer.';
+    error.hidden = false;
+    for (const b of actions.querySelectorAll('button')) b.disabled = false;
+    return false;
+  };
+
+  let submitButton = null;
+  if (mode === 'url') {
+    const where = node('div', 'elicitation-url small muted');
+    let safe = null;
+    try {
+      const u = new URL(url || '');
+      if (u.protocol === 'https:' || u.protocol === 'http:') safe = u;
+    } catch {
+      /* no usable link */
+    }
+    where.textContent = safe ? `Opens ${safe.host} in your browser.` : 'The connector sent no web link to open.';
+    card.appendChild(where);
+    const open = node('button', 'btn btn-accent btn-sm');
+    open.textContent = 'Open sign-in page';
+    open.disabled = !safe;
+    const done = node('button', 'btn btn-sm');
+    done.textContent = 'Done';
+    const cancel = node('button', 'btn btn-sm');
+    cancel.textContent = 'Not now';
+    actions.append(cancel, done, open);
+    open.addEventListener('click', () => safe && window.open(safe.href, '_blank'));
+    done.addEventListener('click', async () => {
+      const conversationId = state.conversationId;
+      if (!(await answer('accept', undefined, 'Signed in. Reconnecting…'))) return;
+      const r = await bridge.reconnectMcp({ conversationId, name: server });
+      if (conversationId !== state.conversationId) return;
+      if (typeof refreshConnectors === 'function') await refreshConnectors();
+      const now = (state.connectors || []).find((s) => s.name === server);
+      const outcome = card.querySelector(':scope > .permission-outcome');
+      if (outcome) {
+        outcome.textContent = !r?.ok
+          ? `Signed in, but could not reconnect: ${r?.error || 'unknown error'}`
+          : now?.status === 'connected' ? `Signed in. ${server} is connected.` : `Signed in. ${server}: ${now?.status || 'status unknown'}.`;
+      }
+    });
+    cancel.addEventListener('click', () => answer('cancel', undefined, 'Sign-in cancelled.'));
+  } else {
+    const form = node('div', 'elicitation-form');
+    const reads = {};
+    if (Array.isArray(event.fields)) {
+      for (const field of event.fields) {
+        const { row, read } = elicitationInput(field);
+        reads[field.name] = read;
+        form.appendChild(row);
+      }
+      card.appendChild(form);
+      const submit = node('button', 'btn btn-accent btn-sm');
+      submit.textContent = 'Submit';
+      submit.addEventListener('click', () => {
+        const content = {};
+        for (const [name, read] of Object.entries(reads)) content[name] = read();
+        answer('accept', content, 'Sent.');
+      });
+      submitButton = submit;
+    } else {
+      error.textContent = 'This form asks for something the app cannot show, so it can only be declined.';
+      error.hidden = false;
+    }
+    const decline = node('button', 'btn btn-sm');
+    decline.textContent = 'Decline';
+    decline.addEventListener('click', () => answer('decline', undefined, 'Declined.'));
+    actions.appendChild(decline);
+    if (submitButton) actions.appendChild(submitButton);
+  }
+  card.append(error, actions);
+  appendTurn(MAIN_LANE, card);
+  autoScroll(true);
+}
+
 /* ------------------------- held peer messages ------------------------- */
 
 const HOLD_OUTCOMES = {
   delivered: 'Delivered.',
-  denied: 'Denied.',
+  denied: 'Discarded.',
   expired: 'Expired: no one answered in time.',
   refused: 'Refused by your settings.',
   dropped: 'Dropped by Claude Code.',
@@ -1308,7 +1540,7 @@ function tickHoldCountdown(card) {
     clock.textContent = 'Expiring…';
     return;
   }
-  clock.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left to answer`;
+  clock.textContent = `${Format.countdown(left)} left to answer`;
   card.holdTimer = setTimeout(() => tickHoldCountdown(card), 1000);
 }
 
@@ -1316,7 +1548,7 @@ function tickHoldCountdown(card) {
 function fillHoldCard(card, event) {
   const title = card.querySelector('.permission-title');
   const who = node('strong');
-  who.textContent = event.name || event.fromSession || 'another session';
+  who.textContent = event.name || event.fromSession || 'another chat';
   title.replaceChildren('A message from ', who, ' is waiting');
 
   const preview = card.querySelector('pre');
@@ -1331,8 +1563,8 @@ function fillHoldCard(card, event) {
   }
   if (event.otherBlocks > 0) notes.push(`${event.otherBlocks} attachment${event.otherBlocks > 1 ? 's' : ''} not shown.`);
   notes.push(event.canDeliver
-    ? 'It runs with a different permission mode, so Claude has not seen it. Deliver hands it to Claude.'
-    : 'Your settings hold messages from other sessions: it can only be denied here.');
+    ? 'Claude has not seen it yet. Deliver hands it to Claude.'
+    : 'Your settings hold messages from other chats: it can only be discarded here.');
   card.querySelector('.peer-hold-note').textContent = notes.join(' ');
 
   card.querySelector('.peer-hold-deliver').hidden = !event.canDeliver;
@@ -1381,8 +1613,8 @@ function handleHeldPeerMessage(event) {
   const deliver = node('button', 'btn btn-accent btn-sm peer-hold-deliver');
   deliver.textContent = 'Deliver';
   const deny = node('button', 'btn btn-sm');
-  deny.textContent = 'Deny';
-  actions.append(deliver, deny);
+  deny.textContent = 'Discard';
+  actions.append(deny, deliver);
   card.append(node('div', 'permission-title'), preview, note, clock, actions);
   fillHoldCard(card, event);
 
@@ -1399,7 +1631,7 @@ function handleHeldPeerMessage(event) {
       // A setting now holds it: it stays held, and can only be denied.
       deliver.hidden = true;
       deny.disabled = false;
-      note.textContent = 'Your settings now hold this message: it can only be denied here.';
+      note.textContent = 'Your settings now hold this message: it can only be discarded here.';
       return;
     }
     if (r.outcome === 'waiting') {
@@ -1421,6 +1653,58 @@ function handleHeldPeerSettled(event) {
   settleHoldCard(holdCard(event.holdId), HOLD_OUTCOMES[event.outcome] || `Ended: ${event.outcome}.`);
 }
 
+/** "Claude wants to ..." in plain words; the tool's own name goes in a tooltip. */
+function permissionPhrase(toolName, input) {
+  const file = () => baseName(input?.file_path || input?.notebook_path || '') || 'a file';
+  switch (toolName) {
+    case 'Bash': return 'run a command';
+    case 'Edit': case 'NotebookEdit': return `edit ${file()}`;
+    case 'Write': return `write ${file()}`;
+    case 'Read': return `read ${file()}`;
+    case 'Glob': case 'Grep': return 'search the files';
+    case 'WebFetch': return 'fetch a web page';
+    case 'WebSearch': return 'search the web';
+    case 'Agent': case 'Task': return 'start a subagent';
+    case 'Skill': return 'use a skill';
+    default: {
+      const mcp = /^mcp__(.+?)__(.+)$/.exec(toolName);
+      if (mcp) return `use ${mcp[2].replace(/[_-]+/g, ' ')} from ${mcp[1].replace(/[_-]+/g, ' ')}`;
+      return `use ${toolName}`;
+    }
+  }
+}
+
+const RULE_PLACES = {
+  session: ['this chat only', 'for this chat'],
+  localSettings: ['this folder, just you', 'in this folder\'s .claude/settings.local.json'],
+  projectSettings: ['this folder, shared', 'in this folder\'s .claude/settings.json'],
+  userSettings: ['all chats', 'in your ~/.claude/settings.json'],
+};
+
+/**
+ * What "Allow always" will save, from the rule Claude Code suggested (or the
+ * runner's fallback: this tool, for this chat). `label` is for the button,
+ * `saved` for the outcome line, `tip` for the tooltip.
+ */
+function alwaysAllowInfo(event) {
+  const add = (event.suggestions || []).find((x) => x?.type === 'addRules' && x.rules?.length);
+  const rule = add?.rules?.[0];
+  const dest = add?.destination || 'session';
+  const [scope, where] = RULE_PLACES[dest] || ['this chat only', 'for this chat'];
+  let what = rule?.ruleContent ? rule.ruleContent.replace(/:\*$/, '') : '';
+  if (!what) {
+    const nouns = { Bash: 'these commands', Edit: 'file edits', NotebookEdit: 'file edits', Write: 'file writes', Read: 'file reads' };
+    what = nouns[event.toolName] || event.toolName.replace(/^mcp__.+?__/, '').replace(/[_-]+/g, ' ');
+  }
+  if (what.length > 28) what = `${what.slice(0, 27)}…`;
+  const ruleText = rule ? `${rule.toolName}${rule.ruleContent ? `(${rule.ruleContent})` : ''}` : event.toolName;
+  return {
+    label: `Always allow ${what}`,
+    saved: `Always allowed: ${what}. Saved ${where}.`,
+    tip: `Saves the permission rule ${ruleText} for ${scope}. You can remove it under Permissions.`,
+  };
+}
+
 function addPermissionRequest(event) {
   if (event.toolName === 'AskUserQuestion') return addQuestionCard(event);
   if (event.toolName === 'ExitPlanMode') return addPlanCard(event);
@@ -1429,7 +1713,8 @@ function addPermissionRequest(event) {
   const card = node('div', 'permission');
   card.dataset.requestId = requestId;
   const title = node('div', 'permission-title');
-  title.innerHTML = `Claude wants to use <strong>${escapeHtml(toolName)}</strong>`;
+  title.textContent = `Claude wants to ${permissionPhrase(toolName, input)}`;
+  title.title = `Tool: ${toolName}`;
 
   // An edit is approved on what it changes, so show the diff, not the JSON.
   const edits = Diff.editsOf(toolName, input);
@@ -1448,10 +1733,12 @@ function addPermissionRequest(event) {
   const allow = node('button', 'btn btn-accent btn-sm');
   allow.textContent = 'Allow once';
   const always = node('button', 'btn btn-sm');
-  always.textContent = 'Allow always';
+  const rule = alwaysAllowInfo(event);
+  always.textContent = rule.label;
+  always.title = rule.tip;
   const deny = node('button', 'btn btn-sm');
   deny.textContent = 'Deny';
-  actions.append(allow, always, deny);
+  actions.append(deny, always, allow);
 
   card.append(title, detail, actions);
   appendTurn(MAIN_LANE, card);
@@ -1463,7 +1750,7 @@ function addPermissionRequest(event) {
   };
 
   allow.addEventListener('click', () => resolve('allow', 'Allowed once.'));
-  always.addEventListener('click', () => resolve('allow-always', 'Allowed for this session.'));
+  always.addEventListener('click', () => resolve('allow-always', rule.saved));
   deny.addEventListener('click', () => resolve('deny', 'Denied.'));
 }
 
@@ -1474,8 +1761,9 @@ function bannerForKnownError(text) {
   }
 }
 
-function addNotice(text, level = 'info') {
-  if (level === 'error' || level === 'warn') bannerForKnownError(text);
+/** A notice line in the main lane. A replayed one never raises a banner: it is history. */
+function addNotice(text, level = 'info', { replay = false } = {}) {
+  if (!replay && (level === 'error' || level === 'warn')) bannerForKnownError(text);
   sealStream(MAIN_LANE);
   const notice = node('div', `notice ${level}`);
   notice.textContent = text;
@@ -1491,15 +1779,19 @@ function nudgeCard(className, text, buttons) {
   const say = node('span');
   say.textContent = text;
   card.appendChild(say);
-  for (const { label, accent = false, keep = false, run } of buttons) {
+  // Right-aligned, primary last, like every other card.
+  const row = node('div', 'nudge-actions');
+  const ordered = [...buttons.filter((b) => !b.accent), ...buttons.filter((b) => b.accent)];
+  for (const { label, accent = false, keep = false, run } of ordered) {
     const button = node('button', `btn btn-sm${accent ? ' btn-accent' : ''}`);
     button.textContent = label;
     button.addEventListener('click', () => {
       if (!keep) card.remove();
       run();
     });
-    card.appendChild(button);
+    row.appendChild(button);
   }
+  card.appendChild(row);
   appendTurn(MAIN_LANE, card);
   return card;
 }
@@ -1518,7 +1810,11 @@ function handleCompactEvent(event) {
     if (!running) startCompactCard(event.at);
     return;
   }
-  const card = running || newCompactCard();
+  finishCompactCard(running || newCompactCard(), event);
+}
+
+/** Settle a compaction card as failed or done; replay draws a done one straight from its stored metadata. */
+function finishCompactCard(card, event) {
   stopCompactTimer(card);
   card.classList.remove('running');
   const text = card.querySelector('.compact-text');
@@ -1574,8 +1870,9 @@ const compactCardParked = (card) => [...state.views.values()].some((v) => (v.nod
 function addTurnFooter({ costUsd, durationMs, subtype }) {
   const bits = [];
   if (subtype && subtype !== 'success') bits.push(subtype.replace(/_/g, ' '));
-  if (typeof durationMs === 'number') bits.push(`${(durationMs / 1000).toFixed(1)}s`);
-  if (typeof costUsd === 'number') bits.push(`$${costUsd.toFixed(4)}`);
+  const took = formatDuration(durationMs);
+  if (took) bits.push(took);
+  if (typeof costUsd === 'number') bits.push(money(costUsd));
   if (!bits.length) return;
   const foot = node('div', 'turn-foot');
   foot.textContent = bits.join(' · ');
@@ -1682,6 +1979,15 @@ function setTranscriptOpen(open) {
   }
 }
 
+/**
+ * True when a turn, step group or card is open on screen. History arrives
+ * folded and finished turns fold themselves, so "collapse all" usually has
+ * nothing to close: the ⊟ button then opens everything instead of doing nothing.
+ */
+function transcriptHasOpenSteps() {
+  return [...dom.messages.querySelectorAll('.work-body, .steps-body, .card-body')].some((b) => !b.hidden && b.offsetParent !== null);
+}
+
 function renderStoredTurns(turns, laneKey) {
   const main = laneKey === MAIN_LANE;
   for (const turn of turns) {
@@ -1695,5 +2001,9 @@ function renderStoredTurns(turns, laneKey) {
     else if (turn.role === 'task-result') addTaskResult(turn);
     else if (turn.role === 'tool-use') addToolUse(turn.toolId, turn.name, turn.input, laneKey);
     else if (turn.role === 'tool-result') addToolResult(turn.toolId, turn.text, turn.isError, laneKey);
+    else if (turn.role === 'command-output') addCommandOutput(turn.text, laneKey);
+    // Notices and compaction cards belong to the main lane, as live.
+    else if (turn.role === 'notice' && main) addNotice(turn.text, turn.level || 'info', { replay: true });
+    else if (turn.role === 'compact' && main) finishCompactCard(newCompactCard(), turn);
   }
 }

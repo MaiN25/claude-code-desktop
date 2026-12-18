@@ -55,11 +55,16 @@ that first. This table is the map.
 | `ipc/conv.js` | `conv:*`: start a chat, send, permission, sub-chat and held-message answers, mode, model, connectors, compact, rewind. |
 | `ipc/sessions.js` | `sessions:*`, `spend:*`, `subagent:*`, `desktop:groups`: history, search, spend, titles and reviews. |
 | `ipc/providers.js` | `providers:*`: list, save, delete, import an env file, sign in. |
+| `ipc/config.js` | `config:*`: the Connectors and plugins sheet, for a provider's folder or `~` (~/.claude). After a change, every running chat it reaches is updated through its query. |
+| `claude-config.js` | Adds and removes MCP servers and installs, enables, disables and uninstalls plugins and marketplaces by running the bundled binary's `mcp` and `plugin` subcommands (execFile-style, no shell, timeouts, strict name checks), never by editing files. Secrets go on stdin, and only env and header keys go back. Lists servers by scope from `.claude.json` and `.mcp.json` (read only), and plugins from `plugin list --json`. `refreshChat`: `setMcpServers`, `toggleMcpServer` or `reloadPlugins` on a running chat. |
+| `ipc/permissions.js` | `permissions:*`: the Permissions sheet, for a provider's folder or `~`, and the open folder. Lists rules from the user and local files, the project and managed tiers (`resolveSettings`, in the `withConfigDir` queue), what a provider loads from ~/.claude, and the open chat's own (`listPermissionRules`: descriptions, session rules). After a change, running CLIs re-read the file themselves; chats of providers that load ~/.claude's settings live get it through `applyFlagSettings`. |
+| `permissions.js` | Checks rules (`Tool` or `Tool(specifier)`) and modes (the SDK's `PermissionMode`), and changes only `permissions.allow`/`ask`/`deny` and `defaultMode` in the user `settings.json` and the folder's `.claude/settings.local.json`: every other key kept in order, written through a temp file and a rename with the file's mode (through a link to its target), one backup in the app data folder's `settings-backups/` before the first change of a run, refused when the file changed since the sheet read it (mtime and hash) or does not parse. |
 | `ipc/housekeeping.js` | Compressed archive, worktrees, folder and file pickers, `shell:reveal`, `env:info`. |
 | `menu.js` | The application menu, with keys from the shortcut prefs, and the right-click text menu. Taken down while the shortcuts sheet records. |
 | `prefs.js` | `prefs.json`, held in memory; a file that will not parse is moved aside. `costPrefs` gives the cost settings with their defaults. |
 | `preload.js` | The only bridge. Exposes `window.api`: one function per IPC channel, plus subscriptions for `conv:event`, `sessions:changed`, `spend` and menu commands. |
 | `runner.js` | `Conversation`: one long-lived streaming `query()` per chat. Turns SDK messages into UI events, asks permission, applies the hooks below. |
+| `messages.js` | `translate(message, ctx)`: one SDK message as UI events plus the Conversation state it changes, with a handler per type and per `system` subtype. Pure. Its block readers (`assistantBlockEvents`, `userBlockEvents`, `peerMessageOf`) are also what `sessions.js` replays transcripts with, so a replayed chat shows what the live one did. |
 | `sdk.js` | Loads the ESM-only Agent SDK once (`loadSdk`), and `serial()`, the one-at-a-time queue history calls and helper sub-agents each use. |
 | `sub-chats.js` | The in-process MCP tool `propose_sub_chat` and its prompt line. The call waits until the person picks Start or Keep here on the card, then tells Claude which. |
 | `cli-binary.js` | Finds the CLI binary in `app.asar.unpacked`. Left to itself, the SDK picks the copy inside the archive, which cannot run. |
@@ -71,14 +76,16 @@ that first. This table is the map.
 
 | Module | Role |
 |---|---|
-| `profiles.js` | Providers (subscription, API key, Bedrock, Vertex, gateway) as data in `providers.json`. Builds the CLI's environment: strips inherited `ANTHROPIC_*` variables, sets the provider's own, decrypts secrets. A subscription provider refuses to start if its `settings.json` would send requests elsewhere. Secrets never reach the renderer. |
-| `setup-sync.js` | Copies the chosen parts of `~/.claude` (`CLAUDE.md`, skills, agents, commands, output styles, plugins, MCP servers, settings) into a provider's own config folder, on add, on request, or at each chat start. |
+| `profiles.js` | Providers (subscription, API key, Bedrock, Vertex, gateway) as data in `providers.json`. Builds the CLI's environment: strips inherited `ANTHROPIC_*` variables, sets the provider's own, decrypts secrets. `routingIn` refuses to start a chat whose settings would reroute it: endpoint, token or backend variables (or `apiKeyHelper`) in the repo's `.claude/settings.json` or `settings.local.json` for any provider, and in the provider's own `settings.json` for one that sends a secret (subscription, API key, gateway). A repo that sets a proxy or extra CA certificates only warns. Secrets never reach the renderer. |
+| `setup-sync.js` | Brings the chosen parts of `~/.claude` into a provider's own config folder. **Live** (`auto`): at each chat start the settings snapshot (routing env scrubbed), the MCP servers from `~/.claude.json` and the enabled plugins go to the SDK's `settings`, `mcpServers` and `plugins` options in memory; `CLAUDE.md` is one import line, `@~/.claude/CLAUDE.md`, written only where the provider has none of its own. **Snapshot** (`manual`): copied on add, Sync now or the menu, and a chat loads only the `shared-*.json` files the last recorded sync wrote. |
+| | In both modes skills, agents, commands and output styles are copied, as a mirror: `.ccd-sync.json` in the provider's folder lists what the app copied, so entries you deleted from `~/.claude` go too, and a folder whose source has not changed is skipped. Plugins are never copied: each enabled plugin's `installPath` from `~/.claude/plugins/installed_plugins.json` is passed as a local plugin, read only. Older providers move on: `shareConnectors` on becomes live with every part, off becomes a snapshot with every part, loaded after the first sync. |
 
 ### History
 
 | Module | Role |
 |---|---|
-| `sessions.js` | Lists and reads transcripts through the SDK. Calls are serialized because the SDK reads `CLAUDE_CONFIG_DIR` from the environment (`withProfile`). Also: fork, rename, delete, search, spend records. |
+| `sessions.js` | Lists and reads transcripts through the SDK. Calls are serialized because the SDK reads `CLAUDE_CONFIG_DIR` from the environment (`withProfile`). Also: fork, rename, delete, search. |
+| `spend-records.js` | Spend from Claude Code's `cost-state` records in transcripts: per day for the spend panel (`spendHistory`), one chat's spend (`savedCostState`), and the saved total a resumed run subtracts (`savedCostTotal`). One scanner finds the records for all three. |
 | `transcript-io.js` | Finding and reading transcript files: an index of a config folder's transcripts, line-by-line reading, message blocks and tool-result text. |
 | `chats.js` | Joins the transcripts that belong to one chat (each compaction or resume starts a new one) using Claude Desktop's session stores. Read-only. The read is kept until `watch.js` sees a store change. |
 | `notes.js` | Titles and summaries the title sub-agent wrote (`ai-notes.json`), and the background titling of recent untitled chats. |
@@ -108,17 +115,20 @@ framework. Each file adds functions to the shared page scope, and only
 
 | File | Role |
 |---|---|
-| `markdown.js`, `groups.js`, `steps.js`, `paths.js`, `diff.js`, `spend.js`, `format.js`, `shortcuts.js`, `commands.js` | Pure logic, no DOM. `shortcuts.js` is also `require`d by `menu.js`, which builds the menu's accelerators from it. Loaded as `window.X` in the page and `require`d directly by the tests. |
+| `markdown.js`, `groups.js`, `steps.js`, `paths.js`, `diff.js`, `spend.js`, `format.js`, `shortcuts.js`, `commands.js`, `views.js` | Pure logic, no DOM. `views.js` decides what an event does to a background chat's status (`chat.js` `bufferEvent` applies it). `shortcuts.js` is also `require`d by `menu.js`, which builds the menu's labels and accelerators from it (`menuLabel`). `format.js` `money` is the one money formatter (two decimals, thousands separators). Loaded as `window.X` in the page and `require`d directly by the tests. |
+| `icons.js` | The shared SVG icon set: `icon(name, { size, label })` returns an inline stroked `<svg>`, `iconHtml(name)` the same as a string. Unknown names throw. Loaded before `core.js`; the path table is plain data, so the tests `require` it. |
 | `core.js` | The single `state` object, DOM handles, shared utilities, transcript lanes. Chat keys: `currentProfileId`, `sessionKey` (`profile:session`, the key a chat is filed under everywhere), `chatKey` (the open chat's) and `parseKey`. |
 | `transcript.js` | Messages, tool cards, diffs, fork/rewind/edit, sub-agent lanes, turn folding. |
 | `dialogs.js` | Prompt and confirm dialogs (Electron has no `window.prompt`), floating menus, and `openSheet`, the titled sheet every full-window dialog is built on. |
 | `sidebar.js` | Chat list, groups, folders, archive, Tidy up, search. |
 | `providers.js` | Provider switch, provider editor, working folder. |
 | `panel.js` | Info panel: model and effort, context use, connectors, spend, status line, theme. |
-| `slash.js` | The `/` popup above the composer (commands per provider, matched by `commands.js`), and output of local slash commands. Commands that open a terminal screen (`/mcp`, `/model`, `/login`…) are answered with the app's own UI in `chat.js` `send()`. |
+| `permissions.js` | The Permissions sheet (menu, `/permissions`, or Rules… beside the mode picker): Allow, Ask and Deny, each rule a plain description with its syntax as a hint, and a scope badge, Remove and Add rule for user and folder-local rules, the default permission mode. |
+| `manage.js` | The Connectors and plugins sheet (menu, or Add or remove connectors… under the connectors): add and remove connectors, install, switch and uninstall plugins, add and remove marketplaces, per provider. |
+| `slash.js` | The `/` popup above the composer (commands per provider, matched and grouped App, Built-in, Skills by `commands.js`; `__*` and removed entries hidden), and output of local slash commands. Commands that open a terminal screen (`/mcp`, `/model`, `/login`…) are answered with the app's own UI in `chat.js` `send()`. |
 | `chat.js` | Starting, opening, sending, background chats, drafts, attachments, archive and worktree dialogs. |
 | `keymap.js` | The Keyboard shortcuts sheet, and the hints (`data-shortcut`, `data-shortcut-title`) that show the keys in effect. While it records, main takes the menu down so a press is recorded, not run. |
-| `boot.js` | Event wiring: conversation events, menu commands, keyboard, start-up. |
+| `boot.js` | Event wiring: conversation events (`CONVERSATION_EVENTS`, one handler per kind, checked against the main process by `test/event-kinds.test.js`), menu commands, keyboard, start-up. |
 
 Logic that can be tested without a DOM goes into one of the pure files.
 That is the rule that keeps the renderer testable without a browser.
@@ -177,20 +187,32 @@ That is the rule that keeps the renderer testable without a browser.
 `assistant-thinking`, `tool-use`, `tool-result`, `task-started`,
 `task-result`, `background-tasks`, `permission-request`,
 `permission-settled`, `sub-chat-proposal`, `sub-chat-settled`,
-`command-state`, `command-output`, `commands`, `human`, `peer-message` (a
+`mcp-elicitation` (an MCP server asks for input through the SDK's
+`onElicitation`: `mode` `url` is a sign-in card whose http(s)-only `url` opens
+in the browser, then Done reconnects the server; `form` draws its primitive
+`fields`; answered on `conv:elicitation` with accept, decline or cancel; a
+background chat shows it as needs-you), `mcp-elicitation-settled` (withdrawn by
+the CLI, or cancelled by a stop or close), `command-state`, `command-output`, `commands`, `human`, `peer-message` (a
 message another session sent this chat, shown as a "From …" card; it starts
 a turn, preceded by `turn-start` when the chat was idle), `peer-hold` (a
 peer message Claude Code holds because the two sessions' permission modes
 differ, or a setting says so: a card with Deliver and Deny, answered on
 `conv:peer-hold`; sent again for the same `holdId` when the hold changes),
 `peer-hold-settled` (that hold delivered, denied, expired or dropped, with its
-`outcome`), `notice`, `stderr`,
-`error`, `turn-end`, `closed`, `compact` (a compaction's progress card,
+`outcome`), `notice` (a line in the transcript at a `level`; one with a
+`key`, such as `api-retry` for each retry of a failed API call, replaces its
+own text instead of stacking), `stderr` (what the CLI printed: kept in the
+console, and shown as a collapsed "Claude Code output" card when a line looks
+like an error or the turn fails), `error`, `turn-end` (its `text` for a failed
+turn comes from `resultErrorText`), `closed`, `compact` (a compaction's progress card,
 `handleCompactEvent` in `transcript.js`), `rate-limit` (a subscription's
 usage window, in the status bar through `handleRateLimit` in `panel.js`).
 
-They are produced in `runner.js` (`#translate`) and handled in `boot.js`
-(`handleConversationEvent`). Add a new kind in both places.
+They are produced in `messages.js` (`translate`, applied by `runner.js`) and handled in `boot.js`
+(`handleConversationEvent`). Add a new kind in both places. Failure codes
+(a refused start's `startup_failure_reason`, an assistant message's `error`,
+an `api_retry`) become plain text with a fix in `failures.js`, which has an
+entry for every code in the SDK's typings (checked by `test/failures.test.js`).
 
 ## Where data lives
 
@@ -208,6 +230,7 @@ App data folder: `~/Library/Application Support/Claude Code` on macOS,
 | `reviews.json` | Diff review cache |
 | `children.json` | Pids of running CLI processes, for crash cleanup |
 | `compressed.json` | Index of archived (gzipped) chats |
+| `settings-backups/` | A settings file as it was before the Permissions sheet's first change of an app run: `<sha1 of its path, 12 chars>-<name>.bak`, mode 0600, with `index.json` mapping each hash to the file's path |
 | renderer `localStorage` | Unsent drafts |
 
 Cache folder: `~/Library/Caches/ClaudeCodeDesktop` (macOS),
@@ -223,6 +246,15 @@ holds the transcripts under `projects/` and the live-session registry under
 `sessions/`. The app reads these directly for speed. It writes to them only
 through the SDK (rename, delete, fork), and in one place itself: archiving
 replaces a transcript with its `.gz` copy, and restoring puts it back.
+`setup-sync.js` also writes into a provider's own folder, never into
+`~/.claude`: `CLAUDE.md` (only its own import line or copy), the copied
+skills, agents, commands and output styles, the `shared-*.json` snapshots and
+`.ccd-sync.json`, the list of what it copied.
+The Permissions sheet (`permissions.js`) edits the `permissions` key, and
+nothing else, of the provider's `settings.json` (or `~/.claude/settings.json`)
+and of a folder's `.claude/settings.local.json`, keeping a copy of each from
+before its first change of a run in the app data folder (`settings-backups/`),
+never next to the file. It never writes a project or managed settings file.
 
 ### Owned by Claude Desktop
 
@@ -249,6 +281,7 @@ Each of these is a choice that looks odd until you know why.
 | Compact at 200k tokens by default | Every turn re-sends the whole history. A 1M window that fills up costs far more per turn than an earlier compaction. |
 | Sub-chats are an in-process tool that waits for the card | The tool result is how Claude learns the choice, so it never does the work twice. No permission card: the sub-chat card is the question. The new chat is linked to its parent through the same `forks` pref as a fork. |
 | Read Claude Desktop's stores, never write them | Joining chat legs needs them, but another app owns that data. |
+| The app edits the `permissions` key of user and folder-local settings.json itself | The SDK can read rules but has no call to change them on demand. Writes are atomic, keep a backup, and refuse if the file changed. |
 | Platform differences in one module, platform passed as an option | One place to look for OS-specific code, and every branch is testable on a Mac. |
 
 ## Packaging

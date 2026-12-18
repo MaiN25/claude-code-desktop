@@ -83,6 +83,8 @@ async function refreshContextUsage(detail = 'summary') {
   renderContextUsage();
   renderStatusLine();
   maybeNudgeCompact();
+  // Attaching and each turn's end come through here; refreshPlan throttles itself.
+  refreshPlan();
 }
 
 /** Share of the auto-compact point at which a chat is offered a compaction. */
@@ -110,7 +112,7 @@ function maybeNudgeCompact() {
   if (state.nudged || state.busy) return;
   state.nudged = true;
   nudgeCard('', `This chat holds ${formatTokens(p.total)} tokens, and every turn re-sends them. Compact it, or start a new chat for a new task.`, [
-    { label: 'Compact now', accent: true, run: () => compactChat() },
+    { label: 'Compact chat', accent: true, run: () => compactChat() },
     // Kept: the card goes with this chat, which may carry on in the background.
     { label: 'New chat', keep: true, run: () => newChat({ keepFolder: true }) },
   ]);
@@ -265,6 +267,7 @@ function renderConnectorList(box, empty) {
   box.innerHTML = '';
   if (!state.connectors.length) {
     box.appendChild(node('div', 'panel-empty')).textContent = empty;
+    box.appendChild(node('div', 'connector-foot')).appendChild(manageConnectorsLink());
     appendConnectorNote(box);
     return;
   }
@@ -281,15 +284,24 @@ function renderConnectorList(box, empty) {
   });
   const count = node('span', 'muted small');
   count.textContent = `${state.connectors.length - off.size} of ${state.connectors.length} on`;
-  foot.append(count, remember);
+  foot.append(count, remember, manageConnectorsLink());
   box.appendChild(foot);
   appendConnectorNote(box);
+}
+
+/** "Add or remove connectors…": the Connectors and plugins sheet (manage.js). */
+function manageConnectorsLink() {
+  const link = node('button', 'link-btn');
+  link.textContent = 'Add or remove connectors…';
+  link.title = 'Add or remove connectors, and install or turn plugins on and off';
+  link.addEventListener('click', () => openManageConfig());
+  return link;
 }
 
 function connectorRow(server, disabled, box) {
   const row = node('div', 'panel-row connector-row');
   const glyph = node('span', 'glyph');
-  glyph.textContent = (server.name || '?').slice(0, 1).toUpperCase();
+  glyph.appendChild(icon('plug', { size: 14 }));
   // The name is a button: it opens the details popover, by mouse or keyboard.
   const name = node('button', 'value connector-name');
   name.type = 'button';
@@ -300,14 +312,24 @@ function connectorRow(server, disabled, box) {
   name.setAttribute('aria-expanded', String(open));
   if (open) connectorPop.anchor = name;
   name.addEventListener('click', () => toggleConnectorPopover(name, box, server.name));
-  row.append(glyph, name, connectorChip(server, disabled), connectorSwitch(server.name, disabled));
+  const signIn = !disabled && STATUS_CLASS(server.status) === 'needs-auth' ? node('button', 'btn btn-sm', 'Sign in') : null;
+  if (signIn) {
+    signIn.type = 'button';
+    signIn.dataset.key = 'sign-in';
+    signIn.addEventListener('click', () => signInConnector(server.name));
+  }
+  row.append(glyph, name, connectorChip(server, disabled), ...(signIn ? [signIn] : []), connectorSwitch(server.name, disabled));
   row.classList.toggle('dim', disabled);
   return row;
 }
 
+/** The chip's plain wording for each state class; the raw status stays in the tooltip when it is unknown. */
+const CHIP_LABEL = { connected: 'Connected', failed: 'Failed', 'needs-auth': 'Sign-in needed', pending: 'Connecting…' };
+
 function connectorChip(server, disabled) {
   const chip = node('span', `status-chip ${disabled ? '' : STATUS_CLASS(server.status)}`);
-  chip.textContent = disabled ? 'off' : server.status || 'unknown';
+  chip.textContent = disabled ? 'Off' : CHIP_LABEL[STATUS_CLASS(server.status)] || 'Not checked';
+  if (!disabled && server.status && !CHIP_LABEL[STATUS_CLASS(server.status)]) chip.title = server.status;
   return chip;
 }
 
@@ -338,12 +360,19 @@ function noteConnectors(text, error = false) {
   connectorSheet?.list.querySelector('.connector-note')?.scrollIntoView({ block: 'nearest' });
 }
 
-/** Disable every Refresh button and spin its ↻ while a refresh runs. */
+/** The refresh icon in a span the busy state can spin. */
+function spinIcon() {
+  const span = node('span', 'spin-glyph');
+  span.appendChild(icon('refresh'));
+  return span;
+}
+
+/** Disable every Refresh button and spin its icon while a refresh runs. */
 function setConnectorsBusy(on) {
   connectorsBusy = on;
   for (const btn of [dom.mcpRefresh, connectorSheet?.refreshBtn]) {
     if (!btn) continue;
-    if (!btn.querySelector('.spin-glyph')) btn.innerHTML = '<span class="spin-glyph" aria-hidden="true">↻</span>';
+    if (!btn.querySelector('.spin-glyph')) btn.replaceChildren(spinIcon());
     btn.disabled = on;
     btn.classList.toggle('spinning', on);
     btn.setAttribute('aria-busy', String(on));
@@ -428,7 +457,7 @@ function connectorOutcome(tried, errors = new Map()) {
   const starting = on.filter((s) => STATUS_CLASS(s.status) === 'pending').length;
   const parts = back ? [`${back} reconnected`] : [];
   if (failing.length) {
-    const why = (s) => (STATUS_CLASS(s.status) === 'needs-auth' ? 'needs sign-in' : errors.has(s.name) ? 'could not reconnect' : 'failed');
+    const why = (s) => (STATUS_CLASS(s.status) === 'needs-auth' ? 'sign-in needed' : errors.has(s.name) ? 'could not reconnect' : 'failed');
     const names = failing.slice(0, 3).map((s) => `${s.name} (${why(s)})`);
     if (failing.length > 3) names.push(`${failing.length - 3} more`);
     parts.push(`${failing.length} still failing: ${names.join(', ')}`);
@@ -537,13 +566,35 @@ function fillConnectorPopover() {
     pop.el.append(error);
   }
   if (!disabled && STATUS_CLASS(server.status) === 'needs-auth') {
-    pop.el.append(
-      node(
-        'div',
-        'connector-pop-hint',
-        'Needs sign-in. Reconnect tries again; if it still needs sign-in, run <code>claude</code> in a terminal, type <code>/mcp</code> and sign in there.',
-      ),
-    );
+    const hint = node('div', 'connector-pop-hint connector-sign-in');
+    const waiting = signInWait?.name === server.name && signInWait.polling;
+    const signIn = node('button', `btn btn-sm btn-accent${pop.busy || waiting ? ' spinning' : ''}`);
+    signIn.type = 'button';
+    signIn.dataset.key = 'sign-in';
+    signIn.textContent = 'Sign in';
+    signIn.disabled = pop.busy || waiting;
+    signIn.addEventListener('click', () => signInConnector(server.name));
+    if (waiting) {
+      const cancel = node('button', 'btn btn-sm');
+      cancel.type = 'button';
+      cancel.dataset.key = 'sign-in-cancel';
+      cancel.textContent = 'Cancel';
+      cancel.addEventListener('click', () => cancelConnectorSignIn());
+      hint.append(signIn, cancel, node('span', 'muted small', ' Finish signing in in your browser…'));
+    } else {
+      hint.append(signIn, node('span', 'muted small', ' Needs sign-in. Opens its sign-in page in your browser.'));
+    }
+    pop.el.append(hint);
+    // No sign-in card came: the CLI's own /mcp is the way left.
+    if (signInWait?.name === server.name && signInWait.fallback) {
+      pop.el.append(
+        node(
+          'div',
+          'connector-pop-hint',
+          'No sign-in page came from the connector. Run <code>claude</code> in a terminal, type <code>/mcp</code> and sign in there, then Reconnect.',
+        ),
+      );
+    }
   }
 
   const facts = node('dl', 'connector-pop-facts');
@@ -573,7 +624,7 @@ function fillConnectorPopover() {
   const reconnect = node('button', `btn btn-sm${pop.busy ? ' spinning' : ''}`);
   reconnect.type = 'button';
   reconnect.dataset.key = 'reconnect';
-  reconnect.innerHTML = '<span class="spin-glyph" aria-hidden="true">↻</span> Reconnect';
+  reconnect.append(spinIcon(), ' Reconnect');
   reconnect.disabled = pop.busy || disabled;
   reconnect.setAttribute('aria-busy', String(pop.busy));
   if (disabled) reconnect.title = 'Switch it on first';
@@ -590,6 +641,135 @@ function fillConnectorPopover() {
     (again && !again.disabled ? again : pop.el).focus();
   }
   placeConnectorPopover();
+}
+
+const SIGN_IN_WAIT_MS = 5000;
+const SIGN_IN_POLL_MS = 2000;
+const SIGN_IN_POLL_LIMIT_MS = 3 * 60 * 1000;
+let signInWait = null; // { name, conversationId, timer, asked, fallback, polling }
+
+/**
+ * The popover's Sign in: Claude Code starts the server's OAuth sign-in and
+ * hands back its page, which opens in the browser; Claude Code catches the
+ * redirect on localhost itself. The status is read every 2s for up to 3 min
+ * until the server connects. A Claude Code without that call, or one that
+ * fails to start it, gets the older way (signInByReconnect).
+ */
+async function signInConnector(name) {
+  const pop = connectorPop;
+  if (!pop || pop.busy) return;
+  cancelConnectorSignIn(false);
+  if (!state.conversationId && !(await ensureConversation())) {
+    pop.result = { error: true, text: 'Could not start this chat to sign in.' };
+    return fillConnectorPopover();
+  }
+  const conversationId = state.conversationId;
+  const wait = { name, conversationId, asked: false, fallback: false, polling: false };
+  signInWait = wait;
+  pop.busy = true;
+  pop.result = { text: 'Starting sign-in…' };
+  fillConnectorPopover();
+  const reply = await bridge.mcpAuthenticate({ conversationId, name });
+  if (signInWait !== wait || conversationId !== state.conversationId) return;
+  if (reply?.unsupported) return signInByReconnect(wait);
+  const settle = (result, fallback = false) => {
+    wait.fallback = fallback;
+    if (connectorPop) {
+      connectorPop.busy = false;
+      connectorPop.result = result;
+    }
+    renderConnectors();
+  };
+  if (!reply?.ok) return settle({ error: true, text: `Could not start sign-in: ${reply?.error || 'unknown error'}` }, true);
+  if (reply.url) window.open(reply.url, '_blank');
+  wait.polling = true;
+  settle(reply.url ? null : { text: 'Checking the connection…' });
+  const deadline = Date.now() + SIGN_IN_POLL_LIMIT_MS;
+  const poll = async () => {
+    if (signInWait !== wait || conversationId !== state.conversationId) return;
+    const read = await readConnectorStatus(conversationId);
+    if (read.stale || signInWait !== wait) return;
+    const now = state.connectors.find((s) => s.name === name);
+    if (read.ok && STATUS_CLASS(now?.status) === 'connected') {
+      signInWait = null;
+      return settle({ text: now.toolCount != null ? `Connected, ${now.toolCount} tools.` : 'Connected.' });
+    }
+    if (Date.now() >= deadline) {
+      signInWait = null;
+      return settle({ error: true, text: 'Sign-in did not finish within 3 minutes. Sign in again to retry.' });
+    }
+    wait.timer = setTimeout(poll, SIGN_IN_POLL_MS);
+  };
+  wait.timer = setTimeout(poll, SIGN_IN_POLL_MS);
+}
+
+/** Stop waiting for a browser sign-in. Claude Code drops its flow when a newer one starts. */
+function cancelConnectorSignIn(render = true) {
+  const wait = signInWait;
+  if (!wait) return;
+  clearTimeout(wait.timer);
+  signInWait = null;
+  if (!render) return;
+  if (connectorPop) {
+    connectorPop.busy = false;
+    connectorPop.result = wait.polling ? { text: 'Sign-in cancelled.' } : null;
+  }
+  renderConnectors();
+}
+
+/**
+ * The older Sign in: reconnect the server, which should bring a sign-in
+ * card into the chat (an MCP URL elicitation). If none comes within ~5s, or
+ * the reconnect ends without one, the popover says to use the CLI's /mcp.
+ */
+async function signInByReconnect(wait) {
+  const { name, conversationId } = wait;
+  const giveUp = (text = 'Still needs sign-in.') => {
+    if (signInWait !== wait || wait.asked) return;
+    clearTimeout(wait.timer);
+    wait.fallback = true;
+    if (connectorPop) {
+      connectorPop.busy = false;
+      connectorPop.result = { error: true, text };
+    }
+    renderConnectors();
+  };
+  wait.timer = setTimeout(giveUp, SIGN_IN_WAIT_MS);
+  if (connectorPop) {
+    connectorPop.busy = true;
+    connectorPop.result = { text: 'Asking the connector for a sign-in page…' };
+    fillConnectorPopover();
+  }
+  const reply = await bridge.reconnectMcp({ conversationId, name });
+  if (signInWait !== wait || wait.asked || conversationId !== state.conversationId) return;
+  const read = await readConnectorStatus(conversationId);
+  if (read.stale || signInWait !== wait || wait.asked) return;
+  const now = state.connectors.find((s) => s.name === name);
+  if (reply?.ok && STATUS_CLASS(now?.status) === 'connected') {
+    clearTimeout(wait.timer);
+    signInWait = null;
+    if (connectorPop) {
+      connectorPop.busy = false;
+      connectorPop.result = { text: 'Connected.' };
+    }
+    return renderConnectors();
+  }
+  giveUp(reply?.ok ? undefined : `Could not reconnect: ${reply?.error || 'unknown error'}`);
+}
+
+/** boot.js: a connector's request reached the chat, so a waiting Sign in is answered there. */
+function noteConnectorElicitation(server) {
+  const wait = signInWait;
+  // A browser sign-in under way keeps its own wait; the card answers itself.
+  if (!wait || wait.polling || wait.name !== server || wait.conversationId !== state.conversationId) return;
+  wait.asked = true;
+  clearTimeout(wait.timer);
+  signInWait = null;
+  if (connectorPop) {
+    connectorPop.busy = false;
+    connectorPop.result = { text: 'A sign-in card is waiting in the chat.' };
+  }
+  renderConnectors();
 }
 
 /** The popover's Reconnect: one connector, then its status read again. */
@@ -639,11 +819,13 @@ async function openConnectorsSheet() {
       closeConnectorPopover();
     },
   });
-  sub.textContent = 'MCP servers this chat can use. Each one switched on adds its tools to every turn. Click a name for details.';
+  sub.textContent = 'Connectors this chat can use. Each one switched on adds its tools to every turn. Click a name for details.';
   const bar = node('div', 'connectors-sheet-bar');
   const refreshBtn = node('button', 'btn btn-sm');
   refreshBtn.type = 'button';
-  refreshBtn.innerHTML = '<span class="spin-glyph" aria-hidden="true">↻</span> Refresh';
+  refreshBtn.classList.add('btn-ghost', 'icon-only');
+  refreshBtn.replaceChildren(spinIcon());
+  refreshBtn.setAttribute('aria-label', 'Refresh connectors');
   refreshBtn.title = REFRESH_TITLE;
   refreshBtn.addEventListener('click', () => reconnectConnectors());
   bar.append(refreshBtn);
@@ -669,7 +851,68 @@ async function openConnectorsSheet() {
  * Click one to go to its findings. Other background tasks (a long command)
  * are listed after.
  */
+/** Stops asked for background commands, by task id: 'stopping' or the error. Their row goes when the task ends. */
+const commandStops = new Map();
+
+/**
+ * A subagent asked to stop that has left the live list is stopped, even if
+ * no report follows. One never listed (a foreground call) settles by its result.
+ */
+function settleStoppedAgents() {
+  const live = new Set(state.bgTasks.map((t) => t.taskId));
+  for (const task of state.tasks.values()) {
+    const id = task.taskId || null;
+    if (!id || task.status !== 'running') continue;
+    if (live.has(id)) task.listed = true;
+    else if (task.listed && task.stopping) {
+      task.status = 'stopped';
+      task.finishedAt = Date.now();
+      task.stopping = false;
+      settleTaskCard(task.toolId, 'stopped');
+      updateNotFinalMarker();
+    }
+  }
+  for (const id of commandStops.keys()) if (!live.has(id)) commandStops.delete(id);
+}
+
+/** A small Stop button for a running task's row: Stopping… while asked, and the error after a failure. */
+function stopButton({ stopping, error, onStop }) {
+  const btn = node('button', 'task-stop');
+  btn.type = 'button';
+  if (stopping) btn.textContent = 'Stopping…';
+  else btn.appendChild(icon('close', { size: 14 }));
+  btn.disabled = Boolean(stopping);
+  btn.title = error ? `Could not stop it: ${error}` : 'Stop this task; the chat keeps going';
+  btn.setAttribute('aria-label', stopping ? 'Stopping' : 'Stop this task');
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    onStop();
+  });
+  return btn;
+}
+
+function stopErrorLine(error) {
+  const line = node('div', 'task-stop-error panel-stop-error');
+  line.textContent = `Could not stop it: ${error}`;
+  return line;
+}
+
+async function stopCommand(taskId) {
+  const conversationId = state.conversationId;
+  if (!conversationId || commandStops.get(taskId) === 'stopping') return;
+  commandStops.set(taskId, 'stopping');
+  renderBackgroundTasks();
+  const r = await bridge.stopTask({ conversationId, taskId }).catch((err) => ({ ok: false, error: err?.message || String(err) }));
+  if (r?.ok) return; // Its row goes when the CLI drops it from the live list.
+  commandStops.set(taskId, { error: r?.error || 'Could not stop it.' });
+  renderBackgroundTasks();
+}
+
+/** Plain names for background task types the CLI reports. */
+const TASK_KIND = { local_bash: 'Command', local_agent: 'Subagent', remote_agent: 'Remote subagent', monitor: 'Monitor' };
+
 function renderBackgroundTasks() {
+  settleStoppedAgents();
   dom.bgTasks.innerHTML = '';
   const agents = [...state.tasks.values()];
   const agentToolIds = new Set(agents.map((t) => t.toolId));
@@ -686,7 +929,7 @@ function renderBackgroundTasks() {
   for (const task of shown) {
     const row = node('button', `panel-row task-row ${task.status}`);
     const glyph = node('span', 'glyph');
-    glyph.textContent = task.status === 'running' ? '◌' : task.status === 'done' ? '✓' : '!';
+    glyph.appendChild(icon(task.status === 'running' ? 'refresh' : task.status === 'done' ? 'check' : 'alert', { size: 14 }));
     const value = node('span', 'value');
     value.textContent = task.description || 'Subagent';
     const trail = node('span', 'trail');
@@ -695,7 +938,15 @@ function renderBackgroundTasks() {
     row.title = task.status === 'done' ? 'Go to its findings' : task.status === 'running' ? 'Go to it' : 'It returned no findings';
     row.addEventListener('click', () => revealTask(task.toolId));
     row.append(glyph, value, trail);
-    dom.bgTasks.appendChild(row);
+    if (task.status !== 'running' || !task.live) {
+      dom.bgTasks.appendChild(row);
+      continue;
+    }
+    // Running: the row and its Stop button side by side (a button cannot hold a button).
+    const line = node('div', 'task-line');
+    line.append(row, stopButton({ stopping: task.stopping, error: task.stopError, onStop: () => stopSubagent(task.toolId) }));
+    dom.bgTasks.appendChild(line);
+    if (task.stopError) dom.bgTasks.appendChild(stopErrorLine(task.stopError));
   }
   if (done.length) {
     const toggle = node('button', 'link-btn task-done-toggle');
@@ -710,13 +961,19 @@ function renderBackgroundTasks() {
     if (agentToolIds.has(task.toolId)) continue;
     const row = node('div', 'panel-row');
     const glyph = node('span', 'glyph');
-    glyph.textContent = '◇';
+    glyph.appendChild(icon('settings', { size: 14 }));
     const value = node('span', 'value');
     value.textContent = task.description || task.taskType;
     const trail = node('span', 'trail');
-    trail.textContent = task.subagentType || task.taskType || '';
+    trail.textContent = task.subagentType ? `Subagent: ${task.subagentType}` : TASK_KIND[task.taskType] || task.taskType || '';
+    row.title = [task.taskType, task.subagentType].filter(Boolean).join(' · ');
     row.append(glyph, value, trail);
+    const stop = commandStops.get(task.taskId);
+    if (task.taskId) {
+      row.appendChild(stopButton({ stopping: stop === 'stopping', error: stop?.error, onStop: () => stopCommand(task.taskId) }));
+    }
     dom.bgTasks.appendChild(row);
+    if (stop?.error) dom.bgTasks.appendChild(stopErrorLine(stop.error));
   }
 }
 
@@ -735,11 +992,11 @@ function renderOutputs() {
   for (const file of state.outputs.slice(0, 40)) {
     const row = node('div', 'panel-row');
     const glyph = node('span', 'glyph');
-    glyph.textContent = /\.(md|txt)$/i.test(file) ? '▤' : '◇';
+    glyph.appendChild(icon(/\.(md|txt)$/i.test(file) ? 'edit' : 'copy', { size: 14 }));
     const value = node('span', 'value');
     value.textContent = baseName(file);
     const trail = node('span', 'trail action');
-    trail.textContent = 'reveal';
+    trail.textContent = 'Reveal';
     trail.addEventListener('click', () => bridge.reveal({ target: file }));
     row.append(glyph, value, trail);
     row.title = tilde(file);
@@ -765,7 +1022,7 @@ function recordSpend(usd, usage, meta = {}) {
   }
   const today = dayKey();
   state.spend[today] = Spend.addToDay(state.spend[today], usd, usage, meta);
-  const cutoff = dayKey(new Date(Date.now() - 60 * 86400000));
+  const cutoff = dayKey(new Date(Date.now() - 60 * Format.DAY_MS));
   for (const key of Object.keys(state.spend)) if (key < cutoff) delete state.spend[key];
   bridge.setPrefs({ spend: state.spend });
 }
@@ -881,7 +1138,7 @@ async function loadChatCost(profileId, sessionId) {
 /** This chat, today, 7 and 30 days; click a row for its breakdown; a bar per day for the last week. */
 function renderSpend() {
   dom.spend.innerHTML = '';
-  const range = (n) => Spend.mergeDays(Array.from({ length: n }, (_, i) => spendOn(new Date(Date.now() - i * 86400000))));
+  const range = (n) => Spend.mergeDays(Array.from({ length: n }, (_, i) => spendOn(new Date(Date.now() - i * Format.DAY_MS))));
   const chat = Spend.mergeDays([state.chatBase, state.chatSpend]);
   chat.usd = Math.max(chat.usd, state.totalCost || 0);
   const rows = [
@@ -909,7 +1166,7 @@ function renderSpend() {
 
   const week = [];
   for (let i = 6; i >= 0; i -= 1) {
-    const date = new Date(Date.now() - i * 86400000);
+    const date = new Date(Date.now() - i * Format.DAY_MS);
     week.push({ date, usd: spendOn(date).usd });
   }
   const top = Math.max(...week.map((d) => d.usd));
@@ -933,10 +1190,13 @@ function renderSpend() {
 
 function renderStatusLine() {
   dom.slDot.className = `status-dot ${state.busy ? 'busy' : state.conversationId ? 'live' : ''}`;
-  dom.slState.textContent = state.busy ? 'working' : state.conversationId ? 'ready' : 'idle';
+  dom.slState.textContent = state.busy ? 'Working' : 'Ready';
   dom.slModel.textContent = state.model || '—';
-  dom.slTools.textContent = state.toolCount == null ? '—' : String(state.toolCount);
-  dom.slCost.textContent = `$${state.totalCost.toFixed(4)}`;
+  // Nothing to compact before a chat exists.
+  const hasChat = Boolean(state.conversationId || state.activeSessionId);
+  dom.compactBtn.disabled = !hasChat;
+  dom.compactBtn.title = hasChat ? '' : 'Start a chat first';
+  dom.slCost.textContent = money(state.totalCost);
   dom.envModel.textContent = state.model || '—';
   dom.composerModel.textContent = state.model || '';
   renderRateLimit();
@@ -960,10 +1220,103 @@ function handleRateLimit(event, profileId = currentProfileId()) {
   const byType = (state.rateLimits[profileId] ||= {});
   byType[limit.type || 'unknown'] = { ...limit };
   renderRateLimit();
+  // The event names one window; the plan reading fills in the rest.
+  if (profileId === currentProfileId() && !state.replayingBuffer) refreshPlan({ minGapMs: PLAN_EVENT_GAP_MS });
+}
+
+/* ----------------------------- account and plan ----------------------------- */
+
+/** How often the plan reading is refreshed after a turn or on attach, and at most on rate-limit events. */
+const PLAN_EVERY_MS = 60_000;
+const PLAN_EVENT_GAP_MS = 5_000;
+
+/**
+ * Read the open chat's account and its plan usage windows, kept per provider
+ * in `state.plan[providerId]` ({ account, usage, at }). The windows also feed
+ * `state.rateLimits`, so the status bar shows the closest one before any
+ * rate-limit event. Throttled unless `force`; failures leave the last reading.
+ */
+async function refreshPlan({ force = false, minGapMs = PLAN_EVERY_MS } = {}) {
+  const profileId = currentProfileId();
+  const conversationId = state.conversationId;
+  if (!profileId || !conversationId) return renderPlanPanel();
+  state.plan ||= {};
+  const held = (state.plan[profileId] ||= {});
+  if (held.loading || (!force && held.at && Date.now() - held.at < minGapMs)) return renderPlanPanel();
+  held.loading = true;
+  held.at = Date.now();
+  renderPlanPanel();
+  const subscription = providerOf(profileId)?.type === 'claude-ai';
+  try {
+    const [account, usage] = await Promise.all([
+      held.account && !force ? null : bridge.getAccount({ conversationId }),
+      subscription ? bridge.getPlanUsage({ conversationId }) : null,
+    ]);
+    if (account?.ok && account.account) held.account = account.account;
+    if (usage?.ok) {
+      held.usage = usage.usage;
+      held.read = true;
+    }
+    if (subscription && held.usage?.available) {
+      state.rateLimits ||= {};
+      state.rateLimits[profileId] = Spend.mergePlanLimits(state.rateLimits[profileId], held.usage);
+    }
+  } catch {
+    /* unknown for now; the next refresh tries again */
+  } finally {
+    held.loading = false;
+  }
+  renderRateLimit();
+}
+
+/** The Account row and, on a subscription, the Plan usage bars, for the open chat's provider. */
+function renderPlanPanel() {
+  const row = document.getElementById('account-value');
+  const list = document.getElementById('plan-usage');
+  if (!row || !list) return;
+  const profileId = currentProfileId();
+  const held = state.plan?.[profileId];
+  const text = Spend.accountText(held?.account);
+  row.textContent = text || (state.conversationId ? '—' : 'Start a chat to see the account.');
+  row.title = text || '';
+  const subscription = providerOf(profileId)?.type === 'claude-ai';
+  document.getElementById('plan-usage-box').hidden = !subscription;
+  list.innerHTML = '';
+  if (!subscription) return;
+  const limits = Spend.planLimits(held?.usage);
+  if (!limits.length) {
+    const why = !state.conversationId
+      ? 'Start a chat to see plan usage.'
+      : !held?.read
+        ? held?.loading ? 'Reading…' : 'Not read yet.'
+        : held.usage?.available === false
+          ? 'Plan limits do not apply to this sign-in.'
+          : 'Plan usage is not available here.';
+    list.innerHTML = `<div class="panel-empty">${escapeHtml(why)}</div>`;
+    return;
+  }
+  const now = Date.now();
+  for (const l of limits) {
+    const item = node('div', `plan-window ${Spend.limitLevel(l)}`);
+    const name = node('span', 'plan-name');
+    name.textContent = Spend.windowLabel(l);
+    const pct = node('span', 'plan-pct');
+    pct.textContent = l.status === 'rejected' ? 'limit reached' : `${Math.round(l.utilization * 100)}%`;
+    const bar = node('div', 'plan-bar');
+    const fill = node('span');
+    fill.style.width = `${Math.min(100, l.utilization * 100)}%`;
+    bar.appendChild(fill);
+    const reset = node('span', 'plan-reset');
+    const at = Spend.resetText(l.resetsAt, now);
+    reset.textContent = at ? `resets ${at}` : '';
+    item.append(name, pct, bar, reset);
+    list.appendChild(item);
+  }
 }
 
 /** The status bar's usage segment, for the open chat's provider; hidden off a subscription. */
 function renderRateLimit() {
+  renderPlanPanel();
   const box = document.getElementById('sl-limit');
   if (!box) return;
   const profileId = currentProfileId();
@@ -982,40 +1335,19 @@ const SYSTEM_DARK = window.matchMedia('(prefers-color-scheme: dark)');
 
 /** What the window actually looks like right now, which is what the button toggles. */
 const appearance = () => (state.theme === 'system' ? (SYSTEM_DARK.matches ? 'dark' : 'light') : state.theme);
-/*
- * Line-art theme icons rather than typographic glyphs: a crescent for dark, a
- * rayed sun for light, and a half-filled disc for "follow system". They are
- * inline SVG stroked in `currentColor`, so each one tracks the theme it is
- * sitting in instead of needing a second set of assets.
- */
-const THEME_ART = {
-  dark: '<path d="M20.4 14.3A8.6 8.6 0 0 1 9.7 3.6a8.6 8.6 0 1 0 10.7 10.7z"/>',
-  light:
-    '<circle cx="12" cy="12" r="4.1"/>' +
-    '<path d="M12 2.9v2M12 19.1v2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M2.9 12h2M19.1 12h2M5.6 18.4 7 17M17 7l1.4-1.4"/>',
-  system:
-    '<circle cx="12" cy="12" r="8.4"/>' +
-    '<path d="M12 3.6a8.4 8.4 0 0 0 0 16.8z" fill="currentColor" stroke="none"/>',
-};
-
-function themeIcon(theme) {
-  return (
-    '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"' +
-    ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    THEME_ART[theme] +
-    '</svg>'
-  );
-}
 
 function applyTheme(theme) {
   state.theme = theme;
   if (theme === 'system') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.setAttribute('data-theme', theme);
-  dom.themeBtn.innerHTML = themeIcon(theme);
+  // The button shows what a click does (the click is a two-state toggle).
   const now = appearance();
-  dom.themeBtn.title =
-    `${theme === 'system' ? `Following system (${now})` : `Theme: ${theme}`}` +
-    ` · click for ${now === 'dark' ? 'light' : 'dark'}${shortcutLabel('toggle-theme') ? ` (${shortcutLabel('toggle-theme')})` : ''}`;
+  const label = now === 'dark' ? 'Switch to light' : 'Switch to dark';
+  dom.themeBtn.replaceChildren(icon(now === 'dark' ? 'sun' : 'moon'));
+  dom.themeBtn.setAttribute('aria-label', label);
+  dom.themeBtn.dataset.baseTitle = label;
+  const keys = shortcutLabel('toggle-theme');
+  dom.themeBtn.title = `${label}${keys ? ` (${keys})` : ''}`;
 }
 
 /*

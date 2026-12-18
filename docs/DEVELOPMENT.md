@@ -92,7 +92,10 @@ The chats use your real `~/.claude`, so their transcripts land in
 after a failure or Ctrl-C, the test closes every chat's process (kept idle
 ones included, since a live CLI can write a deleted transcript again), quits the
 app, and deletes that whole folder. Each run first sweeps the folders of
-earlier runs whose process is gone. Scripts that drive the app the same
+earlier runs whose process is gone. Providers with their own config
+folder (e.g. `~/.claude-databricks`) are cleaned and swept the same way, and
+stale `ccd-smoke-data-*` folders in the temp folder are swept (owner pid
+dead, or no marker and over 24 hours old). Scripts that drive the app the same
 way should copy this cleanup.
 
 ### Token check (`npm run check:tokens`)

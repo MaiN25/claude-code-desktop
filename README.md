@@ -345,7 +345,7 @@ they arrive as a single checklist with a running count and a select-all. Choosin
 for another four days; *Never ask for these* takes the ticked ones out of the
 rotation for good. Nothing is deleted — archived chats live under
 **Groups › Archived**, and any chat's `⋯` menu toggles its archived state. *View ›
-Review Inactive Chats…* runs the same pass on demand.
+Tidy up idle chats…* runs the same pass on demand.
 
 ### Resizable panes
 
@@ -540,8 +540,8 @@ All of it is read from the running session, not estimated:
 
 | Section | Source |
 |---|---|
-| **Environment** | backend, project (worktrees shown as `repo ⟩ worktree`), git branch, model |
-| **Context** | `getContextUsage()` — the same category rows as `/context`, with a proportional bar, per-row share, free space before auto-compact, and a **Compact session** button |
+| **Environment** | provider, folder (worktrees shown as `repo ⟩ worktree`), git branch, model |
+| **Context** | `getContextUsage()` — the same category rows as `/context`, with a proportional bar, per-row share, free space before auto-compact, and a **Compact chat** button |
 | **Connectors** | `mcp_servers` at startup, refreshed through `mcpServerStatus()`; chips show connected / failed / pending |
 | **Background tasks** | the `background_tasks_changed` stream |
 | **Outputs** | files touched by `Write` / `Edit` / `NotebookEdit` this session, each revealable in Finder |

@@ -9,18 +9,24 @@
 const path = require('node:path');
 const profiles = require('../profiles');
 const sessions = require('../sessions');
+const spendRecords = require('../spend-records');
 const links = require('../links');
 const desktopGroups = require('../desktop-groups');
 const subagents = require('../subagents');
 const review = require('../review');
 const notes = require('../notes');
 const { dataDir } = require('../platform');
-const { readJson, writeJson } = require('../json-file');
+const { cachedJson } = require('../json-file');
 const { loadPrefs } = require('../prefs');
-const { handle, fail, existingDir } = require('./common');
+const { handle, fail, existingDir, str, maybeStr, oneOf } = require('./common');
 
 const SPEND_CACHE_FILE = () => path.join(dataDir(), 'spend-index.json');
 const clip = (s, n) => String(s || '').slice(0, n);
+const TITLE_MAX = 1000;
+
+/** `handle` for a channel about one saved chat: both ids must be short text. */
+const onChat = (channel, fn) =>
+  handle(channel, (payload) => (str(payload.profileId) && str(payload.sessionId) ? fn(payload) : { ok: false, error: 'No chat named.' }));
 
 function register({ send }) {
   handle('sessions:list', async (opts) => {
@@ -46,21 +52,17 @@ function register({ send }) {
   });
 
   /** Spend per day from Claude Code's own cost records, with a cache of parsed files. */
-  let spendCache = null;
+  // Only a cache: if it cannot be saved, the next listing parses the files again.
+  const spendCache = cachedJson(SPEND_CACHE_FILE, () => ({}));
   handle('spend:history', async () => {
-    spendCache ||= readJson(SPEND_CACHE_FILE(), null) || {};
-    const days = await sessions.spendHistory(profiles.listProfiles().map((p) => p.id), { days: 31, cache: spendCache });
-    try {
-      writeJson(SPEND_CACHE_FILE(), spendCache);
-    } catch {
-      /* only a cache: the next listing parses the files again */
-    }
+    const days = await spendRecords.spendHistory(profiles.listProfiles().map((p) => p.id), { days: 31, cache: spendCache.get() });
+    spendCache.update();
     return { ok: true, days };
   });
 
-  handle('spend:chat', async ({ profileId, sessionId }) => ({ ok: true, cost: await sessions.savedCostState(profileId, sessionId) }));
+  onChat('spend:chat', async ({ profileId, sessionId }) => ({ ok: true, cost: await spendRecords.savedCostState(profileId, sessionId) }));
 
-  handle('sessions:transcript', async ({ profileId, sessionId }) => ({ ok: true, turns: await sessions.transcript(profileId, sessionId) }));
+  onChat('sessions:transcript', async ({ profileId, sessionId }) => ({ ok: true, turns: await sessions.transcript(profileId, sessionId) }));
 
   /**
    * Parent/child session links for every profile. Kept separate from
@@ -83,17 +85,15 @@ function register({ send }) {
     return { ok: true, tree };
   });
 
-  handle('sessions:tool-count', async ({ profileId, sessionId }) => ({ ok: true, count: await links.toolCount(profileId, sessionId) }));
+  onChat('sessions:tool-count', async ({ profileId, sessionId }) => ({ ok: true, count: await links.toolCount(profileId, sessionId) }));
 
-  handle('sessions:subagents', async ({ profileId, sessionId }) => ({ ok: true, index: await sessions.subagentIndex(profileId, sessionId) }));
+  onChat('sessions:subagents', async ({ profileId, sessionId }) => ({ ok: true, index: await sessions.subagentIndex(profileId, sessionId) }));
 
-  handle('sessions:subagent-transcript', async ({ profileId, sessionId, agentId }) => ({
-    ok: true,
-    turns: await sessions.subagentTranscript(profileId, sessionId, agentId),
-  }));
+  onChat('sessions:subagent-transcript', async ({ profileId, sessionId, agentId }) =>
+    (str(agentId) ? { ok: true, turns: await sessions.subagentTranscript(profileId, sessionId, agentId) } : { ok: false, error: 'No subsession named.' }));
 
   /** S1 on demand: a one-line summary of a chat, cached. */
-  handle('subagent:summarize', async ({ profileId, sessionId }) => {
+  onChat('subagent:summarize', async ({ profileId, sessionId }) => {
     const excerpt = await sessions.openingExcerpt(profileId, sessionId, { maxChars: 4000 });
     if (!excerpt) return { ok: false, error: 'Nothing to summarize in this chat yet.' };
     const r = await subagents.titleChat({ profileId, excerpt });
@@ -141,19 +141,24 @@ function register({ send }) {
     ...(await subagents.topicCheck({ profileId: profileId || 'ai', title: clip(title, 200), recent: clip(recent, 1500), next: clip(next, 800) })),
   }));
 
-  handle('sessions:locate', async ({ profileId, sessionId, role, text }) => ({ ok: true, found: await sessions.locate(profileId, sessionId, { role, text }) }));
+  onChat('sessions:locate', async ({ profileId, sessionId, role, text }) => {
+    if (!oneOf(role, ['user', 'assistant']) || str(text, 1_000_000) === undefined) return { ok: false, error: 'No message to find.' };
+    return { ok: true, found: await sessions.locate(profileId, sessionId, { role, text }) };
+  });
 
-  handle('sessions:fork', async ({ profileId, sessionId, upTo, title }) => {
+  onChat('sessions:fork', async ({ profileId, sessionId, upTo, title }) => {
+    if (!maybeStr(upTo) || !maybeStr(title, TITLE_MAX)) return { ok: false, error: 'Fork at a message, with a short title.' };
     const result = await sessions.fork(profileId, sessionId, { upTo, title });
     return { ok: true, sessionId: result.sessionId };
   });
 
-  handle('sessions:rename', async ({ profileId, sessionId, title }) => {
+  onChat('sessions:rename', async ({ profileId, sessionId, title }) => {
+    if (!str(title, TITLE_MAX)) return { ok: false, error: `A title is 1 to ${TITLE_MAX} characters.` };
     await sessions.rename(profileId, sessionId, title);
     return { ok: true };
   });
 
-  handle('sessions:delete', async ({ profileId, sessionId }) => {
+  onChat('sessions:delete', async ({ profileId, sessionId }) => {
     await sessions.remove(profileId, sessionId);
     return { ok: true };
   });
