@@ -27,7 +27,7 @@ test('groupPath names a group by its ancestry', () => {
 
 test('inSubtree covers the group itself and any depth below', () => {
   const groups = [g('a', 'A'), g('b', 'B', 'a'), g('c', 'C', 'b'), g('d', 'D')];
-  const [a, b, c, d] = groups;
+  const [a, , c, d] = groups;
   assert.ok(G.inSubtree(groups, a, a), 'a group contains itself');
   assert.ok(G.inSubtree(groups, c, a), 'a grandchild is inside');
   assert.ok(!G.inSubtree(groups, a, c), 'and not the other way round');
