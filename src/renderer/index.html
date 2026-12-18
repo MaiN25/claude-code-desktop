@@ -66,10 +66,10 @@
             </div>
           </header>
 
-          <section id="messages" class="messages" aria-live="polite">
+          <section id="messages" class="messages">
             <div id="empty-state" class="empty">
               <h1>Claude Code</h1>
-              <p class="muted">Pick a provider and a folder, then start typing. Your CLI chats are in the sidebar.</p>
+              <p class="muted">Pick a provider and a folder, then start typing. Chats from the terminal are in the sidebar.</p>
             </div>
           </section>
 
@@ -83,13 +83,13 @@
               <button id="stop-btn" class="send-btn stop" title="Stop" data-shortcut-title="interrupt" aria-label="Stop" hidden>■</button>
             </div>
             <div class="composer-meta">
-              <span id="status-line" class="composer-hint">Enter to send · ⇧Enter new line</span>
+              <span id="status-line" class="composer-hint" role="status" aria-live="polite">Enter to send · ⇧Enter new line</span>
               <span id="composer-model" class="composer-model" hidden></span>
               <select id="model-select" class="meta-select" title="Model for this chat. Switching mid-chat re-reads the history uncached, so pick before you start.">
                 <option value="">Default model</option>
               </select>
               <select id="effort-select" class="meta-select" title="How hard Claude thinks. Lower effort uses fewer tokens.">
-                <option value="">Default effort</option>
+                <option value="">Claude Code's default effort</option>
                 <option value="low">Low effort</option>
                 <option value="medium">Medium effort</option>
                 <option value="high">High effort</option>
@@ -99,11 +99,10 @@
               <select id="permission-mode" class="meta-select" title="How tool permissions are handled">
                 <option value="default" title="Every edit and command asks first">Ask each time</option>
                 <option value="acceptEdits" title="File edits go ahead without asking; commands and connectors still ask">Accept edits, ask for the rest</option>
-                <option value="inherit">Same as chat</option>
-                  <option value="haiku">Haiku</option>
-                  <option value="sonnet">Sonnet</option>
-                  <option value="opus">Opus</option>
-                </select>
+                <option value="auto" title="Claude Code approves edits, commands and connector calls it judges safe, and asks about the rest">Auto: Claude Code decides</option>
+                <option value="plan" title="Claude plans and reads but changes nothing until you approve the plan">Plan mode</option>
+                <option value="bypassPermissions" title="Nothing asks. Use only in a folder you can afford to lose">Bypass (no prompts)</option>
+              </select>
               <button id="permission-rules" class="link-btn meta-link" type="button" title="See and change permission rules (allow, ask, deny)">Rules…</button>
             </div>
           </footer>
@@ -116,7 +115,7 @@
           <p id="dialog-body" class="dialog-body" hidden></p>
         </header>
         <div class="dialog-content">
-          <input id="dialog-input" class="input" type="text" autocomplete="off" spellcheck="false" />
+          <input id="dialog-input" class="input" type="text" aria-labelledby="dialog-title" autocomplete="off" spellcheck="false" />
           <div id="dialog-listwrap" class="dialog-listwrap" hidden>
             <div class="dialog-listbar">
               <span id="dialog-selected" class="dialog-selected"></span>
@@ -153,11 +152,11 @@
               <span id="env-project" class="value">—</span>
               <span id="env-parent" class="trail"></span>
             </div>
-            <div class="panel-row dim">
+            <div class="panel-row faint">
               <span class="glyph"><svg class="icon icon-branch" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v11"/><path d="M4.5 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0"/><path d="M14.5 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0"/><path d="M17 9.5c0 4-10 2.5-10 5.5"/></svg></span>
               <span id="env-branch" class="value">—</span>
             </div>
-            <div class="panel-row dim">
+            <div class="panel-row faint">
               <span class="glyph"><svg class="icon icon-settings" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><path d="M14 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M6 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/></svg></span>
               <span id="env-model" class="value">—</span>
             </div>
@@ -213,10 +212,10 @@
               <label class="cost-row" title="Model for subagents Claude starts that name none of their own. A subagent that names a model keeps it.">
                 <span class="spend-label">Subagent model</span>
                 <select id="subagent-select" class="meta-select">
-                  <option value="auto" title="Haiku for lookups and searches, Sonnet for anything that needs judgement">Picked per task</option>
-                  <option value="sonnet">Sonnet</option>
+                  <option value="inherit">Same as chat</option>
                   <option value="haiku">Haiku</option>
-                  <option value="inherit">Chat's model</option>
+                  <option value="sonnet">Sonnet</option>
+                  <option value="opus">Opus</option>
                 </select>
               </label>
               <label class="cost-row" title="A subagent starts with fresh context of its own, and its report lands in the chat too. Only when needed: Claude does focused work itself and delegates only large, separable work, or when you or a skill ask. Never: the subagent tool is off.">
