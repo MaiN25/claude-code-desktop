@@ -122,7 +122,7 @@ test('decline, a withdrawal and a stop each settle the request', async () => {
   const stopped = c.askElicitation({ serverName: 's', mode: 'url', url: 'https://a.example' }, {});
   await c.interrupt();
   assert.deepEqual(await stopped, { action: 'cancel' });
-  assert.equal(c.pendingElicitations.size, 0);
+  assert.equal(c.cards.elicitations.size, 0);
 
   const aborted = new AbortController();
   aborted.abort();

@@ -5,7 +5,8 @@
  * Each Conversation keeps a streaming input queue open, which is what lets a
  * single query serve many turns and makes `canUseTool` available for the
  * in-chat permission cards. How the query is set up lives in chat-options.js,
- * and the readers for what the SDK replies in sdk-shapes.js.
+ * the readers for what the SDK replies in sdk-shapes.js, and the permission
+ * and elicitation cards in chat-cards.js.
  */
 
 const { randomUUID } = require('node:crypto');
@@ -19,31 +20,11 @@ const { loadSdk } = require('./sdk');
 const { translate, usableCommands } = require('./messages');
 const { InputQueue, buildContent, compactText } = require('./chat-input');
 const { DEFAULT_HOLD_MS, readSettings, defaultModelOf, dialogExpiryMs, applyChatEnv, queryOptions } = require('./chat-options');
-const { accountOf, planUsageOf, connectorOf, modelOf, mcpAuthOf, elicitationOf, elicitationContentOf, planTextOf } = require('./sdk-shapes');
+const { accountOf, planUsageOf, connectorOf, modelOf, mcpAuthOf } = require('./sdk-shapes');
+const { ChatCards } = require('./chat-cards');
 
 /** An error as text. */
 const errText = (err) => err?.message || String(err);
-
-/** Tools acceptEdits allows without asking. */
-const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
-
-/**
- * A card waiting in `pending` (a Map by request id) for the person's answer.
- * `settle(result)` answers it once and forgets it; it returns false when the
- * card was already answered.
- */
-function waitForCard(pending, fields) {
-  const requestId = randomUUID();
-  let resolve;
-  const answer = new Promise((r) => (resolve = r));
-  const settle = (result) => {
-    if (!pending.delete(requestId)) return false;
-    resolve(result);
-    return true;
-  };
-  pending.set(requestId, { ...fields, settle });
-  return { requestId, settle, answer };
-}
 
 class Conversation {
   /**
@@ -77,8 +58,7 @@ class Conversation {
     this.sessionId = resume || null;
     this.queue = new InputQueue();
     this.query = null;
-    this.pendingPermissions = new Map();
-    this.pendingElicitations = new Map();
+    this.cards = new ChatCards((event) => this.#emit(event));
     this.proposals = new subChats.Proposals((event) => this.#emit(event));
     this.busy = false;
     this.disposed = false;
@@ -117,7 +97,7 @@ class Conversation {
       prompt: this.queue,
       options: queryOptions(this, provider, {
         emit: (event) => this.#emit(event),
-        canUseTool: (toolName, input, opts) => this.#askPermission(toolName, input, opts),
+        canUseTool: (toolName, input, opts) => this.cards.askPermission(toolName, input, opts),
         onElicitation: (request, opts) => this.askElicitation(request, opts),
         // The SDK reads its `stderr` option only for a process it spawns
         // itself, so stderr comes from here.
@@ -217,106 +197,6 @@ class Conversation {
     }
   }
 
-  /**
-   * A mode change applies to the calls that follow, but a card already
-   * waiting kept waiting, so the switch looked like it did nothing. Settle the
-   * waiting ones the new mode covers. Questions and plan approvals are yours
-   * to answer, never a permission the mode can grant.
-   */
-  #settleCoveredBy(mode) {
-    const covered = (tool) => {
-      if (tool === 'AskUserQuestion' || tool === 'ExitPlanMode') return false;
-      return mode === 'bypassPermissions' || (mode === 'acceptEdits' && EDIT_TOOLS.has(tool));
-    };
-    for (const [requestId, pending] of [...this.pendingPermissions]) {
-      if (!covered(pending.toolName)) continue;
-      pending.settle({ behavior: 'allow' });
-      this.#emit({ kind: 'permission-settled', requestId, text: 'Allowed by the new permission mode.' });
-    }
-  }
-
-  /** Ask the renderer for a decision; resolved later by respondToPermission(). */
-  #askPermission(toolName, input, { signal, suggestions } = {}) {
-    // The sub-chat card is itself the question, so the call needs no permission card.
-    if (toolName === subChats.TOOL_ID) return Promise.resolve({ behavior: 'allow' });
-    const { requestId, settle, answer } = waitForCard(this.pendingPermissions, { suggestions, toolName });
-    signal?.addEventListener('abort', () => settle({ behavior: 'deny', message: 'Cancelled before a decision was made.' }));
-    this.#emit({
-      kind: 'permission-request',
-      requestId,
-      toolName,
-      input,
-      suggestions,
-      ...(toolName === 'ExitPlanMode' ? { planText: planTextOf(input) } : {}),
-    });
-    return answer;
-  }
-
-  /**
-   * @param {'allow'|'allow-always'|'deny'} decision
-   * @param {string} [message]  why, for a deny; the model reads it
-   * @param {object} [updatedInput]  replacement input, e.g. AskUserQuestion's answers
-   */
-  respondToPermission(requestId, decision, message, updatedInput) {
-    const pending = this.pendingPermissions.get(requestId);
-    if (!pending) return false;
-    if (decision === 'deny') {
-      pending.settle({ behavior: 'deny', message: message || 'Denied by the user.' });
-      return true;
-    }
-    // Claude Code often sends no suggestion for connector tools; applying an
-    // empty list saved nothing, so the same tool asked again. Then the rule
-    // is this tool, for this chat.
-    const rules = pending.suggestions?.length
-      ? pending.suggestions
-      : [{ type: 'addRules', rules: [{ toolName: pending.toolName }], behavior: 'allow', destination: 'session' }];
-    pending.settle({
-      behavior: 'allow',
-      ...(decision === 'allow-always' ? { updatedPermissions: rules } : {}),
-      ...(updatedInput ? { updatedInput } : {}),
-    });
-    return true;
-  }
-
-  /**
-   * An MCP server asks for input: a sign-in page to open (url) or a few
-   * fields (form). The card answers through respondToElicitation(); a stop,
-   * a close or the CLI withdrawing it cancels. The SDK's onElicitation;
-   * public so tests can call it the same way.
-   */
-  askElicitation(request, { signal } = {}) {
-    if (signal?.aborted) return Promise.resolve({ action: 'cancel' });
-    const shown = elicitationOf(request);
-    const { requestId, settle, answer } = waitForCard(this.pendingElicitations, { mode: shown.mode, fields: shown.fields });
-    signal?.addEventListener('abort', () => {
-      if (settle({ action: 'cancel' })) this.#emit({ kind: 'mcp-elicitation-settled', requestId, text: 'No longer waiting: the connector withdrew it.' });
-    });
-    this.#emit({ kind: 'mcp-elicitation', requestId, ...shown });
-    return answer;
-  }
-
-  /**
-   * The person's answer on an elicitation card. A form's content is checked
-   * against the fields it asked for. Returns { ok, error }.
-   * @param {{action:'accept'|'decline'|'cancel', content?:object}} answer
-   */
-  respondToElicitation(requestId, { action, content } = {}) {
-    const pending = this.pendingElicitations.get(requestId);
-    if (!pending) return { ok: false, error: 'That request is no longer waiting for an answer.' };
-    if (action !== 'accept') {
-      pending.settle({ action: action === 'decline' ? 'decline' : 'cancel' });
-      return { ok: true };
-    }
-    if (pending.mode === 'url') {
-      pending.settle({ action: 'accept' });
-      return { ok: true };
-    }
-    const checked = elicitationContentOf(pending.fields, content);
-    if (checked.error) return { ok: false, error: checked.error };
-    pending.settle({ action: 'accept', content: checked.content });
-    return { ok: true };
-  }
-
   /** Consume the SDK message stream and translate it into UI events. */
   async #pump() {
     try {
@@ -368,24 +248,29 @@ class Conversation {
     return this.#call(async (q) => Boolean(await q.cancelAsyncMessage?.(uuid)), false);
   }
 
+  /** The person's answer on a permission card (ChatCards.respondToPermission). */
+  respondToPermission(requestId, decision, message, updatedInput) {
+    return this.cards.respondToPermission(requestId, decision, message, updatedInput);
+  }
+
+  /** The SDK's onElicitation (ChatCards.askElicitation); public so tests can call it the same way. */
+  askElicitation(request, opts) {
+    return this.cards.askElicitation(request, opts);
+  }
+
+  /** The person's answer on an elicitation card (ChatCards.respondToElicitation). Returns { ok, error }. */
+  respondToElicitation(requestId, answer) {
+    return this.cards.respondToElicitation(requestId, answer);
+  }
+
   /** The person's answer on a sub-chat card. */
   respondToSubChat(requestId, choice, title) {
     return this.proposals.respond(requestId, choice, title);
   }
 
-  /** Answer every waiting card: permission requests are denied with `message`, sub-chat cards dismissed. */
-  #denyAll(message) {
-    this.proposals.dismissAll();
-    for (const [, pending] of this.pendingPermissions) pending.settle({ behavior: 'deny', message });
-    this.pendingPermissions.clear();
-    for (const [requestId, pending] of [...this.pendingElicitations]) {
-      pending.settle({ action: 'cancel' });
-      this.#emit({ kind: 'mcp-elicitation-settled', requestId, text: 'Cancelled.' });
-    }
-  }
-
   async interrupt() {
-    this.#denyAll('Interrupted by the user.');
+    this.proposals.dismissAll();
+    this.cards.denyAll('Interrupted by the user.');
     try {
       await this.query?.interrupt();
     } catch {
@@ -531,14 +416,15 @@ class Conversation {
     return this.#attempt(async () => {
       await this.query?.setPermissionMode(mode);
       this.permissionMode = mode;
-      this.#settleCoveredBy(mode);
+      this.cards.settleCoveredBy(mode);
     });
   }
 
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    this.#denyAll('Conversation closed.');
+    this.proposals.dismissAll();
+    this.cards.denyAll('Conversation closed.');
     this.queue.close();
     try {
       this.query?.close();
