@@ -64,20 +64,13 @@ async function gunzipFile(gz) {
   fs.unlinkSync(gz);
 }
 
+/** Every .jsonl under `dir`, or none when it is missing. */
 function walkJsonl(dir) {
-  let out = [];
-  let entries = [];
   try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
+    return fs.readdirSync(dir, { recursive: true }).filter((name) => name.endsWith('.jsonl')).map((name) => path.join(dir, name));
   } catch {
-    return out;
+    return [];
   }
-  for (const e of entries) {
-    const full = path.join(dir, e.name);
-    if (e.isDirectory()) out = out.concat(walkJsonl(full));
-    else if (e.name.endsWith('.jsonl')) out.push(full);
-  }
-  return out;
 }
 
 /** Every transcript file that belongs to one chat, all legs and sub-agents. */
