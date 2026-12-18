@@ -210,7 +210,7 @@ function renderReport({ groups, passes, source, files, truncated }) {
   for (const g of groups) {
     const where = g.line ? `${g.path}:${g.line}` : g.path;
     lines.push(`- **${g.severity}** \`${where}\` — ${g.text} _(${g.passes.length} of ${ran}: ${g.passes.join(', ')})_`);
-    for (const o of g.others.slice(0, 2)) lines.push(`  - also raised as ${o.severity}: ${o.text}`);
+    for (const o of g.others.slice(0, 2)) lines.push(`- ↳ also raised as ${o.severity}: ${o.text.length > 180 ? `${o.text.slice(0, 177)}…` : o.text}`);
   }
   return lines.join('\n');
 }
@@ -222,14 +222,19 @@ function renderReport({ groups, passes, source, files, truncated }) {
  * returns `{ text, costUsd, partial }`; it is injected so tests need no model.
  * One pass failing does not stop the others.
  */
-async function runPipeline({ diff, files, source, truncated, runPass }) {
+async function runPipeline({ diff, files, source, truncated, runPass, onProgress = () => {} }) {
   const prompt = `Files changed: ${files.join(', ')}\n\nUnified diff:\n${diff}`;
   const results = await Promise.all(PASSES.map(async (pass) => {
+    const started = Date.now();
+    const tell = (state, extra) => { try { onProgress({ id: pass.id, name: pass.name, state, ms: Date.now() - started, ...extra }); } catch { /* a bad listener must not stop the review */ } };
+    tell('running');
     try {
       const r = await runPass({ pass, prompt });
       const parsed = parseFindings(r.text, pass.name);
+      tell('done', { findings: parsed.findings.length, costUsd: r.costUsd || 0, cut: !parsed.complete || Boolean(r.partial) });
       return { name: pass.name, costUsd: r.costUsd || 0, complete: parsed.complete && !r.partial, findings: parsed.findings, none: parsed.none };
     } catch (err) {
+      tell('failed', { error: String(err?.message || err).slice(0, 120) });
       return { name: pass.name, costUsd: 0, complete: false, findings: [], error: String(err?.message || err).slice(0, 120) };
     }
   }));

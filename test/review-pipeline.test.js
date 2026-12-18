@@ -192,3 +192,37 @@ test('/multireview is an app command and does not take over /review', () => {
   assert.equal(Commands.appCommandFor('/multireview fresh').args, 'fresh');
   assert.equal(Commands.appCommandFor('/review'), null);
 });
+
+test('progress is reported per pass: running, then done or failed', async () => {
+  const seen = [];
+  await P.runPipeline({
+    diff: '+x', files: ['a.js'], source: 's', truncated: false,
+    onProgress: (e) => seen.push([e.id, e.state]),
+    runPass: async ({ pass }) => {
+      if (pass.id === 'fresh') throw new Error('nope');
+      return { text: reply('[nit] a.js:1 — the `total` loop is bad'), costUsd: 0.01 };
+    },
+  });
+  for (const id of ['correct', 'delete', 'fresh']) assert.deepEqual(seen.filter((e) => e[0] === id)[0], [id, 'running']);
+  assert.ok(seen.some((e) => e[0] === 'correct' && e[1] === 'done'));
+  assert.ok(seen.some((e) => e[0] === 'fresh' && e[1] === 'failed'));
+});
+
+test('a listener that throws does not stop the review', async () => {
+  const r = await P.runPipeline({
+    diff: '+x', files: ['a.js'], source: 's', truncated: false,
+    onProgress: () => { throw new Error('bad listener'); },
+    runPass: async () => ({ text: reply('NO-FINDINGS'), costUsd: 0 }),
+  });
+  assert.equal(r.ok, true);
+});
+
+test('related notes are shown as flat lines and clipped', () => {
+  const long = 'x'.repeat(400);
+  const text = P.renderReport({
+    groups: [{ path: 'a.js', line: 1, severity: 'nit', text: 'main', passes: ['A'], others: [{ severity: 'fyi', text: long }] }],
+    passes: [{ name: 'A', complete: true }], source: 's', files: ['a.js'], truncated: false,
+  });
+  const line = text.split('\n').find((l) => l.startsWith('- ↳'));
+  assert.ok(line && line.length < 220 && line.endsWith('…'));
+});

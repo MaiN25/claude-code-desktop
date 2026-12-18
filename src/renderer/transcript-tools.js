@@ -186,12 +186,61 @@ async function runMultiReview(args = '') {
   const head = node('div', 'auto-review-head');
   head.textContent = `Reviewing ${plural(prep.files.length, 'file')} in three passes…`;
   card.appendChild(head);
+  const progress = multiReviewProgress(prep.passes || []);
+  card.appendChild(progress.el);
   appendTurn(MAIN_LANE, card);
   autoScroll();
-  const result = await bridge.reviewRun({ profileId: currentProfileId(), cwd: state.cwd, fresh });
+  const stop = bridge.onReviewProgress((p) => progress.update(p));
+  let result;
+  try {
+    result = await bridge.reviewRun({ profileId: currentProfileId(), cwd: state.cwd, fresh });
+  } finally {
+    stop();
+    progress.finish();
+  }
   head.textContent = `Review of ${plural(prep.files.length, 'file')} (${prep.source})`;
+  progress.el.remove();
   card.appendChild(multiReviewBody(result));
   autoScroll();
+}
+
+/**
+ * The live part of a running `/multireview` card: what is happening, one row
+ * per pass with its model and state, and a clock. The review runs in the
+ * background of the app, so you can keep chatting while it works.
+ */
+function multiReviewProgress(passes) {
+  const el = node('div', 'review-progress');
+  const note = node('div', 'review-progress-note');
+  note.textContent = 'Three read-only helpers read the diff and search the code for callers, each on its own. '
+    + 'Each takes one to three minutes. You can keep chatting; the result appears here.';
+  el.appendChild(note);
+  const rows = new Map();
+  for (const p of passes) {
+    const row = node('div', 'review-pass');
+    row.textContent = `… ${p.name} (${p.model}): waiting`;
+    el.appendChild(row);
+    rows.set(p.id, { row, p });
+  }
+  const clock = node('div', 'review-cost');
+  el.appendChild(clock);
+  const started = Date.now();
+  const tick = () => { clock.textContent = `${Math.round((Date.now() - started) / 1000)} s elapsed`; };
+  tick();
+  const timer = setInterval(tick, 1000);
+  const secs = (ms) => `${Math.round((ms || 0) / 1000)} s`;
+  return {
+    el,
+    update(ev) {
+      const r = rows.get(ev.id);
+      if (!r) return;
+      const who = `${r.p.name} (${r.p.model})`;
+      if (ev.state === 'running') r.row.textContent = `⟳ ${who}: reading and searching…`;
+      else if (ev.state === 'done') r.row.textContent = `✔ ${who}: ${plural(ev.findings || 0, 'finding')} in ${secs(ev.ms)}${ev.cut ? ' (may be cut short)' : ''}`;
+      else r.row.textContent = `✘ ${who}: failed after ${secs(ev.ms)}${ev.error ? ` — ${ev.error}` : ''}`;
+    },
+    finish() { clearInterval(timer); },
+  };
 }
 
 /** A finished multi-pass review: the grouped findings and what it cost. */

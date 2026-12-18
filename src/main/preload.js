@@ -90,6 +90,13 @@ contextBridge.exposeInMainWorld('api', {
   spendHistory: invoke('spend:history'),
   chatCost: invoke('spend:chat'),
 
+  /** Per-pass progress of a running /multireview. */
+  onReviewProgress(handler) {
+    const listener = (_e, p) => handler(p);
+    ipcRenderer.on('review:progress', listener);
+    return () => ipcRenderer.removeListener('review:progress', listener);
+  },
+
   /** Cost of background sub-agent work, for the spend panel. */
   onSpend(handler) {
     const listener = (_event, payload) => handler(payload);

@@ -256,6 +256,9 @@
 }
 .review-body.error { border-left-color: var(--danger); color: var(--danger); }
 .review-cost { margin-top: 6px; font-size: 11px; color: var(--faint); }
+.review-progress { margin-top: 6px; font-size: 12px; }
+.review-progress-note { color: var(--faint); margin-bottom: 6px; }
+.review-pass { padding: 2px 0; font-variant-numeric: tabular-nums; }
 
 .search-head {
   display: flex;

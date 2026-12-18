@@ -147,6 +147,7 @@ function register({ conversations, send }) {
     return {
       ok: true, files: d.files, chars: d.chars, truncated: d.truncated, source: d.source,
       estimate: pipeline.estimateCost(d.chars), cached: Boolean(cached),
+      passes: pipeline.PASSES.map(({ id, name, model }) => ({ id, name, model })),
     };
   });
 
@@ -164,6 +165,7 @@ function register({ conversations, send }) {
     try {
       const r = await pipeline.runPipeline({
         ...d,
+        onProgress: (p) => send('review:progress', p),
         runPass: ({ pass, prompt }) => subagents.reviewPass({ profileId: profileId || 'ai', cwd: dir, pass, prompt }),
       });
       // Only a run where every pass finished is kept; a cut or failed one is paid for again on retry.
