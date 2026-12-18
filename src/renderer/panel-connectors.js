@@ -119,7 +119,11 @@ function connectorRow(server, disabled, box) {
   if (signIn) {
     signIn.type = 'button';
     signIn.dataset.key = 'sign-in';
-    signIn.addEventListener('click', () => signInConnector(server.name));
+    // signInConnector reports progress in the popover, so open it first.
+    signIn.addEventListener('click', () => {
+      openConnectorPopover(name, box, server.name);
+      signInConnector(server.name);
+    });
   }
   row.append(glyph, name, connectorChip(server, disabled), ...(signIn ? [signIn] : []), connectorSwitch(server.name, disabled));
   row.classList.toggle('dim', disabled);
