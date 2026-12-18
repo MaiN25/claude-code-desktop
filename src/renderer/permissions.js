@@ -34,8 +34,7 @@ async function openPermissions(targetId) {
   permissionsView = backdrop;
   const cwd = state.cwd || '';
   const targets = data.targets;
-  const chatProvider = currentProfileId();
-  let target = targets.find((t) => t.id === targetId) || targets.find((t) => t.id === chatProvider && !t.isDefault) || targets[0];
+  let target = initialPermTarget(targets, targetId);
   let current = null;
 
   sub.textContent = 'Rules decide which tools run without asking, which always ask, and which never run. The app changes only the permissions in your user settings and this folder\'s local settings.';
@@ -46,10 +45,7 @@ async function openPermissions(targetId) {
   const status = node('div', 'manage-status small');
   sheet.append(top, note, body, status);
 
-  const say = (text, error = false) => {
-    status.textContent = text || '';
-    status.classList.toggle('error', Boolean(error));
-  };
+  const say = permSayTo(status);
 
   pick.addEventListener('change', () => {
     target = targets.find((t) => t.id === pick.value) || targets[0];
@@ -85,46 +81,66 @@ async function openPermissions(targetId) {
       say(r.error, true);
       return false;
     }
-    const bits = [done];
-    if (r.refreshed) bits.push(`Updated ${plural(r.refreshed, 'open chat')}.`);
-    for (const n of r.notes || []) if (!current?.notes?.includes(n)) bits.push(n);
+    const message = permChangeMessage(r, done, current);
     draw(r);
-    say(bits.join(' '));
+    say(message);
     return true;
-  }
-
-  function drawNote(res) {
-    permFillNote(note, res);
-    if (res.target.shared) {
-      const go = node('button', 'link-btn');
-      go.textContent = 'Show ~/.claude';
-      go.addEventListener('click', () => {
-        target = targets[0];
-        pick.value = target.id;
-        load();
-      });
-      note.append(' ', go);
-    }
   }
 
   function draw(res) {
     current = res;
-    drawNote(res);
-    body.innerHTML = '';
-    for (const [list, label, hint] of PERM_LISTS) body.appendChild(permSection(res, list, label, hint, change));
-    body.appendChild(permAddForm(res, change, say));
-    body.appendChild(permModeForm(res, change));
-    for (const scope of ['user', 'local']) {
-      const f = res.files[scope];
-      if (f?.error) {
-        const warn = node('div', 'pf-error');
-        warn.textContent = `${tilde(f.path)}: ${f.error}`;
-        body.appendChild(warn);
-      }
-    }
+    permFillNote(note, res, () => {
+      target = targets[0];
+      pick.value = target.id;
+      load();
+    });
+    permFillBody(body, res, change, say);
   }
 
   load();
+}
+
+/** The provider the sheet opens on: the asked-for one, else the open chat's if it has its own setup, else ~/.claude. */
+function initialPermTarget(targets, targetId) {
+  const chatProvider = currentProfileId();
+  return targets.find((t) => t.id === targetId) || targets.find((t) => t.id === chatProvider && !t.isDefault) || targets[0];
+}
+
+/** Rebuild the sheet body: the three rule lists, the add form, the mode form, then file errors. */
+function permFillBody(body, res, change, say) {
+  body.innerHTML = '';
+  for (const [list, label, hint] of PERM_LISTS) body.appendChild(permSection(res, list, label, hint, change));
+  body.appendChild(permAddForm(res, change, say));
+  body.appendChild(permModeForm(res, change));
+  body.append(...permFileErrors(res));
+}
+
+/** The status-line writer: `say(text, isError)`. */
+function permSayTo(status) {
+  return (text, error = false) => {
+    status.textContent = text || '';
+    status.classList.toggle('error', Boolean(error));
+  };
+}
+
+/** What to say after a saved change: `done`, chats updated, and notes not already shown. */
+function permChangeMessage(r, done, current) {
+  const bits = [done];
+  if (r.refreshed) bits.push(`Updated ${plural(r.refreshed, 'open chat')}.`);
+  for (const n of r.notes || []) if (!current?.notes?.includes(n)) bits.push(n);
+  return bits.join(' ');
+}
+
+/** A warning line for each settings file that could not be read or parsed. */
+function permFileErrors(res) {
+  return ['user', 'local']
+    .map((scope) => res.files[scope])
+    .filter((f) => f?.error)
+    .map((f) => {
+      const warn = node('div', 'pf-error');
+      warn.textContent = `${tilde(f.path)}: ${f.error}`;
+      return warn;
+    });
 }
 
 /** The provider picker and the refresh button. */
@@ -148,7 +164,8 @@ function permTargetBar(targets, target) {
   return { top, pick, reload };
 }
 
-function permFillNote(note, res) {
+/** The line under the picker; `showShared` runs from the "Show ~/.claude" link, offered when the provider shares those rules. */
+function permFillNote(note, res, showShared) {
   note.innerHTML = '';
   const bits = [];
   if (res.cwd) bits.push(`Folder: ${tilde(res.cwd)}.`);
@@ -156,6 +173,11 @@ function permFillNote(note, res) {
   if (res.target.shared) bits.push(`${res.target.label} also loads your rules from ~/.claude${res.target.sharesLive ? '' : ' (as of its last sync)'}.`);
   for (const n of res.notes || []) bits.push(n);
   note.textContent = bits.join(' ');
+  if (!res.target.shared) return;
+  const go = node('button', 'link-btn');
+  go.textContent = 'Show ~/.claude';
+  go.addEventListener('click', showShared);
+  note.append(' ', go);
 }
 
 /** One list (allow, ask or deny) with its rules. */
