@@ -126,3 +126,8 @@ test('agents, skills, output styles and always-ask go through the SDK controls',
     assert.deepEqual(r, { ok: false, error: 'This chat is not attached.' });
   }
 });
+
+test('a chat keeps the output style it is started with', () => {
+  assert.equal(new Conversation({ profileId: 'p', cwd: data, outputStyle: 'Learning', emit() {} }).outputStyle, 'Learning');
+  assert.equal(chat().outputStyle, undefined);
+});

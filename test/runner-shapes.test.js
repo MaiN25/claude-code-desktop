@@ -180,3 +180,23 @@ test('carried settings drop what the project or local settings already set', () 
   assert.deepEqual(withoutProjectOverrides(carried, cwd), { attribution: { commit: '' }, permissions: { allow: ['a'] }, env: { B: '3' } });
   assert.equal(withoutProjectOverrides(carried, null), carried);
 });
+
+test('a chat starts with its own output style, which beats the project and user ones', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { flagSettings } = require('../src/main/chat-options');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-style-'));
+  fs.mkdirSync(path.join(cwd, '.claude'));
+  fs.writeFileSync(path.join(cwd, '.claude', 'settings.json'), JSON.stringify({ outputStyle: 'project' }));
+  const carried = { outputStyle: 'user', permissions: { allow: ['a'] } };
+  // No pick: the project still wins over the carried style, as before.
+  assert.equal('outputStyle' in flagSettings({ cwd }, carried), false);
+  assert.equal(flagSettings({ cwd: null }, carried).outputStyle, 'user');
+  // A pick is merged in beside the other flag settings.
+  const picked = flagSettings({ cwd, outputStyle: 'Learning' }, carried);
+  assert.equal(picked.outputStyle, 'Learning');
+  assert.deepEqual(picked.permissions, { allow: ['a'] });
+  assert.equal(typeof picked.bashOutputMaxChars, 'number');
+  assert.equal(flagSettings({ cwd: null, outputStyle: 'Learning' }, undefined).outputStyle, 'Learning');
+});

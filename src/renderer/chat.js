@@ -246,6 +246,7 @@ function ensureConversation() {
       permissionMode: state.permissionMode,
       model: state.chosenModel || undefined,
       effort: state.effort || undefined,
+      outputStyle: state.chatModels[choiceKey()]?.outputStyle || undefined,
       // Switched off before the first turn, so it starts with the right tool list.
       mcpOff: [...offSet()],
       // Tools this chat turned on; kept for its life so its cached prompt stays the same.
