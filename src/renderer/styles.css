@@ -726,31 +726,6 @@ body.platform-mac .topbar { -webkit-app-region: drag; padding-top: 34px; }
 }
 .sidebar-modes button.active { background: var(--raised); color: var(--text); font-weight: 500; }
 
-.project-group { margin-bottom: 2px; }
-.project-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 6px 8px;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  text-align: left;
-  white-space: nowrap;
-  border-radius: var(--radius-md);
-}
-.project-head:hover { background: var(--panel-2); }
-.project-caret { color: var(--faint); font-size: 11px; width: 9px; flex: 0 0 9px; }
-.project-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-count { color: var(--faint); font-weight: 400; font-size: 11px; }
-.project-body { padding-left: 9px; }
-.project-path { font-size: 11px; color: var(--faint); padding: 0 8px 3px 26px; font-family: var(--mono); }
-
 /* --------------------------- subsessions --------------------------- */
 
 .card.subsession { border-color: color-mix(in srgb, var(--accent) 30%, var(--border)); }
@@ -1872,15 +1847,11 @@ pre.quoted {
    row keeps its own radius instead of the focus ring's. */
 .session-item { border-radius: var(--radius-md); }
 
-.tree-empty { padding: 4px 12px 6px 30px; }
-
 /* New turns ease in instead of popping. */
 @media (prefers-reduced-motion: no-preference) {
   .messages > .turn:last-child { animation: turn-in 160ms ease-out; }
   @keyframes turn-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 }
-
-.composer-meta .meta-select { max-width: 150px; }
 
 /* ------------------------------ Groups tab ------------------------------ */
 
@@ -2189,15 +2160,6 @@ pre.quoted {
 
 /* ------------------------------ providers ------------------------------ */
 
-.manage-providers {
-  border: 0;
-  background: transparent;
-  color: var(--faint);
-  padding: 0 8px;
-  cursor: pointer;
-  font-size: 14px;
-}
-.manage-providers:hover { color: var(--text); }
 .providers-backdrop {
   position: fixed;
   inset: 0;
