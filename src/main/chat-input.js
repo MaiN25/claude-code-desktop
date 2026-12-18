@@ -11,6 +11,7 @@
 
 const path = require('node:path');
 const { prepareImage } = require('./image-prep');
+const { imagePart } = require('./user-images');
 
 const IMAGE_TYPES = {
   '.png': 'image/png',
@@ -51,9 +52,14 @@ class InputQueue {
   }
 }
 
-/** Build Messages API content blocks from typed text plus any attachments. */
-function buildContent(text, attachments = []) {
+/**
+ * Build Messages API content blocks from typed text plus any attachments.
+ * `images` is what the transcript shows for the images that were really sent
+ * (the compressed copies), with the file's name.
+ */
+function buildMessage(text, attachments = []) {
   const blocks = [];
+  const images = [];
   const notes = [];
 
   for (const file of attachments) {
@@ -62,7 +68,10 @@ function buildContent(text, attachments = []) {
       try {
         const img = prepareImage(file, mediaType);
         if (img) {
-          blocks.push({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data.toString('base64') } });
+          const block = { type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data.toString('base64') } };
+          blocks.push(block);
+          const part = imagePart(block, path.basename(file));
+          if (part) images.push(part);
           continue;
         }
         // Too big to send as is and could not be shrunk: mention the path instead.
@@ -81,7 +90,7 @@ function buildContent(text, attachments = []) {
     prompt = `${prompt}${prompt ? '\n\n' : ''}Attached file${notes.length > 1 ? 's' : ''}:\n${list}`;
   }
   if (prompt.trim() || !blocks.length) blocks.push({ type: 'text', text: prompt });
-  return blocks;
+  return { content: blocks, images };
 }
 
 /**
@@ -97,4 +106,4 @@ function compactText(instructions) {
   return `/compact ${steer}`;
 }
 
-module.exports = { InputQueue, buildContent, compactText };
+module.exports = { InputQueue, buildMessage, compactText };

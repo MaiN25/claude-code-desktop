@@ -36,6 +36,7 @@ function currentTitle() {
  * sessions can still message its CLI. Returns false when it should close.
  */
 function parkCurrentChat() {
+  closeImageLightbox();
   if (!state.conversationId) return false;
   // Background subagents die with the chat's process, so a chat that still
   // has some keeps running in the background like a busy one.

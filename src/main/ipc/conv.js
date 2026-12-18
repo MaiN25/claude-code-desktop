@@ -62,7 +62,7 @@ function register({ conversations, send }) {
     return { ok: true, ...info };
   });
 
-  onConv('conv:send', (conversation, { text, attachments }) => ({ ok: true, uuid: conversation.send(text, strings(attachments)) }));
+  onConv('conv:send', (conversation, { text, attachments }) => ({ ok: true, ...conversation.send(text, strings(attachments)) }));
 
   onConv('conv:cancel-queued', async (conversation, { uuid }) => ({ ok: true, cancelled: await conversation.cancelQueued(str(uuid) || '') }));
 

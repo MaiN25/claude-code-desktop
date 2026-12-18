@@ -449,6 +449,7 @@ function appendTurn(laneKey, child) {
 }
 
 function clearMessages() {
+  closeImageLightbox();
   dom.messages.innerHTML = '';
   dom.messages.appendChild(dom.emptyState);
   dom.emptyState.hidden = false;
