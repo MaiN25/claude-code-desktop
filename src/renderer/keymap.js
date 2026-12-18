@@ -40,6 +40,45 @@ async function saveShortcuts(overrides) {
   refreshShortcutTexts();
 }
 
+/** One row: label, a note, the keys button (click to record) and the reset button. */
+function shortcutRow(cmd, accel, noteText, { record, reset: onReset }) {
+  const row = node('div', 'shortcut-row');
+  row.dataset.id = cmd.id;
+  const label = node('span', 'shortcut-label');
+  label.textContent = cmd.label;
+  const note = node('span', 'shortcut-note muted small');
+  note.textContent = noteText;
+  const keys = node('button', 'shortcut-keys');
+  keys.textContent = Shortcuts.display(accel, IS_MAC) || 'None';
+  keys.classList.toggle('none', !accel);
+  keys.title = 'Click, then press the new keys';
+  keys.addEventListener('click', () => {
+    record(keys, note);
+    keys.classList.add('recording');
+    keys.textContent = 'Press keys…';
+    note.textContent = '';
+    bridge.setShortcutRecording({ on: true });
+  });
+  const reset = node('button', 'btn btn-ghost btn-sm shortcut-reset');
+  reset.appendChild(icon('reset'));
+  reset.title = `Back to the default (${Shortcuts.display(cmd.default, IS_MAC) || 'none'})`;
+  reset.setAttribute('aria-label', `Reset ${cmd.label}`);
+  reset.hidden = !(cmd.id in state.shortcuts);
+  reset.addEventListener('click', onReset);
+  row.append(label, note, keys, reset);
+  return row;
+}
+
+/** Notes for the two rows involved when a new shortcut took keys from another command. */
+function takenNotes(id, took) {
+  if (!took) return {};
+  const label = (cmdId) => Shortcuts.COMMANDS.find((c) => c.id === cmdId).label;
+  return {
+    [id]: `Moved from “${label(took)}”.`,
+    [took]: `Its keys went to “${label(id)}”.`,
+  };
+}
+
 /**
  * Every command with its keys. Click the keys and press new ones; the menu
  * stands down meanwhile, so the press is recorded rather than run.
@@ -89,36 +128,17 @@ function openShortcuts() {
         title.textContent = group;
         list.appendChild(title);
       }
-      const row = node('div', 'shortcut-row');
-      row.dataset.id = cmd.id;
-      const label = node('span', 'shortcut-label');
-      label.textContent = cmd.label;
-      const note = node('span', 'shortcut-note muted small');
-      note.textContent = notes[cmd.id] || '';
-      const keys = node('button', 'shortcut-keys');
-      keys.textContent = Shortcuts.display(now[cmd.id], IS_MAC) || 'None';
-      keys.classList.toggle('none', !now[cmd.id]);
-      keys.title = 'Click, then press the new keys';
-      keys.addEventListener('click', () => {
-        stopRecording();
-        recording = { id: cmd.id, button: keys, note };
-        keys.classList.add('recording');
-        keys.textContent = 'Press keys…';
-        note.textContent = '';
-        bridge.setShortcutRecording({ on: true });
-      });
-      const reset = node('button', 'btn btn-ghost btn-sm shortcut-reset');
-      reset.appendChild(icon('reset'));
-      reset.title = `Back to the default (${Shortcuts.display(cmd.default, IS_MAC) || 'none'})`;
-      reset.setAttribute('aria-label', `Reset ${cmd.label}`);
-      reset.hidden = !(cmd.id in state.shortcuts);
-      reset.addEventListener('click', async () => {
-        stopRecording();
-        await saveShortcuts(Shortcuts.reset(state.shortcuts, cmd.id));
-        draw();
-      });
-      row.append(label, note, keys, reset);
-      list.appendChild(row);
+      list.appendChild(shortcutRow(cmd, now[cmd.id], notes[cmd.id] || '', {
+        record: (keys, note) => {
+          stopRecording();
+          recording = { id: cmd.id, button: keys, note };
+        },
+        reset: async () => {
+          stopRecording();
+          await saveShortcuts(Shortcuts.reset(state.shortcuts, cmd.id));
+          draw();
+        },
+      }));
     }
   };
 
@@ -153,13 +173,7 @@ function openShortcuts() {
     stopRecording();
     const { overrides, took } = Shortcuts.assign(state.shortcuts, id, accel, IS_MAC);
     await saveShortcuts(overrides);
-    const notes = {};
-    if (took) {
-      const from = Shortcuts.COMMANDS.find((c) => c.id === took);
-      notes[id] = `Moved from “${from.label}”.`;
-      notes[took] = `Its keys went to “${Shortcuts.COMMANDS.find((c) => c.id === id).label}”.`;
-    }
-    draw(notes);
+    draw(takenNotes(id, took));
   }
 
   document.addEventListener('keydown', onKey, true);
