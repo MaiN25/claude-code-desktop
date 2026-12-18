@@ -200,7 +200,7 @@ Every token-related change is measured, not assumed. Run
    a method.
 2. `boot.js`: add a `case 'new-kind'` to `handleConversationEvent`.
 3. If a chat in the background needs to react (status, notification),
-   handle it in `bufferEvent` in `chat.js` too.
+   handle it in `bufferEvent` in `chat-background.js` too.
 
 ### Add a setting
 

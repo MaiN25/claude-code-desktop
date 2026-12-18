@@ -198,6 +198,7 @@ function popoverActions(pop, server, disabled) {
 const SIGN_IN_WAIT_MS = 5000;
 const SIGN_IN_POLL_MS = 2000;
 const SIGN_IN_POLL_LIMIT_MS = 3 * 60 * 1000;
+let connectorPop = null; // { el, name, list, anchor, busy, result, listeners }
 let signInWait = null; // { name, conversationId, timer, asked, fallback, polling }
 
 /** A sign-in or reconnect has ended: the popover, if still open, stops spinning and shows `result`. */

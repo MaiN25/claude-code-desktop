@@ -41,6 +41,17 @@ async function drawManagePlugins(ctx) {
   ctx.body.append(installBox, list, mktTitle, mkts, mktBox);
 
   suggestAvailablePlugins(ctx, id, options);
+
+  const showing = ctx.target;
+  const res = await bridge.configPlugins(ctx.ask());
+  if (showing !== ctx.target || !list.isConnected) return;
+  if (!res.ok) return (list.textContent = res.error);
+  list.innerHTML = '';
+  if (!res.installed.length) list.textContent = 'No plugins installed here yet.';
+  for (const p of res.installed) list.appendChild(managePluginRow(ctx, p));
+  if (!res.marketplaces.length) mkts.textContent = 'No marketplaces added.';
+  for (const m of res.marketplaces) mkts.appendChild(manageMarketplaceRow(ctx, m));
+
   install.addEventListener('click', async () => {
     const value = id.value.trim();
     if (!value) return;
@@ -61,16 +72,6 @@ async function drawManagePlugins(ctx) {
     ctx.report(r, `Added the marketplace${r.name ? ` ${r.name}` : ''}.`);
     if (r.ok) redrawManagePlugins(ctx);
   });
-
-  const showing = ctx.target;
-  const res = await bridge.configPlugins(ctx.ask());
-  if (showing !== ctx.target || !list.isConnected) return;
-  if (!res.ok) return (list.textContent = res.error);
-  list.innerHTML = '';
-  if (!res.installed.length) list.textContent = 'No plugins installed here yet.';
-  for (const p of res.installed) list.appendChild(managePluginRow(ctx, p));
-  if (!res.marketplaces.length) mkts.textContent = 'No marketplaces added.';
-  for (const m of res.marketplaces) mkts.appendChild(manageMarketplaceRow(ctx, m));
 }
 
 /** Fill the install box's suggestions with the available plugins, the first time it is focused. */

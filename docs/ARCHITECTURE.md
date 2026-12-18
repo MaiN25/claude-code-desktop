@@ -157,7 +157,7 @@ That is the rule that keeps the renderer testable without a browser.
 
 ## A chat turn, end to end
 
-1. **Send.** Before sending, `chat.js` may stop with a card: in a large
+1. **Send.** Before sending, `chat-send.js` may stop with a card: in a large
    chat whose prompt cache has expired it offers to compact first, and when
    the message looks like a new task it offers a new chat (a cheap
    `subagents.js` check). Then `send()` calls `api.startConversation` when
@@ -176,7 +176,7 @@ That is the rule that keeps the renderer testable without a browser.
    (`delta`, `assistant-text`, `tool-use`, `tool-result`, `turn-end`, …),
    each tagged with `conversationId` and a `lane` (the main thread, or the
    tool call of a sub-agent). `ipc/conv.js` forwards them on `conv:event`.
-5. **Route.** `chat.js` `routeConversationEvent` sends an event to the
+5. **Route.** `chat-background.js` `routeConversationEvent` sends an event to the
    chat on screen, or buffers it in that chat's background view, which
    replays it when you switch back.
    Leaving an idle chat parks it too, as a view with status `idle` and an
@@ -227,8 +227,8 @@ own text instead of stacking), `stderr` (what the CLI printed: kept in the
 console, and shown as a collapsed "Claude Code output" card when a line looks
 like an error or the turn fails), `error`, `turn-end` (its `text` for a failed
 turn comes from `resultErrorText`), `closed`, `compact` (a compaction's progress card,
-`handleCompactEvent` in `transcript.js`), `rate-limit` (a subscription's
-usage window, in the status bar through `handleRateLimit` in `panel.js`).
+`handleCompactEvent` in `transcript-cards.js`), `rate-limit` (a subscription's
+usage window, in the status bar through `handleRateLimit` in `panel-spend.js`).
 
 They are produced in `messages.js` (`translate`, applied by `runner.js`) and handled in `boot.js`
 (`handleConversationEvent`). Add a new kind in both places. Failure codes

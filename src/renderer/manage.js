@@ -3,7 +3,7 @@
  * The Connectors and plugins sheet: add and remove connectors (MCP servers) for good, and
  * install, uninstall, enable and disable plugins and marketplaces, without a
  * terminal. Main runs Claude Code's own subcommands for every change
- * (claude-config.js), then brings running chats up to date.
+ * (mcp-servers.js and plugins.js, through config-cli.js), then brings running chats up to date.
  *
  * This file is the sheet itself: the provider picker, the two tabs, the status line and the
  * `ctx` object the tabs share. The tabs are `manage-servers.js` (Connectors) and

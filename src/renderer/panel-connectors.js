@@ -49,7 +49,6 @@ async function setConnector(name, enabled) {
 let connectorSheet = null; // { list, refreshBtn, loading }
 let connectorsBusy = false;
 let connectorNote = null; // { conversationId, text, error }: the last Refresh outcome
-let connectorPop = null; // { el, name, list, anchor, busy, result, listeners }
 
 const FAILING = new Set(['failed', 'needs-auth']);
 const REFRESH_TITLE = 'Reconnect failed connectors and check them again';

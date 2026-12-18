@@ -231,7 +231,7 @@ async function applyLayoutPrefs(boot) {
   if (boot.keepAwake) renderKeepAwake((await bridge.keepAwake({ on: true })).on);
 }
 
-/** The first usable profile, and a banner when the setup is blocked. */
+/** Pick the last used profile if it works, else the first that does, and show it. */
 function chooseProfile(boot) {
   const preferred =
     state.profiles.find((p) => p.id === boot.lastProfile && p.ok) ||
@@ -242,6 +242,7 @@ function chooseProfile(boot) {
   renderModelPicker();
 }
 
+/** A banner when the setup is blocked, or the chosen profile cannot run. */
 function showSetupBanner(boot) {
   const blocked = state.profiles.filter((p) => !p.ok);
   if (boot.setupProblem) showBanner(boot.setupProblem.reason, boot.setupProblem.remedy);
