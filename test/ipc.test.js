@@ -147,6 +147,18 @@ test('the permissions sheet writes only user and local settings', async () => {
   assert.match(noFolder.error, /Open a folder/);
 });
 
+test('the Claude Code settings sheet refuses keys outside its allowlist', async () => {
+  for (const key of ['env', 'apiKeyHelper', 'permissions', 'hooks', undefined]) {
+    const r = await call('claude-settings:set', { profileId: '~', key, value: 'x' });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /cannot be changed here/);
+  }
+  const bad = await call('claude-settings:set', { profileId: '~', key: 'cleanupPeriodDays', value: -5 });
+  assert.match(bad.error, /whole number of days/);
+  const unknown = await call('claude-settings:set', { profileId: 'nope', key: 'model', value: 'opus' });
+  assert.deepEqual(unknown, { ok: false, error: 'Unknown provider "nope".' });
+});
+
 test('the input checks take short text and listed values only', () => {
   assert.equal(str('abc'), 'abc');
   assert.equal(str(''), '');

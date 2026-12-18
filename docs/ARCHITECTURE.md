@@ -60,8 +60,8 @@ that first. This table is the map.
 | `mcp-servers.js` | Lists MCP servers by scope from `.claude.json` and `.mcp.json` (read only), checks their health (`mcp list`), adds and removes them. Only env and header keys, and URLs without their query, go back. |
 | `plugins.js` | Installs, enables, disables and uninstalls plugins and adds and removes marketplaces; lists them from `plugin list --json`. |
 | `chat-refresh.js` | `refreshChat`: `setMcpServers`, `toggleMcpServer` or `reloadPlugins` on each running chat a change `reaches`. |
-| `ipc/permissions.js` | `permissions:*`: the Permissions sheet, for a provider's folder or `~`, and the open folder. Lists rules from the user and local files, the project and managed tiers (`resolveSettings`, in the `withConfigDir` queue), what a provider loads from ~/.claude, and the open chat's own (`listPermissionRules`: descriptions, session rules). After a change, running CLIs re-read the file themselves; chats of providers that load ~/.claude's settings live get it through `applyFlagSettings`. |
-| `permissions.js` | Checks rules (`Tool` or `Tool(specifier)`) and modes (the SDK's `PermissionMode`), and changes only `permissions.allow`/`ask`/`deny` and `defaultMode` in the user `settings.json` and the folder's `.claude/settings.local.json`: every other key kept in order, written through a temp file and a rename with the file's mode (through a link to its target), one backup in the app data folder's `settings-backups/` before the first change of a run, refused when the file changed since the sheet read it (mtime and hash) or does not parse. |
+| `ipc/permissions.js` | `permissions:*`: the Permissions sheet, for a provider's folder or `~`, and the open folder. Lists rules from the user and local files, the project and managed tiers (`resolveSettings`, in the `withConfigDir` queue), what a provider loads from ~/.claude, and the open chat's own (`listPermissionRules`: descriptions, session rules). After a change, running CLIs re-read the file themselves; chats of providers that load ~/.claude's settings live get it through `applyFlagSettings`. Also `claude-settings:*`: the Claude Code settings sheet's values from the user file and its Effective settings list (`resolveSettings` effective and provenance, masked in main), and one allowlisted key set in the user file. |
+| `permissions.js` | Checks rules (`Tool` or `Tool(specifier)`) and modes (the SDK's `PermissionMode`), and changes only `permissions.allow`/`ask`/`deny` and `defaultMode` in the user `settings.json` and the folder's `.claude/settings.local.json`, plus the keys in `SETTING_KEYS` (thinking, summaries, output style, attribution, co-authored-by, auto memory, auto compact, fast mode, fallback models, cleanup days, language, effort, model; each value checked) in the user file only: every other key kept in order, written through a temp file and a rename with the file's mode (through a link to its target), one backup in the app data folder's `settings-backups/` before the first change of a run, refused when the file changed since the sheet read it (mtime and hash) or does not parse. |
 | `ipc/housekeeping.js` | Compressed archive, worktrees, folder and file pickers, `shell:reveal`, `env:info`. |
 | `menu.js` | The application menu, with keys from the shortcut prefs, and the right-click text menu. Taken down while the shortcuts sheet records. |
 | `prefs.js` | `prefs.json`, held in memory; a file that will not parse is moved aside. `costPrefs` gives the cost settings with their defaults. |
@@ -151,6 +151,7 @@ framework. Each file adds functions to the shared page scope, and only
 | `panel-connectors.js` | Connector rows (status, Sign in, switch), per-chat switches, Refresh and reconnect, the Connectors sheet (`/mcp`). |
 | `panel-connector-popover.js` | One connector's details popover: Reconnect and Sign in. |
 | `panel-spend.js` | Spend records and breakdowns, week bars, account and plan usage, rate limits, the status bar's usage segment. |
+| `claude-settings.js` | The Claude Code settings sheet (Settings… beside the mode picker): the allowlisted settings as form controls for a provider's user settings.json, and the Effective settings list with each key's source and an Open file button (`shell:reveal`). Values arrive masked: env values and anything key, token, header or helper-like never reach the renderer. |
 | `permissions.js` | The Permissions sheet (menu, `/permissions`, or Rules… beside the mode picker): Allow, Ask and Deny, each rule a plain description with its syntax as a hint, and a scope badge, Remove and Add rule for user and folder-local rules, the default permission mode. |
 | `manage.js` | The Connectors and plugins sheet (menu, or Add or remove connectors… under the connectors): the sheet, provider picker and tabs. |
 | `manage-servers.js` | Its Connectors tab: list, health check, remove, add a connector. |
@@ -267,7 +268,7 @@ App data folder: `~/Library/Application Support/Claude Code` on macOS,
 | `reviews.json` | Diff review cache |
 | `children.json` | Pids of running CLI processes, for crash cleanup |
 | `compressed.json` | Index of archived (gzipped) chats |
-| `settings-backups/` | A settings file as it was before the Permissions sheet's first change of an app run: `<sha1 of its path, 12 chars>-<name>.bak`, mode 0600, with `index.json` mapping each hash to the file's path |
+| `settings-backups/` | A settings file as it was before the first change of an app run from the Permissions or Claude Code settings sheet: `<sha1 of its path, 12 chars>-<name>.bak`, mode 0600, with `index.json` mapping each hash to the file's path |
 | renderer `localStorage` | Unsent drafts |
 
 Cache folder: `~/Library/Caches/ClaudeCodeDesktop` (macOS),
@@ -288,7 +289,8 @@ replaces a transcript with its `.gz` copy, and restoring puts it back.
 skills, agents, commands and output styles, the `shared-*.json` snapshots and
 `.ccd-sync.json`, the list of what it copied.
 The Permissions sheet (`permissions.js`) edits the `permissions` key, and
-nothing else, of the provider's `settings.json` (or `~/.claude/settings.json`)
+the Claude Code settings sheet edits the keys in `SETTING_KEYS` (user file
+only), and nothing else, of the provider's `settings.json` (or `~/.claude/settings.json`)
 and of a folder's `.claude/settings.local.json`, keeping a copy of each from
 before its first change of a run in the app data folder (`settings-backups/`),
 never next to the file. It never writes a project or managed settings file.
@@ -318,7 +320,7 @@ Each of these is a choice that looks odd until you know why.
 | Compact at 200k tokens by default | Every turn re-sends the whole history. A 1M window that fills up costs far more per turn than an earlier compaction. |
 | Sub-chats are an in-process tool that waits for the card | The tool result is how Claude learns the choice, so it never does the work twice. No permission card: the sub-chat card is the question. The new chat is linked to its parent through the same `forks` pref as a fork. |
 | Read Claude Desktop's stores, never write them | Joining chat legs needs them, but another app owns that data. |
-| The app edits the `permissions` key of user and folder-local settings.json itself | The SDK can read rules but has no call to change them on demand. Writes are atomic, keep a backup, and refuse if the file changed. |
+| The app edits the `permissions` key of user and folder-local settings.json, and an allowlist of other keys in the user file, itself | The SDK can read rules but has no call to change them on demand. Writes are atomic, keep a backup, and refuse if the file changed. |
 | Platform differences in one module, platform passed as an option | One place to look for OS-specific code, and every branch is testable on a Mac. |
 
 ## Packaging

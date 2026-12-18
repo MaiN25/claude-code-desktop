@@ -82,6 +82,8 @@ contextBridge.exposeInMainWorld('api', {
   configRemoveMarketplace: invoke('config:remove-marketplace'),
   permissionsList: invoke('permissions:list'),
   permissionsChange: invoke('permissions:change'),
+  claudeSettingsList: invoke('claude-settings:list'),
+  claudeSettingsSet: invoke('claude-settings:set'),
   spendHistory: invoke('spend:history'),
   chatCost: invoke('spend:chat'),
 
