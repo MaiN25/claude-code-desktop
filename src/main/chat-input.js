@@ -9,8 +9,8 @@
  * the person sends one.
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
+const { prepareImage } = require('./image-prep');
 
 const IMAGE_TYPES = {
   '.png': 'image/png',
@@ -60,11 +60,12 @@ function buildContent(text, attachments = []) {
     const mediaType = IMAGE_TYPES[path.extname(file).toLowerCase()];
     if (mediaType) {
       try {
-        blocks.push({
-          type: 'image',
-          source: { type: 'base64', media_type: mediaType, data: fs.readFileSync(file).toString('base64') },
-        });
-        continue;
+        const img = prepareImage(file, mediaType);
+        if (img) {
+          blocks.push({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data.toString('base64') } });
+          continue;
+        }
+        // Too big to send as is and could not be shrunk: mention the path instead.
       } catch {
         /* fall through to a path mention */
       }

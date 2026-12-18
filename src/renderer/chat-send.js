@@ -312,6 +312,11 @@ function renderAttachments() {
     const label = node('span');
     label.textContent = baseName(file);
     label.title = file;
+    if (/\.(png|jpe?g|gif|webp)$/i.test(file)) {
+      bridge.imageInfo({ path: file }).then((r) => {
+        if (r.ok) label.title = `${file}\n${r.text}`;
+      });
+    }
     const remove = node('button');
     remove.append(icon('close', { size: 12 }));
     remove.title = 'Remove';
