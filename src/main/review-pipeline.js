@@ -1,6 +1,6 @@
 'use strict';
 /**
- * `/review`: a multi-pass review of the working diff, on demand only.
+ * `/multireview`: a multi-pass review of the working diff, on demand only.
  *
  * Three isolated, read-only helper runs look at the same diff with different
  * jobs (correctness, deletion-first, fresh eyes). They never see each other or
@@ -14,8 +14,10 @@
 
 const { git } = require('./worktrees');
 
-/** Diff text handed to each pass, at most. */
-const MAX_DIFF_CHARS = 60_000;
+/** A batch of whole files is at most this long: the size the passes were measured on. */
+const CHUNK_CHARS = 40_000;
+/** At most this many batches are reviewed; files past them are listed as not reviewed. */
+const MAX_CHUNKS = 5;
 /** Findings this many lines apart or fewer can be the same one, if they talk about the same thing. */
 const LINE_WINDOW = 5;
 /** The last line of a complete reply; a reply without it was cut short. */
@@ -56,6 +58,47 @@ const RANK = { blocker: 3, nit: 2, fyi: 1 };
 
 /* ------------------------------- the diff -------------------------------- */
 
+/** The diff as one `{ file, text }` per file, in git's order. */
+function splitByFile(diff) {
+  return String(diff).split(/^(?=diff --git )/m).filter(Boolean).map((text) => ({
+    file: (/^diff --git a\/(.+?) b\//.exec(text) || [])[1] || 'unknown',
+    text,
+  }));
+}
+
+/**
+ * The diff as batches of whole files, each at most `size` characters, so no
+ * file is split and neighbouring files (git sorts by path) stay together. A
+ * single file longer than `size` is cut and listed in `oversized`. Past `max`
+ * batches, files that no longer fit are listed in `skipped`.
+ */
+function chunkDiff(diff, { size = CHUNK_CHARS, max = MAX_CHUNKS } = {}) {
+  const chunks = [];
+  const skipped = [];
+  const oversized = [];
+  let cur = null;
+  for (const part of splitByFile(diff)) {
+    let text = part.text;
+    if (text.length > size) {
+      oversized.push(part.file);
+      text = text.slice(0, size);
+    }
+    if (cur && cur.chars + text.length <= size) {
+      cur.files.push(part.file);
+      cur.diff += text;
+      cur.chars += text.length;
+      continue;
+    }
+    if (chunks.length >= max) {
+      skipped.push(part.file);
+      continue;
+    }
+    cur = { files: [part.file], diff: text, chars: text.length };
+    chunks.push(cur);
+  }
+  return { chunks, skipped, oversized };
+}
+
 /**
  * The diff to review in `cwd`: uncommitted changes against HEAD, else this
  * branch against the default branch. `{ ok: false, error }` when there is
@@ -68,19 +111,55 @@ async function collectDiff(cwd) {
   let source = 'uncommitted changes';
   let spec = ['HEAD'];
   let r = await git(['diff', '--no-color', ...spec], cwd, { timeout: 30_000 });
-  if (r.ok && !r.out) {
+  if (!r.ok) return { ok: false, error: r.err || 'git diff failed.' };
+  // New files git does not track yet are changes too: `git diff HEAD` leaves them out.
+  const fresh = await newFileDiffs(cwd);
+  let text = [r.out, fresh.diff].filter(Boolean).join('\n');
+  let files = [...(await git(['diff', '--name-only', ...spec], cwd)).out.split('\n').filter(Boolean), ...fresh.files];
+  if (fresh.files.length) source = `uncommitted changes, ${fresh.files.length} of them new files`;
+  if (!text) {
     const base = await defaultBase(cwd);
     if (base) {
       source = `this branch against ${base}`;
       spec = [`${base}...HEAD`];
       r = await git(['diff', '--no-color', ...spec], cwd, { timeout: 30_000 });
+      if (!r.ok) return { ok: false, error: r.err || 'git diff failed.' };
+      text = r.out;
+      files = (await git(['diff', '--name-only', ...spec], cwd)).out.split('\n').filter(Boolean);
     }
   }
-  if (!r.ok) return { ok: false, error: r.err || 'git diff failed.' };
-  if (!r.out) return { ok: false, error: 'No changes to review: the working tree is clean and the branch matches its base.' };
-  const files = (await git(['diff', '--name-only', ...spec], cwd)).out.split('\n').filter(Boolean);
-  const truncated = r.out.length > MAX_DIFF_CHARS;
-  return { ok: true, diff: truncated ? r.out.slice(0, MAX_DIFF_CHARS) : r.out, chars: r.out.length, truncated, files, source, head };
+  if (!text) return { ok: false, error: 'No changes to review: the working tree is clean and the branch matches its base.' };
+  const { chunks, skipped, oversized } = chunkDiff(text);
+  return { ok: true, diff: text, chars: text.length, chunks, skipped, oversized, files, source, head };
+}
+
+/** Largest new file, in bytes, that is read into the review. */
+const MAX_NEW_FILE_BYTES = 200_000;
+/** Most new files read into one review. */
+const MAX_NEW_FILES = 40;
+
+/**
+ * The untracked files of the folder as a diff each against nothing, as git
+ * itself shows a new file. Binary and large files are left out.
+ */
+async function newFileDiffs(cwd) {
+  const list = await git(['-c', 'core.quotepath=off', 'ls-files', '--others', '--exclude-standard'], cwd);
+  const names = list.ok ? list.out.split('\n').filter(Boolean).slice(0, MAX_NEW_FILES) : [];
+  const files = [];
+  const parts = [];
+  for (const name of names) {
+    try {
+      const stat = require('node:fs').statSync(require('node:path').join(cwd, name));
+      if (!stat.isFile() || stat.size > MAX_NEW_FILE_BYTES) continue;
+    } catch {
+      continue;
+    }
+    const d = await git(['-c', 'core.quotepath=off', 'diff', '--no-index', '--no-color', '--', '/dev/null', name], cwd);
+    if (!d.out || /^Binary files /m.test(d.out)) continue;
+    files.push(name);
+    parts.push(d.out);
+  }
+  return { diff: parts.join('\n'), files };
 }
 
 /** `origin/main`, `main` or `master`, whichever exists and is not where HEAD already is. */
@@ -98,17 +177,25 @@ async function defaultBase(cwd) {
 /* ------------------------------ the estimate ----------------------------- */
 
 /**
- * A rough price for one run, in dollars. Each pass reads the diff once and
+ * A rough price for reviewing one batch, in dollars. Each pass reads the diff once and
  * re-sends it on up to three more turns, so cost scales with the diff: about
  * 3.5 characters a token, Sonnet at $3 in and $15 out per million tokens and
  * Haiku at a third of that. It is a guide for the confirm card, not a quote.
  */
 function estimateCost(chars) {
-  const inTokens = (Math.min(chars, MAX_DIFF_CHARS) / 3.5 + 1_500) * 3;
+  const inTokens = (Math.min(chars, CHUNK_CHARS) / 3.5 + 1_500) * 3;
   const outTokens = 600;
   const perPass = (model) => (inTokens * 3 + outTokens * 15) / 1e6 / (model === 'haiku' ? 3 : 1);
   const usd = PASSES.reduce((sum, p) => sum + perPass(p.model), 0);
   return { usd, low: usd * 0.5, high: usd * 1.6 };
+}
+
+/** The price of every batch of a diff added up. */
+function estimateTotal(chunks) {
+  return chunks.reduce((sum, c) => {
+    const e = estimateCost(c.chars);
+    return { usd: sum.usd + e.usd, low: sum.low + e.low, high: sum.high + e.high };
+  }, { usd: 0, low: 0, high: 0 });
 }
 
 /* ------------------------------- the parse ------------------------------- */
@@ -192,24 +279,30 @@ function groupFindings(all) {
 }
 
 /** The result as markdown for the findings card. */
-function renderReport({ groups, passes, source, files, truncated }) {
-  const total = passes.length;
+function renderReport({ groups, passes, source, files, chunks = 1, reviewed = files.length, skipped = [], oversized = [] }) {
   const lines = [];
-  lines.push(`Reviewed ${files.length} file${files.length === 1 ? '' : 's'} (${source}) in ${total} passes.`);
-  if (truncated) lines.push(`The diff was cut to ${MAX_DIFF_CHARS.toLocaleString('en-US')} characters, so later files were not reviewed.`);
+  const noun = (n, w) => `${n} ${n === 1 ? w : `${w}${w.endsWith('ch') ? 'es' : 's'}`}`;
+  lines.push(`Reviewed ${reviewed === files.length ? noun(files.length, 'file') : `${reviewed} of ${noun(files.length, 'file')}`} (${source}) in ${noun(chunks, 'batch')}, three passes each.`);
+  if (skipped.length) {
+    lines.push(`Not reviewed, the diff is over ${noun(MAX_CHUNKS, 'batch')} of ${CHUNK_CHARS.toLocaleString('en-US')} characters: ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? `, and ${skipped.length - 8} more` : ''}.`);
+  }
+  if (oversized.length) {
+    lines.push(`Only the first ${CHUNK_CHARS.toLocaleString('en-US')} characters were reviewed of: ${oversized.slice(0, 5).join(', ')}.`);
+  }
+  const where = (p) => (chunks > 1 ? `${p.name}, batch ${p.chunk}` : p.name);
   const failed = passes.filter((p) => p.error);
   const cut = passes.filter((p) => !p.error && !p.complete);
-  if (failed.length) lines.push(`Failed: ${failed.map((p) => `${p.name} (${p.error})`).join('; ')}.`);
-  if (cut.length) lines.push(`Possibly cut short: ${cut.map((p) => p.name).join(', ')} (no closing line), so it may have more to say.`);
+  if (failed.length) lines.push(`Failed: ${failed.map((p) => `${where(p)} (${p.error})`).join('; ')}.`);
+  if (cut.length) lines.push(`Possibly cut short: ${cut.map(where).join(', ')} (no closing line), so it may have more to say.`);
   lines.push('');
   if (!groups.length) {
     lines.push(passes.every((p) => p.error) ? 'No pass finished.' : 'No findings from any pass.');
     return lines.join('\n');
   }
-  const ran = passes.filter((p) => !p.error).length;
+  const ran = new Set(passes.filter((p) => !p.error).map((p) => p.name)).size;
   for (const g of groups) {
-    const where = g.line ? `${g.path}:${g.line}` : g.path;
-    lines.push(`- **${g.severity}** \`${where}\` — ${g.text} _(${g.passes.length} of ${ran}: ${g.passes.join(', ')})_`);
+    const at = g.line ? `${g.path}:${g.line}` : g.path;
+    lines.push(`- **${g.severity}** \`${at}\` — ${g.text} _(${g.passes.length} of ${ran}: ${g.passes.join(', ')})_`);
     for (const o of g.others.slice(0, 2)) lines.push(`- ↳ also raised as ${o.severity}: ${o.text.length > 180 ? `${o.text.slice(0, 177)}…` : o.text}`);
   }
   return lines.join('\n');
@@ -218,31 +311,43 @@ function renderReport({ groups, passes, source, files, truncated }) {
 /* ------------------------------- the run --------------------------------- */
 
 /**
- * Run the passes at the same time and merge. `runPass({ pass, prompt })`
- * returns `{ text, costUsd, partial }`; it is injected so tests need no model.
- * One pass failing does not stop the others.
+ * Review each batch of files, one batch after another; within a batch the
+ * passes run at the same time. All findings are then merged and grouped.
+ * `runPass({ pass, prompt, chunk })` returns `{ text, costUsd, partial }`; it
+ * is injected so tests need no model. One pass failing does not stop the
+ * others. Without `chunks`, `diff` and `files` are reviewed as one batch.
  */
-async function runPipeline({ diff, files, source, truncated, runPass, onProgress = () => {}, passes = PASSES }) {
-  const prompt = `Files changed: ${files.join(', ')}\n\nUnified diff:\n${diff}`;
-  const results = await Promise.all(passes.map(async (pass) => {
-    const started = Date.now();
-    const tell = (state, extra) => { try { onProgress({ id: pass.id, name: pass.name, state, ms: Date.now() - started, ...extra }); } catch { /* a bad listener must not stop the review */ } };
-    tell('running');
-    try {
-      const r = await runPass({ pass, prompt });
-      const parsed = parseFindings(r.text, pass.name);
-      tell('done', { findings: parsed.findings.length, costUsd: r.costUsd || 0, cut: !parsed.complete || Boolean(r.partial) });
-      return { name: pass.name, costUsd: r.costUsd || 0, complete: parsed.complete && !r.partial, findings: parsed.findings, none: parsed.none };
-    } catch (err) {
-      tell('failed', { error: String(err?.message || err).slice(0, 120) });
-      return { name: pass.name, costUsd: 0, complete: false, findings: [], error: String(err?.message || err).slice(0, 120) };
-    }
-  }));
+async function runPipeline({ chunks, diff, files, source, skipped = [], oversized = [], runPass, onProgress = () => {}, passes = PASSES }) {
+  const batches = chunks || [{ files, diff }];
+  const results = [];
+  for (let i = 0; i < batches.length; i++) {
+    const batch = batches[i];
+    const note = batches.length > 1
+      ? `This is batch ${i + 1} of ${batches.length} of a larger change. The other files are reviewed in other batches; you may still Read or Grep them for callers.\n\n`
+      : '';
+    const prompt = `${note}Files changed: ${batch.files.join(', ')}\n\nUnified diff:\n${batch.diff}`;
+    const done = await Promise.all(passes.map(async (pass) => {
+      const started = Date.now();
+      const tell = (state, extra) => { try { onProgress({ id: pass.id, name: pass.name, chunk: i + 1, chunks: batches.length, state, ms: Date.now() - started, ...extra }); } catch { /* a bad listener must not stop the review */ } };
+      tell('running');
+      try {
+        const r = await runPass({ pass, prompt, chunk: i + 1 });
+        const parsed = parseFindings(r.text, pass.name);
+        tell('done', { findings: parsed.findings.length, costUsd: r.costUsd || 0, cut: !parsed.complete || Boolean(r.partial) });
+        return { name: pass.name, chunk: i + 1, costUsd: r.costUsd || 0, complete: parsed.complete && !r.partial, findings: parsed.findings, none: parsed.none };
+      } catch (err) {
+        tell('failed', { error: String(err?.message || err).slice(0, 120) });
+        return { name: pass.name, chunk: i + 1, costUsd: 0, complete: false, findings: [], error: String(err?.message || err).slice(0, 120) };
+      }
+    }));
+    results.push(...done);
+  }
   const groups = groupFindings(results.flatMap((r) => r.findings));
   const costUsd = results.reduce((sum, r) => sum + r.costUsd, 0);
-  const text = renderReport({ groups, passes: results, source, files, truncated });
+  const reviewed = batches.reduce((sum, b) => sum + b.files.length, 0);
+  const text = renderReport({ groups, passes: results, source, files, chunks: batches.length, reviewed, skipped, oversized });
   const failedAll = results.every((r) => r.error);
-  return { ok: !failedAll, error: failedAll ? results[0].error : undefined, text, costUsd, groups: groups.length, passes: results.length };
+  return { ok: !failedAll, error: failedAll ? results[0].error : undefined, text, costUsd, groups: groups.length, passes: results.length, chunks: batches.length };
 }
 
-module.exports = { PASSES, SENTINEL, MAX_DIFF_CHARS, collectDiff, estimateCost, parseFindings, groupFindings, renderReport, runPipeline };
+module.exports = { PASSES, SENTINEL, CHUNK_CHARS, MAX_CHUNKS, chunkDiff, collectDiff, estimateCost, estimateTotal, parseFindings, groupFindings, renderReport, runPipeline };

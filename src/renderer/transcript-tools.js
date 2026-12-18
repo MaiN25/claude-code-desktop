@@ -173,13 +173,15 @@ async function runMultiReview(args = '') {
   const fresh = /\bfresh\b/i.test(args);
   const est = prep.estimate;
   if (!prep.cached || fresh) {
-    const ok = await askConfirm(
-      `Review ${plural(prep.files.length, 'file')} in three passes?`,
+    const parts = [
       `${prep.source}, ${prep.chars.toLocaleString('en-US')} characters. Three read-only helpers (two Sonnet, one Haiku) `
-        + `check it separately and the results are grouped by agreement. About ${money(est.usd)} (${money(est.low)} to ${money(est.high)}).`
-        + `${prep.truncated ? ' The diff is long: only its first 60,000 characters are reviewed.' : ''}`,
-      'Run review',
-    );
+        + 'check it separately and the results are grouped by agreement.',
+      prep.chunks > 1 ? `Too long for one read, so it is split into ${prep.chunks} batches of whole files, reviewed one after another (about ${prep.chunks} times as long).` : '',
+      prep.skipped ? `${plural(prep.skipped, 'file')} past the ${prep.maxChunks}-batch limit will not be reviewed.` : '',
+      prep.oversized ? `${plural(prep.oversized, 'file')} longer than ${prep.chunkChars.toLocaleString('en-US')} characters will only be read in part.` : '',
+      `About ${money(est.usd)} (${money(est.low)} to ${money(est.high)}).`,
+    ].filter(Boolean);
+    const ok = await askConfirm(`Review ${plural(prep.files.length, 'file')} in three passes?`, parts.join(' '), 'Run review');
     if (!ok) return;
   }
   const card = node('div', 'review auto-review');
@@ -215,6 +217,8 @@ function multiReviewProgress(passes) {
   note.textContent = 'Three read-only helpers read the diff and search the code for callers, each on its own. '
     + 'Each takes one to three minutes. You can keep chatting; the result appears here.';
   el.appendChild(note);
+  const batch = node('div', 'review-progress-note');
+  el.appendChild(batch);
   const rows = new Map();
   for (const p of passes) {
     const row = node('div', 'review-pass');
@@ -229,11 +233,17 @@ function multiReviewProgress(passes) {
   tick();
   const timer = setInterval(tick, 1000);
   const secs = (ms) => `${Math.round((ms || 0) / 1000)} s`;
+  let lastChunk = 0;
   return {
     el,
     update(ev) {
       const r = rows.get(ev.id);
       if (!r) return;
+      if (ev.chunk && ev.chunk !== lastChunk) {
+        lastChunk = ev.chunk;
+        for (const x of rows.values()) x.row.textContent = `… ${x.p.name} (${x.p.model}): waiting`;
+        batch.textContent = ev.chunks > 1 ? `Batch ${ev.chunk} of ${ev.chunks}` : '';
+      }
       const who = `${r.p.name} (${r.p.model})`;
       if (ev.state === 'running') r.row.textContent = `⟳ ${who}: reading and searching…`;
       else if (ev.state === 'done') r.row.textContent = `✔ ${who}: ${plural(ev.findings || 0, 'finding')} in ${secs(ev.ms)}${ev.cut ? ' (may be cut short)' : ''}`;

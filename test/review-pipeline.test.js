@@ -87,7 +87,7 @@ test('lines with no number group by file and topic', () => {
 test('the pipeline runs every pass, merges, and adds up the cost', async () => {
   const calls = [];
   const r = await P.runPipeline({
-    diff: '+x', files: ['a.js'], source: 'uncommitted changes', truncated: false,
+    diff: '+x', files: ['a.js'], source: 'uncommitted changes',
     runPass: async ({ pass, prompt }) => {
       calls.push([pass.id, prompt.includes('+x')]);
       return { text: reply(`[nit] a.js:3 — the \`total\` loop is wrong (${pass.id})`), costUsd: 0.01 };
@@ -103,7 +103,7 @@ test('the pipeline runs every pass, merges, and adds up the cost', async () => {
 
 test('one failed pass is reported and the rest still count', async () => {
   const r = await P.runPipeline({
-    diff: '+x', files: ['a.js'], source: 's', truncated: false,
+    diff: '+x', files: ['a.js'], source: 's',
     runPass: async ({ pass }) => {
       if (pass.id === 'delete') throw new Error('boom');
       return { text: reply('[blocker] a.js:1 — the `total` loop is bad'), costUsd: 0.01 };
@@ -115,22 +115,23 @@ test('one failed pass is reported and the rest still count', async () => {
 });
 
 test('all passes failing is an error, not a clean review', async () => {
-  const r = await P.runPipeline({ diff: '+x', files: ['a.js'], source: 's', truncated: false, runPass: async () => { throw new Error('no key'); } });
+  const r = await P.runPipeline({ diff: '+x', files: ['a.js'], source: 's', runPass: async () => { throw new Error('no key'); } });
   assert.equal(r.ok, false);
   assert.equal(r.error, 'no key');
 });
 
 test('a cut reply and a partial run are flagged', async () => {
   const r = await P.runPipeline({
-    diff: '+x', files: ['a.js'], source: 's', truncated: true,
+    diff: '+x', files: ['a.js'], source: 's', skipped: ['z.js'], oversized: ['big.js'],
     runPass: async ({ pass }) => ({ text: pass.id === 'fresh' ? '[nit] a.js:1 — x' : reply('NO-FINDINGS'), costUsd: 0 }),
   });
   assert.match(r.text, /Possibly cut short: Fresh eyes/);
-  assert.match(r.text, /cut to 60,000 characters/);
+  assert.match(r.text, /Not reviewed.*z\.js/);
+  assert.match(r.text, /Only the first 40,000 characters.*big\.js/);
 });
 
 test('no findings anywhere says so', async () => {
-  const r = await P.runPipeline({ diff: '+x', files: ['a.js', 'b.js'], source: 's', truncated: false, runPass: async () => ({ text: reply('NO-FINDINGS'), costUsd: 0 }) });
+  const r = await P.runPipeline({ diff: '+x', files: ['a.js', 'b.js'], source: 's', runPass: async () => ({ text: reply('NO-FINDINGS'), costUsd: 0 }) });
   assert.match(r.text, /No findings from any pass/);
   assert.match(r.text, /2 files/);
 });
@@ -148,7 +149,7 @@ test('the estimate grows with the diff and is capped at the diff limit', () => {
   const small = P.estimateCost(2_000).usd;
   const big = P.estimateCost(40_000).usd;
   assert.ok(big > small && small > 0);
-  assert.equal(P.estimateCost(1_000_000).usd, P.estimateCost(P.MAX_DIFF_CHARS).usd);
+  assert.equal(P.estimateCost(1_000_000).usd, P.estimateCost(P.CHUNK_CHARS).usd);
   assert.ok(P.estimateCost(40_000).high < 1);
 });
 
@@ -203,7 +204,7 @@ test('/multireview is an app command and does not take over /review', () => {
 test('progress is reported per pass: running, then done or failed', async () => {
   const seen = [];
   await P.runPipeline({
-    diff: '+x', files: ['a.js'], source: 's', truncated: false,
+    diff: '+x', files: ['a.js'], source: 's',
     onProgress: (e) => seen.push([e.id, e.state]),
     runPass: async ({ pass }) => {
       if (pass.id === 'fresh') throw new Error('nope');
@@ -217,7 +218,7 @@ test('progress is reported per pass: running, then done or failed', async () => 
 
 test('a listener that throws does not stop the review', async () => {
   const r = await P.runPipeline({
-    diff: '+x', files: ['a.js'], source: 's', truncated: false,
+    diff: '+x', files: ['a.js'], source: 's',
     onProgress: () => { throw new Error('bad listener'); },
     runPass: async () => ({ text: reply('NO-FINDINGS'), costUsd: 0 }),
   });
@@ -228,8 +229,93 @@ test('related notes are shown as flat lines and clipped', () => {
   const long = 'x'.repeat(400);
   const text = P.renderReport({
     groups: [{ path: 'a.js', line: 1, severity: 'nit', text: 'main', passes: ['A'], others: [{ severity: 'fyi', text: long }] }],
-    passes: [{ name: 'A', complete: true }], source: 's', files: ['a.js'], truncated: false,
+    passes: [{ name: 'A', complete: true }], source: 's', files: ['a.js'],
   });
   const line = text.split('\n').find((l) => l.startsWith('- ↳'));
   assert.ok(line && line.length < 220 && line.endsWith('…'));
+});
+
+const fileDiff = (name, lines) => `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n${'+x\n'.repeat(lines)}`;
+
+test('a diff is split into batches of whole files, never mid-file', () => {
+  const diff = ['a.js', 'b.js', 'c.js', 'd.js'].map((n) => fileDiff(n, 10)).join('');
+  const one = fileDiff('a.js', 10).length;
+  const { chunks, skipped, oversized } = P.chunkDiff(diff, { size: one * 2 + 5, max: 5 });
+  assert.deepEqual(chunks.map((c) => c.files), [['a.js', 'b.js'], ['c.js', 'd.js']]);
+  assert.equal(skipped.length + oversized.length, 0);
+  for (const c of chunks) assert.ok(c.diff.startsWith('diff --git a/'));
+  assert.equal(chunks.map((c) => c.diff).join(''), diff);
+});
+
+test('files past the batch limit are listed as not reviewed', () => {
+  const diff = ['a.js', 'b.js', 'c.js'].map((n) => fileDiff(n, 10)).join('');
+  const one = fileDiff('a.js', 10).length;
+  const { chunks, skipped } = P.chunkDiff(diff, { size: one + 5, max: 2 });
+  assert.equal(chunks.length, 2);
+  assert.deepEqual(skipped, ['c.js']);
+});
+
+test('one file longer than a batch is cut and listed', () => {
+  const diff = fileDiff('big.js', 500) + fileDiff('s.js', 2);
+  const { chunks, oversized } = P.chunkDiff(diff, { size: 600, max: 5 });
+  assert.deepEqual(oversized, ['big.js']);
+  assert.ok(chunks[0].diff.length <= 600);
+  assert.deepEqual(chunks[1].files, ['s.js']);
+});
+
+test('the total estimate adds every batch', () => {
+  const a = P.estimateCost(30_000).usd;
+  const total = P.estimateTotal([{ chars: 30_000 }, { chars: 30_000 }]).usd;
+  assert.ok(Math.abs(total - 2 * a) < 1e-9);
+});
+
+test('each batch is reviewed in turn, told it is one of several, and findings merge', async () => {
+  const diff = ['a.js', 'b.js'].map((n) => fileDiff(n, 10)).join('');
+  const one = fileDiff('a.js', 10).length;
+  const { chunks } = P.chunkDiff(diff, { size: one + 5, max: 5 });
+  const prompts = [];
+  const progress = [];
+  const r = await P.runPipeline({
+    chunks, files: ['a.js', 'b.js'], source: 's', diff,
+    onProgress: (e) => progress.push([e.chunk, e.chunks, e.state]),
+    runPass: async ({ pass, prompt, chunk }) => {
+      prompts.push([chunk, pass.id, prompt]);
+      return { text: reply(`[nit] ${chunk === 1 ? 'a.js' : 'b.js'}:3 — the \`total\` is odd`), costUsd: 0.01 };
+    },
+  });
+  assert.equal(r.chunks, 2);
+  assert.equal(r.passes, 6);
+  assert.equal(r.groups, 2);
+  assert.ok(Math.abs(r.costUsd - 0.06) < 1e-9);
+  assert.ok(prompts.filter((p) => p[0] === 1).every((p) => /batch 1 of 2/.test(p[2]) && p[2].includes('a.js') && !p[2].includes('b.js,')));
+  assert.ok(progress.some((e) => e[0] === 2 && e[1] === 2 && e[2] === 'running'));
+  assert.match(r.text, /in 2 batches, three passes each/);
+  assert.match(r.text, /3 of 3/);
+});
+
+test('collectDiff includes new files git does not track yet', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-rp-new-')));
+  const git = (...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8' });
+  try {
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 't@example.com');
+    git('config', 'user.name', 't');
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'one\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'first');
+    fs.mkdirSync(path.join(dir, 'tests'));
+    fs.writeFileSync(path.join(dir, 'tests', 'New-Test.php'), '<?php\necho 1;\n');
+    fs.writeFileSync(path.join(dir, 'blob.bin'), Buffer.from([0, 1, 2, 0, 255, 0]));
+    const d = await P.collectDiff(dir);
+    assert.equal(d.ok, true);
+    assert.deepEqual(d.files, ['tests/New-Test.php']);
+    assert.match(d.source, /1 of them new files/);
+    assert.match(d.diff, /^diff --git a\/tests\/New-Test\.php b\/tests\/New-Test\.php/m);
+    assert.doesNotMatch(d.diff, /blob\.bin/);
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'one\ntwo\n');
+    const both = await P.collectDiff(dir);
+    assert.deepEqual(both.files.sort(), ['a.txt', 'tests/New-Test.php']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

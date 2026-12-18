@@ -145,8 +145,10 @@ function register({ conversations, send }) {
     reviews ||= review.reviewCache(path.join(dataDir(), 'reviews.json'));
     const cached = reviews.get('pipeline', d.diff);
     return {
-      ok: true, files: d.files, chars: d.chars, truncated: d.truncated, source: d.source,
-      estimate: pipeline.estimateCost(d.chars), cached: Boolean(cached),
+      ok: true, files: d.files, chars: d.chars, source: d.source,
+      chunks: d.chunks.length, skipped: d.skipped.length, oversized: d.oversized.length,
+      maxChunks: pipeline.MAX_CHUNKS, chunkChars: pipeline.CHUNK_CHARS,
+      estimate: pipeline.estimateTotal(d.chunks), cached: Boolean(cached),
       passes: pipeline.PASSES.map(({ id, name, model }) => ({ id, name, model })),
     };
   });

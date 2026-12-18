@@ -500,16 +500,20 @@ light, and a half-filled disc while following the system.
 
 ### Multi-pass review (`/multireview`)
 
-Type `/multireview` to review the folder's working diff (uncommitted changes,
-or this branch against `main` when the tree is clean). It never runs by
-itself: it shows the price first (about 3 to 10 cents for a normal diff) and
-waits for Run review. Three read-only helpers look at the same diff apart from
-each other and from the chat: *Correctness* and *Deletion first* on Sonnet,
-*Fresh eyes* on Haiku. Their findings come back as one list, grouped by how
-many passes raised the same problem (same file, nearby lines, same topic).
-Passes that disagree are both shown; none is picked. The same diff reviewed
-again is free; `/multireview fresh` runs it anew. The name is not `/review`
-so Claude Code's own `/review` stays available.
+Type `/multireview` to review the folder's uncommitted changes, new files git
+does not track yet included (or this branch against `main` when the tree is
+clean). It never runs by itself: it shows the price first (about 3 to 30 cents
+for a normal diff) and waits for Run review. A long diff is split into
+batches of whole files (up to 40,000 characters each, at most 5 batches),
+reviewed one after another; files past the fifth batch are listed as not
+reviewed. In each batch three read-only helpers look at the same files apart
+from each other and from the chat: *Correctness* and *Deletion first* on
+Sonnet, *Fresh eyes* on Haiku. The card shows each pass as it runs. Findings
+come back as one list, grouped by how many passes raised the same problem
+(same file, nearby lines, same topic). Passes that disagree are both shown;
+none is picked. The same diff reviewed again is free; `/multireview fresh`
+runs it anew. The name is not `/review` so Claude Code's own `/review` stays
+available.
 
 ### Starting a session in the installed app
 
