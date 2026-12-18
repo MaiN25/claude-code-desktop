@@ -3,12 +3,41 @@
 
 /* --------------------------- dialog and menu --------------------------- */
 
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+const focusablesIn = (root) => [...root.querySelectorAll(FOCUSABLE)].filter((el) => !el.hidden && !el.closest('[hidden]'));
+
+/** Keep Tab inside `root`: wrap from the last control to the first and back. */
+function trapTab(root, e) {
+  if (e.key !== 'Tab') return;
+  const list = focusablesIn(root);
+  if (!list.length) return e.preventDefault();
+  const first = list[0];
+  const last = list[list.length - 1];
+  const at = document.activeElement;
+  if (!root.contains(at)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+  } else if (e.shiftKey && at === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && at === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+/** Give focus back to where it was before a dialog opened, if that is still on the page. */
+function restoreFocus(el) {
+  if (el?.isConnected && typeof el.focus === 'function') el.focus();
+}
+
 /**
  * Electron has no `window.prompt`, so naming and confirming go through this.
  * Resolves to the entered string, `true` for a bare confirm, or null on cancel.
  */
 function openDialog({ title, body = '', value = null, okLabel = 'Save', danger = false, items = null, extraLabel = null }) {
   const wantsInput = value !== null;
+  const opener = document.activeElement;
   fillDialog({ title, body, value, okLabel, danger, items, extraLabel });
   dom.dialog.hidden = false;
   if (wantsInput) {
@@ -46,6 +75,7 @@ function openDialog({ title, body = '', value = null, okLabel = 'Save', danger =
       dom.dialogCancel.removeEventListener('click', onCancel);
       dom.dialog.removeEventListener('mousedown', onBackdrop);
       document.removeEventListener('keydown', onKey, true);
+      restoreFocus(opener);
       resolve(result);
     };
     const checked = () => [...dom.dialogList.querySelectorAll('input:checked')].map((b) => b.value);
@@ -65,7 +95,7 @@ function openDialog({ title, body = '', value = null, okLabel = 'Save', danger =
       if (e.key === 'Escape') {
         e.stopPropagation();
         close(null);
-      }
+      } else trapTab(dom.dialogForm, e);
     };
     dom.dialogList.addEventListener('change', syncCount);
     dom.dialogToggleAll.addEventListener('click', onToggleAll);
@@ -120,9 +150,34 @@ const DESTRUCTIVE_LABEL = /^(delete|remove|stop|discard|uninstall)/i;
 const askConfirm = (title, body, okLabel = 'Delete') =>
   openDialog({ title, body, okLabel, danger: DESTRUCTIVE_LABEL.test(okLabel) });
 
+let menuOpener = null;
+
+/** Arrow keys move through the open menu; Tab and Escape close it and return to the opener. */
+function onMenuKey(e) {
+  const items = [...dom.menu.querySelectorAll('.menu-item')];
+  const at = items.indexOf(document.activeElement);
+  const go = (i) => {
+    e.preventDefault();
+    items[(i + items.length) % items.length]?.focus();
+  };
+  if (e.key === 'ArrowDown') go(at + 1);
+  else if (e.key === 'ArrowUp') go(at < 0 ? -1 : at - 1);
+  else if (e.key === 'Home') go(0);
+  else if (e.key === 'End') go(-1);
+  else if (e.key === 'Escape') {
+    e.preventDefault();
+    closeMenu();
+  } else if (e.key === 'Tab') closeMenu(); // focus returns to the opener, then Tab moves on from it
+}
+
 /** Pop a menu next to `anchor`. Items: {label, action, danger} | {heading} | 'sep'. */
 function openMenu(anchor, items) {
   closeMenu();
+  menuOpener = anchor;
+  if (!dom.menu.dataset.keys) {
+    dom.menu.dataset.keys = '1';
+    dom.menu.addEventListener('keydown', onMenuKey);
+  }
   dom.menu.innerHTML = '';
   for (const item of items) {
     if (item === 'sep') {
@@ -136,6 +191,7 @@ function openMenu(anchor, items) {
       continue;
     }
     const button = node('button', `menu-item${item.danger ? ' danger' : ''}`);
+    button.setAttribute('role', 'menuitem');
     button.textContent = item.label;
     if (item.hint) {
       const hint = node('span', 'menu-hint');
@@ -151,6 +207,7 @@ function openMenu(anchor, items) {
   }
 
   dom.menu.hidden = false;
+  dom.menu.querySelector('.menu-item')?.focus({ preventScroll: true });
   // Measure, then keep the menu inside the window.
   const box = anchor.getBoundingClientRect();
   const menu = dom.menu.getBoundingClientRect();
@@ -162,7 +219,11 @@ function openMenu(anchor, items) {
 }
 
 function closeMenu() {
+  const hadFocus = dom.menu.contains(document.activeElement);
+  const opener = menuOpener;
   dom.menu.hidden = true;
+  menuOpener = null;
+  if (hadFocus) restoreFocus(opener);
 }
 
 /**
@@ -176,8 +237,10 @@ function openSheet({ title, className = '', onClose = null }) {
   sheet.setAttribute('role', 'dialog');
   sheet.setAttribute('aria-modal', 'true');
   sheet.setAttribute('aria-label', title);
+  sheet.tabIndex = -1;
   backdrop.appendChild(sheet);
   document.body.appendChild(backdrop);
+  const opener = document.activeElement;
 
   // Escape is heard on the document, wherever focus is: listening on the
   // backdrop missed it while focus stayed in the composer. Only the topmost
@@ -185,16 +248,25 @@ function openSheet({ title, className = '', onClose = null }) {
   const onKey = (e) => {
     // A sheet removed some other way takes its listener with it here.
     if (!backdrop.isConnected) return document.removeEventListener('keydown', onKey);
-    if (e.key !== 'Escape' || e.defaultPrevented || !dom.menu.hidden) return;
+    if (e.defaultPrevented || !dom.menu.hidden) return;
     if ([...document.querySelectorAll('.providers-backdrop')].pop() !== backdrop) return;
+    if (e.key === 'Tab') return trapTab(sheet, e);
+    if (e.key !== 'Escape') return;
     e.preventDefault();
     close();
   };
   const close = () => {
     document.removeEventListener('keydown', onKey);
     backdrop.remove();
+    restoreFocus(opener);
     onClose?.();
   };
+  // Callers fill the sheet after this returns, so look for the first control a tick later.
+  setTimeout(() => {
+    if (backdrop.isConnected && !sheet.contains(document.activeElement)) {
+      (focusablesIn(sheet).find((el) => !el.classList.contains('icon-btn')) || focusablesIn(sheet)[0] || sheet).focus();
+    }
+  }, 0);
   document.addEventListener('keydown', onKey);
   backdrop.addEventListener('mousedown', (e) => e.target === backdrop && close());
 
