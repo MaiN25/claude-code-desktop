@@ -230,17 +230,9 @@ function backupSettings(file, text, { dir = path.join(dataDir(), 'settings-backu
   fs.writeFileSync(bak, text, { mode: 0o600 });
   fs.chmodSync(bak, 0o600);
   const indexFile = path.join(dir, 'index.json');
-  let index = {};
-  try {
-    const parsed = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) index = parsed;
-  } catch {
-    /* none yet, or unreadable: start a new one */
-  }
-  if (index[hash] !== abs) {
-    index[hash] = abs;
-    fs.writeFileSync(indexFile, `${JSON.stringify(index, null, 2)}\n`, { mode: 0o600 });
-  }
+  const parsed = readJson(indexFile, {});
+  const index = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  if (index[hash] !== abs) writeJson(indexFile, { ...index, [hash]: abs }, { mode: 0o600, indent: 2 });
   return bak;
 }
 
@@ -268,16 +260,7 @@ function writeChange(file, change, base, { backups = backedUp } = {}) {
     backupSettings(file, now.text);
     backups.add(target);
   }
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const tmp = `${target}.ccd-tmp-${process.pid}-${Date.now()}`;
-  try {
-    fs.writeFileSync(tmp, text, mode === undefined ? undefined : { mode });
-    if (mode !== undefined) fs.chmodSync(tmp, mode);
-    fs.renameSync(tmp, target);
-  } catch (err) {
-    fs.rmSync(tmp, { force: true });
-    throw err;
-  }
+  writeText(target, text, { mode });
   const stat = fs.statSync(target);
   return { stamp: stampOf(true, text, stat.mtimeMs), permissions: next.permissions || {} };
 }

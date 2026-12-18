@@ -47,20 +47,35 @@ function readJson(file, fallback = null, { moveAsideIfBroken = false, log = cons
 }
 
 /**
- * Write `data` as JSON through a temp file and a rename. Throws when it
- * cannot be written; the previous file is then left as it was.
+ * Write `text` through a temp file and a rename. Throws when it cannot be
+ * written; the previous file is then left as it was.
+ * @param {string} file
+ * @param {string} text
+ * @param {{ mode?: number }} [options]  `mode` 0o600 for files that hold secrets
+ */
+function writeText(file, text, { mode } = {}) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    fs.writeFileSync(tmp, text, mode === undefined ? undefined : { mode });
+    // writeFileSync sets the mode only when it creates the file; a temp file
+    // left by a crash keeps whatever mode it had.
+    if (mode !== undefined) fs.chmodSync(tmp, mode);
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
+/**
+ * Write `data` as JSON, as writeText does.
  * @param {string} file
  * @param {*} data
- * @param {{ mode?: number, indent?: number }} [options]  `mode` 0o600 for files that hold secrets
+ * @param {{ mode?: number, indent?: number }} [options]
  */
 function writeJson(file, data, { mode, indent } = {}) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, indent), mode === undefined ? undefined : { mode });
-  // writeFileSync sets the mode only when it creates the file; a temp file
-  // left by a crash keeps whatever mode it had.
-  if (mode !== undefined) fs.chmodSync(tmp, mode);
-  fs.renameSync(tmp, file);
+  writeText(file, JSON.stringify(data, null, indent), { mode });
 }
 
 /**
@@ -107,4 +122,4 @@ function cachedJson(fileFn, fallback, { valid = Boolean, moveAsideIfBroken = fal
   return { get, set, update };
 }
 
-module.exports = { readJson, writeJson, cachedJson };
+module.exports = { readJson, writeJson, writeText, cachedJson };
