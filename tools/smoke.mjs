@@ -173,6 +173,95 @@ try {
     return 'closed by ✕; result hid itself; a problem stays';
   });
 
+  await step('Subagents: one row each, in launch order, the same live and from history', async () => {
+    // Injected events, no chat: Agent 1 first, two commands, Agents 2–4, words, a command;
+    // one report while its group is open, one after it closed, two after the turn ended.
+    const ag = (i) => ({ description: `Audit area ${i}`, prompt: `Look at area ${i}`, subagent_type: 'general-purpose', run_in_background: true });
+    const launched = (i) => ({ kind: 'tool-result', toolId: `a${i}`, text: `Async agent launched successfully. agentId: x${i}` });
+    const done = (i) => ({ kind: 'task-result', toolId: `a${i}`, taskId: `t${i}`, status: 'completed', summary: `Agent "Audit area ${i}" completed`, result: `**Area ${i}** findings` });
+    const listed = (ids) => ({ kind: 'background-tasks', tasks: ids.map((i) => ({ taskId: `t${i}`, taskType: 'local_agent', description: `Audit area ${i}`, subagentType: 'general-purpose' })) });
+    const bash = (n, description) => [{ kind: 'tool-use', toolId: `b${n}`, name: 'Bash', input: { command: description, description } }, { kind: 'tool-result', toolId: `b${n}`, text: 'ok' }];
+    const first = [
+      { kind: 'assistant-text', text: 'Starting four audits.' },
+      { kind: 'tool-use', toolId: 'a1', name: 'Agent', input: ag(1) },
+      { kind: 'task-started', toolId: 'a1', taskId: 't1', description: 'Audit area 1' },
+      launched(1), ...bash(1, 'Check status'), ...bash(2, 'Recent commits'),
+      ...[2, 3, 4].flatMap((i) => [{ kind: 'tool-use', toolId: `a${i}`, name: 'Agent', input: ag(i) }, { kind: 'task-started', toolId: `a${i}`, taskId: `t${i}`, description: `Audit area ${i}` }, launched(i)]),
+      listed([1, 2, 3, 4]), done(2), listed([1, 3, 4]),
+      { kind: 'assistant-text', text: 'Audits launched; running the tests meanwhile.' },
+    ];
+    const rest = [
+      { kind: 'tool-use', toolId: 'b3', name: 'Bash', input: { command: 'npm test', description: 'Run tests' } },
+      done(3), listed([1, 4]),
+      { kind: 'tool-result', toolId: 'b3', text: 'ok' },
+      { kind: 'assistant-text', text: 'Tests pass. Waiting on audits.' },
+      { kind: 'turn-end', durationMs: 42000, costUsd: 0.1, subtype: 'success' },
+      { kind: 'turn-start' }, done(1), listed([4]), { kind: 'turn-end', durationMs: 1000, costUsd: 0.01, subtype: 'success' },
+      { kind: 'turn-start' }, done(4), listed([]), { kind: 'assistant-text', text: 'All audits are in.' },
+      { kind: 'turn-end', durationMs: 3000, costUsd: 0.01, subtype: 'success' },
+    ];
+    const ROLE = { 'assistant-text': 'assistant', 'tool-use': 'tool-use', 'tool-result': 'tool-result', 'task-result': 'task-result' };
+    const turns = [{ role: 'user', text: 'Run the four audits' }, ...[...first, ...rest].filter((e) => ROLE[e.kind]).map(({ kind, ...r }) => ({ role: ROLE[kind], ...r }))];
+    // Agent rows, groups, lines and findings cards in page order, through any "Worked" fold; `full` adds the rest.
+    const outline = (full) => ev(`
+      const rows = (el) => [...el.querySelectorAll('.agent-row')].map((r) => r.querySelector('.card-sub').textContent.replace('Audit area ', 'A') + ':' + r.dataset.status);
+      const tally = (el) => (el && !el.hidden ? ' · ' + el.textContent : '');
+      const out = [];
+      const walk = (parent) => {
+        for (const t of parent.children) {
+          if (!t.classList.contains('turn')) continue;
+          for (const el of t.children) {
+            if (el.matches('.work')) { if (${full}) out.push('WORKED' + tally(el.querySelector(':scope > .work-head > .agent-tally'))); walk(el.querySelector(':scope > .work-body')); }
+            else if (el.matches('.steps')) out.push('GROUP{' + rows(el).join(' ') + '}' + tally(el.querySelector(':scope > .steps-head > .agent-tally')));
+            else if (el.matches('.agent-row')) out.push('ROW ' + rows(t).join(' '));
+            else if (el.matches('.agents-line')) out.push('LINE ' + el.textContent + ' <' + el.dataset.ids + '>');
+            else if (el.matches('.findings-card, .task-card')) out.push('CARD ' + el.textContent.slice(0, 30));
+            else if (${full} && el.matches('.bubble-assistant')) out.push('SAY ' + el.textContent.slice(0, 20));
+            else if (${full} && el.matches('.card')) out.push('TOOL ' + el.querySelector('.card-sub').textContent);
+          }
+        }
+      };
+      walk(dom.messages);
+      return out;`);
+    const fresh = 'resetChatState(); clearMessages(); state.notFinalMarker = null;';
+    const play = (events, buffer = false) => ev(`state.replayingBuffer = ${buffer}; try { for (const e of ${JSON.stringify(events)}) handleConversationEvent(e); } finally { state.replayingBuffer = false; } return true;`);
+    const start = `${fresh} addUserMessage('Run the four audits', MAIN_LANE); startTurnGroup(MAIN_LANE); setBusy(true); return true;`;
+    try {
+      await ev(start);
+      await play(first);
+      const mid = await ev(`const g = [...document.querySelectorAll('#messages .steps')].find((s) => s.querySelector('.agent-row'));
+        return { groups: [...document.querySelectorAll('#messages .agent-row')].map((r) => r.closest('.steps') === g),
+          before: g?.closest('.turn').previousElementSibling?.querySelector(':scope > .bubble-assistant')?.textContent || null,
+          tally: g?.querySelector('.agent-tally').hidden ? '' : g?.querySelector('.agent-tally').textContent,
+          stops: g?.querySelectorAll('.agent-row .card-actions:not([hidden]) .task-stop').length };`);
+      await play(rest);
+      await ev('setBusy(false); return true;');
+      const live = { agents: await outline(false), full: await outline(true) };
+      const shown = await ev(`const lines = [...document.querySelectorAll('#messages .agents-line')]; lines.pop()?.click();
+        await new Promise((r) => setTimeout(r, 100));
+        return ['a1', 'a4'].map((id) => { const c = state.taskCards.get(id)?.card; return Boolean(c && !c.root.closest('[hidden]') && !c.body.hidden); });`);
+      await ev(start);
+      await play([...first, ...rest], true);
+      const buffered = await outline(true);
+      await ev(`${fresh} renderTurns(${JSON.stringify(turns)}, MAIN_LANE); return true;`);
+      const stored = await outline(false);
+
+      const want = ['GROUP{A1:done A2:done A3:done A4:done} · 4 agents done', 'LINE 1 agent finished · show <a3>', 'LINE 2 agents finished · show <a1 a4>'];
+      if (mid.groups.length !== 4 || !mid.groups.every(Boolean)) throw new Error(`rows mid-turn: ${JSON.stringify(mid.groups)}`);
+      if (mid.before !== 'Starting four audits.') throw new Error(`above the group: ${mid.before}`);
+      if (mid.tally !== '3 of 4 agents running') throw new Error(`folded group tally "${mid.tally}"`);
+      if (mid.stops !== 3) throw new Error(`${mid.stops} Stop buttons for 3 running`);
+      if (JSON.stringify(live.agents) !== JSON.stringify(want)) throw new Error(`live: ${live.agents.join(' / ')}`);
+      if (!live.full.includes('WORKED · 4 agents done')) throw new Error(`no tally on Worked: ${live.full.join(' / ')}`);
+      if (!shown.every(Boolean)) throw new Error(`show did not open the rows: ${shown}`);
+      if (JSON.stringify(buffered) !== JSON.stringify(live.full)) throw new Error(`parked replay: ${buffered.join(' / ')}`);
+      if (JSON.stringify(stored) !== JSON.stringify(live.agents)) throw new Error(`saved history: ${stored.join(' / ')}`);
+      return '4 rows in order in one group, 3 of 4 running → 4 done, one late line, same from a parked chat and from history';
+    } finally {
+      await ev('setBusy(false); await newChat({ keepFolder: true }); return true;');
+    }
+  });
+
   await step('Shortcuts: record keys, move them between commands, refuse reserved ones, reset', async () => {
     const press = async (code, key, modifiers) => {
       for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, code, key, modifiers });
@@ -416,19 +505,20 @@ try {
     return `${how}, then idle`;
   });
 
-  await step('A subagent gets one card: In progress, then Finished with its findings', async () => {
+  await step('A subagent gets one row: running, then done with its findings', async () => {
     await ev(`await newChat({ keepFolder: true });
       window.__pills = [];
-      new MutationObserver(() => { const p = document.querySelector('#messages .task-card .task-pill'); if (p && window.__pills[window.__pills.length - 1] !== p.textContent) window.__pills.push(p.textContent); })
+      new MutationObserver(() => { const p = document.querySelector('#messages .agent-row .agent-pill'); if (p && window.__pills[window.__pills.length - 1] !== p.textContent) window.__pills.push(p.textContent); })
         .observe(dom.messages, { subtree: true, childList: true, characterData: true });
       dom.input.value = 'Use the Agent tool once, subagent_type general-purpose, description "List files", prompt "List the files in the current folder and reply with their names." Then reply DONE.';
       await send(); return true;`);
     await until('state.busy === false', { timeout: 120_000 });
     await remember();
-    const r = await ev('const c = document.querySelector("#messages .task-card"); return { pills: window.__pills, body: c ? c.querySelector(".task-body").textContent.length : 0, folded: c ? Boolean(c.closest(".work-body")) : null, panel: dom.bgTasks.textContent }');
-    if (!r.pills.length) throw new Error('no subagent card');
-    if (r.pills[r.pills.length - 1] !== 'Finished') throw new Error(`card ended as ${r.pills.join(' → ')}`);
-    if (r.folded) throw new Error('the card is hidden in the folded steps');
+    const r = await ev('const c = document.querySelector("#messages .agent-row"); return { pills: window.__pills, rows: document.querySelectorAll("#messages .agent-row").length, extra: document.querySelectorAll("#messages .task-card, #messages .findings-card").length, body: c ? c.querySelector(".agent-findings").textContent.length : 0, panel: dom.bgTasks.textContent }');
+    if (!r.pills.length) throw new Error('no subagent row');
+    if (r.rows !== 1 || r.extra) throw new Error(`${r.rows} rows and ${r.extra} other cards for one subagent`);
+    if (r.pills[r.pills.length - 1] !== 'done') throw new Error(`row ended as ${r.pills.join(' → ')}`);
+    if (!r.body) throw new Error('no findings in the row');
     if (!/1 finished|done/.test(r.panel)) throw new Error(`panel: ${r.panel}`);
     return `${r.pills.join(' → ')}, ${r.body} chars of findings, listed in the panel`;
   });
