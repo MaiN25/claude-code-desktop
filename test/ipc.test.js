@@ -190,6 +190,7 @@ test('chat handlers refuse ids, modes and decisions the renderer should not send
     ['sessions:locate', { profileId: 'p', sessionId: 's', role: 'system', text: 'hi' }],
     ['sessions:locate', { profileId: 'p', sessionId: 's', role: 'user', text: 5 }],
     ['sessions:delete', { profileId: 'p' }],
+    ['sessions:archive', { profileId: 'p' }],
     ['sessions:subagent-transcript', { profileId: 'p', sessionId: 's' }],
     ['sessions:fork', { profileId: 'p', sessionId: 's', upTo: 7 }],
   ]) {
