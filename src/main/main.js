@@ -81,75 +81,75 @@ function isPageLoad(details) {
   }
 }
 
-function createWindow() {
-  const prefs = loadPrefs();
-  mainWindow = new BrowserWindow({
-    width: prefs.windowWidth || 1180,
-    height: prefs.windowHeight || 820,
-    minWidth: 760,
-    minHeight: 520,
-    title: 'Claude Code',
-    // macOS: content under the title bar, traffic lights inset. Elsewhere the
-    // standard frame, since a hidden one has no window controls.
-    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' } : { autoHideMenuBar: true }),
-    backgroundColor: '#1a1917',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      // The preload only uses contextBridge and ipcRenderer, which a sandboxed
-      // preload still gets.
-      sandbox: true,
-    },
-  });
+const WINDOW_BASE = {
+  minWidth: 760,
+  minHeight: 520,
+  title: 'Claude Code',
+  backgroundColor: '#1a1917',
+  // macOS: content under the title bar, traffic lights inset. Elsewhere the
+  // standard frame, since a hidden one has no window controls.
+  ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' } : { autoHideMenuBar: true }),
+  webPreferences: {
+    preload: path.join(__dirname, 'preload.js'),
+    contextIsolation: true,
+    nodeIntegration: false,
+    // The preload only uses contextBridge and ipcRenderer, which a sandboxed
+    // preload still gets.
+    sandbox: true,
+  },
+};
 
-  mainWindow.loadFile(INDEX_HTML);
-
-  // A new page knows none of the chats the old one started: stop them, or
-  // their CLIs run unseen until quit, some blocked on a permission answer.
-  mainWindow.webContents.on('did-start-navigation', (details) => {
-    if (conversations.size && isPageLoad(details)) disposeAll();
-  });
-
-  // A drag fires dozens of resize events a second; write the size once it settles.
-  let resizeTimer = null;
-  mainWindow.on('resize', () => {
-    clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      const [w, h] = mainWindow.getSize();
-      savePrefs({ windowWidth: w, windowHeight: h });
+/** Remember the window size, writing it once a drag settles (it fires dozens of resize events a second). */
+function saveSizeOnResize(win) {
+  let timer = null;
+  win.on('resize', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (win.isDestroyed()) return;
+      const [windowWidth, windowHeight] = win.getSize();
+      savePrefs({ windowWidth, windowHeight });
     }, 400);
   });
+}
 
+/** Keep the window on index.html, and send web links to the real browser. */
+function keepToAppPage(contents) {
+  // Only web links: a file:, smb: or custom-scheme URL would launch a local handler.
+  const openInBrowser = (url) => isWebUrl(url) && shell.openExternal(url);
+  contents.setWindowOpenHandler(({ url }) => {
+    openInBrowser(url);
+    return { action: 'deny' };
+  });
+  // A link that slips past the renderer's click handler must not replace the app with a web page.
+  contents.on('will-navigate', (event, url) => {
+    event.preventDefault();
+    openInBrowser(url);
+  });
+  // A new page knows none of the chats the old one started: stop them, or
+  // their CLIs run unseen until quit, some blocked on a permission answer.
+  contents.on('did-start-navigation', (details) => {
+    if (conversations.size && isPageLoad(details)) disposeAll();
+  });
+  // Electron shows no menu on right-click by default. The sidebar rows have
+  // their own; everywhere else gets the usual text menu.
+  contents.on('context-menu', (_event, params) => {
+    const items = textMenu(params, contents);
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: mainWindow });
+  });
+}
+
+function createWindow() {
+  const prefs = loadPrefs();
+  mainWindow = new BrowserWindow({ ...WINDOW_BASE, width: prefs.windowWidth || 1180, height: prefs.windowHeight || 820 });
+  mainWindow.loadFile(INDEX_HTML);
+  keepToAppPage(mainWindow.webContents);
+  saveSizeOnResize(mainWindow);
   mainWindow.on('close', (event) => {
     if (!okToStopChats('Close')) event.preventDefault();
   });
-
   mainWindow.on('closed', () => {
     stopConfirmed = false;
     mainWindow = null;
-  });
-
-  // Links open in the real browser, never inside the app shell, and only web
-  // links: a file:, smb: or custom-scheme URL would launch a local handler.
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (isWebUrl(url)) shell.openExternal(url);
-    return { action: 'deny' };
-  });
-
-  // Electron shows no menu on right-click by default. The sidebar rows have
-  // their own; everywhere else gets the usual text menu.
-  mainWindow.webContents.on('context-menu', (_event, params) => {
-    const items = textMenu(params, mainWindow.webContents);
-    if (items.length) Menu.buildFromTemplate(items).popup({ window: mainWindow });
-  });
-
-  // The window only ever shows index.html. A link that slips past the
-  // renderer's click handler must not replace the app with a web page.
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    event.preventDefault();
-    if (isWebUrl(url)) shell.openExternal(url);
   });
 }
 
@@ -217,11 +217,13 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
+/** Set once the person has agreed to stop working chats, so Quit then Close asks only once. */
+let stopConfirmed = false;
+
 /**
  * Quitting or closing the window stops every chat; ask first when some are
  * still working. Returns true when it is fine to go ahead.
  */
-let stopConfirmed = false;
 function okToStopChats(verb) {
   // A chat whose reply ended can still have subagents running in the background.
   const running = [...conversations.values()].filter((c) => c.working).length;
