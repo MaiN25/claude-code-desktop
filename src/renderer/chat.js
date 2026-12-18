@@ -92,6 +92,7 @@ async function newChat({ keepFolder = true, notice } = {}) {
   state.pendingResume = null;
   state.activeSessionId = null;
   state.activeProfileId = null;
+  state.newChatGroupId = null;
   resetChatState();
   dropPendingChoices();
   useChatModel();

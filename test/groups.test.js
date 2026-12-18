@@ -233,3 +233,13 @@ test('mergeDesktopGroups folds same-named siblings into the one made here', () =
   assert.strictEqual(child.parentId, 'a');
   assert.strictEqual(toppedUp, 1);
 });
+
+test('newChatFolder is the folder of the group\'s most recent chat, else null', () => {
+  const byKey = new Map([
+    ['p:1', { cwd: '/a', lastModified: 1 }],
+    ['p:2', { cwd: '/b', lastModified: 5 }],
+    ['p:3', { cwd: null, lastModified: 9 }],
+  ]);
+  assert.strictEqual(G.newChatFolder(g('x', 'X', null, ['p:1', 'p:2', 'p:3', 'p:gone']), byKey), '/b');
+  assert.strictEqual(G.newChatFolder(g('x', 'X'), byKey), null);
+});

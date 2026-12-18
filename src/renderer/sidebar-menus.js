@@ -27,6 +27,22 @@ async function copyFolderPath(path) {
   }
 }
 
+/** Start a new chat with `dir` as its working folder (same path as the folder picker), composer focused. */
+async function newChatIn(dir) {
+  await newChat({ keepFolder: true });
+  if (dir && dir !== state.cwd) {
+    await setCwd(dir);
+    bridge.setPrefs({ lastCwd: dir });
+  }
+  dom.input.focus();
+}
+
+/** New chat in a group: folder of its latest chat (else the current one); filed once the chat has an id. */
+async function newChatInGroup(group) {
+  await newChatIn(Groups.newChatFolder(group, state.sessionsByKey));
+  state.newChatGroupId = group.id;
+}
+
 function projectMenuItems(project) {
   const items = [
     {
@@ -35,6 +51,7 @@ function projectMenuItems(project) {
     },
     { label: 'New group…', action: () => createGroup() },
   ];
+  if (project.id !== '(no folder)') items.unshift({ label: 'New chat in this folder', action: () => newChatIn(project.id) });
   if (project.id !== '(no folder)') items.push({ label: 'Copy folder path', action: () => copyFolderPath(project.id) });
   const targets = groupTargets();
   if (targets.length) {
@@ -48,6 +65,7 @@ function projectMenuItems(project) {
 
 function groupMenuItems(group) {
   const items = [
+    { label: 'New chat in this group', action: () => newChatInGroup(group) },
     { label: 'New subgroup…', action: () => createGroup({ parentId: group.id }) },
     { label: 'Rename group…', action: () => renameGroup(group) },
   ];

@@ -155,6 +155,8 @@ const state = {
   sidebarSig: '',
   /** Rows for chats just sent and not on disk yet (pending-chats.js). */
   pendingChats: [],
+  /** Group a just-started chat is filed into once it has a session id ("New chat in this group"). */
+  newChatGroupId: null,
   /** sessionKey -> { action: 'keep'|'snooze', at } so the prompt stops nagging. */
   archiveDecisions: {},
   /** `${profileId}:${sessionId}` -> child session keys, parent's start order */

@@ -251,5 +251,15 @@
     return { groups, added, toppedUp };
   }
 
-  return { byId, childGroups, inSubtree, groupPath, subtreeKeys, groupTargets, normalizeGroups, NO_FOLDER, projectRows, isClaimed, mergeDesktopGroups };
+  /** The working folder for a new chat in a group: its most recent chat's, else null. */
+  function newChatFolder(group, byKey) {
+    let best = null;
+    for (const key of group.sessions) {
+      const s = byKey.get(key);
+      if (s && s.cwd && (!best || s.lastModified > best.lastModified)) best = s;
+    }
+    return best ? best.cwd : null;
+  }
+
+  return { newChatFolder, byId, childGroups, inSubtree, groupPath, subtreeKeys, groupTargets, normalizeGroups, NO_FOLDER, projectRows, isClaimed, mergeDesktopGroups };
 });

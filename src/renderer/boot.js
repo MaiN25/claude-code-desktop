@@ -23,6 +23,9 @@ const CONVERSATION_EVENTS = {
     state.activeSessionId = event.sessionId;
     // The row added at send time now has its real id; the file's listing replaces it.
     PendingChats.adoptSessionId(state.pendingChats, event.conversationId, event.sessionId);
+    const group = wasNew && state.newChatGroupId ? groupById(state.newChatGroupId) : null;
+    state.newChatGroupId = null;
+    if (group) addToGroup(group, sessionKey(currentProfileId(), event.sessionId));
     // A fresh start after a failure: the old run's output is already shown.
     if (cliOutput.failed) resetCliOutput();
     if (wasNew && state.mcpOff.pending) {
