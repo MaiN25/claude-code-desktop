@@ -22,7 +22,8 @@ Module._load = function loadWithFakeElectron(request, ...rest) {
   return request === 'electron' ? fakeElectron : load.call(this, request, ...rest);
 };
 
-const { Conversation, mcpAuthOf } = require('../src/main/runner');
+const { Conversation } = require('../src/main/runner');
+const { mcpAuthOf } = require('../src/main/sdk-shapes');
 const { NOT_RUNNING } = require('../src/main/ipc/common');
 
 const conversations = new Map();

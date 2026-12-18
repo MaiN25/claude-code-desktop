@@ -24,7 +24,8 @@ Module._load = function loadWithFakeElectron(request, ...rest) {
   return request === 'electron' ? fakeElectron : load.call(this, request, ...rest);
 };
 
-const { Conversation, accountOf, planUsageOf } = require('../src/main/runner');
+const { Conversation } = require('../src/main/runner');
+const { accountOf, planUsageOf } = require('../src/main/sdk-shapes');
 const Spend = require('../src/renderer/spend');
 
 const conversations = new Map();
