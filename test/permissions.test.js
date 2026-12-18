@@ -187,3 +187,92 @@ test('the listing marks what can change, and takes descriptions and session rule
   assert.deepEqual(Object.keys(out.files), ['user', 'local']);
   assert.equal(out.files.local.exists, false);
 });
+
+/* ------------------------- the Claude Code settings sheet ------------------------- */
+
+test('every key the settings sheet writes is in the SDK\'s Settings type', () => {
+  const typings = fs.readFileSync(path.join(__dirname, '..', 'node_modules', '@anthropic-ai', 'claude-agent-sdk', 'sdk.d.ts'), 'utf8');
+  const start = typings.indexOf('export declare interface Settings {');
+  assert.ok(start > 0, 'Settings found in sdk.d.ts');
+  const body = typings.slice(start, typings.indexOf('\n}', start));
+  for (const key of Object.keys(P.SETTING_KEYS)) assert.match(body, new RegExp(`\\n    ${key}\\?:`), `${key} is a Settings key`);
+});
+
+test('the settings sheet writes only allowlisted keys, with checked values', () => {
+  for (const key of ['permissions', 'env', 'apiKeyHelper', 'hooks', '__proto__', 'constructor', 'toString', 42, undefined]) {
+    assert.throws(() => P.checkSetting(key, true), P.PermissionsError, String(key));
+  }
+  assert.deepEqual(P.checkSetting('alwaysThinkingEnabled', false), { key: 'alwaysThinkingEnabled', value: false });
+  assert.throws(() => P.checkSetting('fastMode', 'true'), P.PermissionsError);
+  assert.deepEqual(P.checkSetting('model', null), { key: 'model', value: null }, 'null clears');
+  assert.equal(P.checkSetting('model', ' claude-opus-4-5[1m] ').value, 'claude-opus-4-5[1m]');
+  assert.throws(() => P.checkSetting('model', 'opus; rm -rf /'), P.PermissionsError);
+  assert.deepEqual(P.checkSetting('fallbackModel', ['sonnet', ' haiku ']).value, ['sonnet', 'haiku']);
+  assert.deepEqual(P.checkSetting('fallbackModel', 'sonnet, haiku').value, ['sonnet', 'haiku']);
+  assert.throws(() => P.checkSetting('fallbackModel', []), P.PermissionsError);
+  assert.equal(P.checkSetting('cleanupPeriodDays', 90).value, 90);
+  for (const bad of [0, -1, 1.5, 'x', 99999]) assert.throws(() => P.checkSetting('cleanupPeriodDays', bad), P.PermissionsError, String(bad));
+  assert.equal(P.checkSetting('effortLevel', 'xhigh').value, 'xhigh');
+  assert.throws(() => P.checkSetting('effortLevel', 'max'), P.PermissionsError);
+  assert.equal(P.checkSetting('language', 'japanese').value, 'japanese');
+  assert.throws(() => P.checkSetting('language', 'x\ny'), P.PermissionsError);
+  assert.throws(() => P.checkSetting('outputStyle', 'a'.repeat(101)), P.PermissionsError);
+  assert.deepEqual(P.checkSetting('attribution', false).value, { commit: '', pr: '' }, 'hidden is written in the object form');
+  assert.deepEqual(P.checkSetting('attribution', { commit: 'Made with care\n', pr: '' }).value, { commit: 'Made with care\n', pr: '' });
+  assert.throws(() => P.checkSetting('attribution', { commit: 'x', evil: 1 }), P.PermissionsError);
+  assert.throws(() => P.checkSetting('attribution', 'text'), P.PermissionsError);
+});
+
+test('a settings write changes one key and keeps the rest of the file', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, '{\n  "env": {"TOKEN": "s"},\n  "model": "opus",\n  "permissions": {"allow": ["Read"]}\n}\n');
+  const backups = new Set();
+  let read = P.readSettingsFile(file);
+  const w = P.writeChange(file, { op: 'set', key: 'alwaysThinkingEnabled', value: false }, read.stamp, { backups });
+  let after = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual(Object.keys(after), ['env', 'model', 'permissions', 'alwaysThinkingEnabled']);
+  assert.equal(after.alwaysThinkingEnabled, false);
+  assert.equal(fs.readFileSync(backupOf(file), 'utf8').includes('alwaysThinkingEnabled'), false, 'the backup is the file before');
+
+  const cleared = P.writeChange(file, { op: 'set', key: 'model', value: null }, w.stamp, { backups });
+  after = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal('model' in after, false, 'null clears the key');
+  assert.deepEqual(after.env, { TOKEN: 's' });
+
+  read = P.readSettingsFile(file);
+  assert.deepEqual(read.stamp, cleared.stamp);
+  assert.throws(() => P.writeChange(file, { op: 'set', key: 'env', value: { A: '1' } }, read.stamp, { backups }), P.PermissionsError);
+  assert.throws(() => P.writeChange(file, { op: 'set', key: 'model', value: 'sonnet' }, w.stamp, { backups }), /changed on disk/);
+  assert.deepEqual(fs.readdirSync(dir), ['settings.json']);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('secrets are masked before effective settings leave main', () => {
+  assert.deepEqual(P.maskSetting('env', { ANTHROPIC_API_KEY: 'sk-ant-xyz', HOME_URL: 'x' }), { ANTHROPIC_API_KEY: '(hidden)', HOME_URL: '(hidden)' });
+  assert.equal(P.maskSetting('apiKeyHelper', '/usr/local/bin/get-key'), '(hidden)');
+  assert.equal(P.maskSetting('otelHeadersHelper', '/bin/h'), '(hidden)');
+  assert.deepEqual(P.maskSetting('mcp', { s: { headers: { Authorization: 'Bearer abc' }, url: 'https://u:pw@host/x' } }), {
+    s: { headers: { Authorization: '(hidden)' }, url: 'https://(hidden)@host/x' },
+  });
+  assert.equal(P.maskSetting('statusLine', 'curl -H "Authorization: Bearer abc123"'), 'curl -H "Authorization: Bearer (hidden)');
+  assert.equal(P.maskSetting('note', 'ghp_abcdefghijklmnop1234'), '(hidden)');
+  assert.equal(P.maskSetting('note', 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'), '(hidden)');
+  assert.equal(P.maskSetting('model', 'claude-opus-4-1-20250805-thinking-extra'), 'claude-opus-4-1-20250805-thinking-extra', 'a model id stays');
+  assert.equal(P.maskSetting('alwaysThinkingEnabled', true), true);
+
+  const rows = P.effectiveRows({
+    effective: { model: 'opus', env: { SECRET: 'sk-ant-abcdefghijk' }, apiKeyHelper: '/bin/k', permissions: { allow: ['Read'] } },
+    provenance: { model: { source: 'user', path: '/h/.claude/settings.json' }, env: { source: 'project', path: 'relative' }, apiKeyHelper: { source: 'managed' } },
+  });
+  assert.deepEqual(rows.map((r) => r.key), ['apiKeyHelper', 'env', 'model', 'permissions']);
+  const text = JSON.stringify(rows);
+  assert.equal(text.includes('sk-ant'), false);
+  assert.equal(text.includes('/bin/k'), false);
+  const model = rows.find((r) => r.key === 'model');
+  assert.deepEqual(model, { key: 'model', display: 'opus', source: 'user', sourceLabel: 'User', path: '/h/.claude/settings.json', editable: true });
+  assert.equal(rows.find((r) => r.key === 'env').path, undefined, 'only a full path can be opened');
+  assert.equal(rows.find((r) => r.key === 'permissions').sourceLabel, 'Unknown');
+  assert.deepEqual(P.effectiveRows(null), []);
+  assert.deepEqual(Object.keys(P.editableValues({ model: 'opus', env: { A: '1' }, fastMode: true })), ['fastMode', 'model']);
+});

@@ -1,7 +1,7 @@
 'use strict';
 /**
- * Permission rules: read them from every place Claude Code takes them, and
- * change the `permissions` key of two files the person owns.
+ * Permission rules and a short list of other settings: read them from every
+ * place Claude Code takes them, and change them in two files the person owns.
  *
  * Reading: the user settings.json of a config folder (~/.claude or a
  * provider's own CLAUDE_CONFIG_DIR) and the chat folder's
@@ -17,8 +17,10 @@
  * app edits the files itself, within strict bounds:
  *  - only the user settings.json and the folder's settings.local.json, never
  *    the project file or a managed one;
- *  - only `permissions.allow|ask|deny` (one rule added or removed) and
- *    `permissions.defaultMode`; every other key stays, in its order;
+ *  - only `permissions.allow|ask|deny` (one rule added or removed),
+ *    `permissions.defaultMode`, and the keys in SETTING_KEYS (the Claude Code
+ *    settings sheet, user file only), each value checked here; every other key
+ *    stays, in its order;
  *  - refused when the file changed on disk since the read the sheet showed
  *    (modification time and content hash), or when it does not parse;
  *  - written through a temp file and a rename, with the original's mode, to
@@ -57,11 +59,91 @@ const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u
 
 class PermissionsError extends Error {}
 
+const plainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
 const bad = (message) => {
   throw new PermissionsError(message);
 };
 
 /* -------------------------------- checking -------------------------------- */
+
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,199}$/;
+const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
+const MAX_ATTRIBUTION = 2000;
+
+const checkBool = (label) => (v) => (typeof v === 'boolean' ? v : bad(`${label} is on or off.`));
+
+function checkModelName(v, label = 'A model') {
+  if (typeof v !== 'string' || !MODEL.test(v.trim())) bad(`${label} is a model name or alias, such as opus or claude-sonnet-4-5.`);
+  return v.trim();
+}
+
+/** A short line of text: trimmed, not empty, no control characters. */
+const checkLine = (label, max, pattern) => (v) => {
+  if (typeof v !== 'string' || !v.trim()) bad(`Type a ${label}.`);
+  const t = v.trim();
+  if (t.length > max) bad(`A ${label} is at most ${max} characters.`);
+  if (CONTROL.test(t) || (pattern && !pattern.test(t))) bad(`That is not a ${label}.`);
+  return t;
+};
+
+function checkAttribution(v) {
+  if (v === false) return { commit: '', pr: '' };
+  if (!plainObject(v)) bad('Attribution is hidden, or a commit and pull request text.');
+  const out = {};
+  for (const [k, val] of Object.entries(v)) {
+    if (k === 'commit' || k === 'pr') {
+      if (typeof val !== 'string') bad('Attribution text must be text.');
+      if (val.length > MAX_ATTRIBUTION) bad(`Attribution text is at most ${MAX_ATTRIBUTION} characters.`);
+      if (/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(val)) bad('Attribution text has no control characters.');
+      out[k] = val;
+    } else if (k === 'sessionUrl') {
+      out[k] = checkBool('The session link')(val);
+    } else {
+      bad(`Attribution has no "${k}".`);
+    }
+  }
+  return out;
+}
+
+/**
+ * The settings the Claude Code settings sheet may write, each with its check.
+ * Every key is in the SDK's `Settings` type (test/permissions.test.js checks
+ * sdk.d.ts). A check returns the value to store or throws; null clears a key.
+ */
+const SETTING_KEYS = {
+  alwaysThinkingEnabled: checkBool('Thinking'),
+  showThinkingSummaries: checkBool('Thinking summaries'),
+  outputStyle: checkLine('output style name', 100),
+  attribution: checkAttribution,
+  includeCoAuthoredBy: checkBool('Co-authored-by'),
+  autoMemoryEnabled: checkBool('Auto memory'),
+  autoCompactEnabled: checkBool('Auto compact'),
+  fastMode: checkBool('Fast mode'),
+  fallbackModel: (v) => {
+    const list = typeof v === 'string' ? v.split(',') : v;
+    if (!Array.isArray(list)) bad('Fallback models are a list of model names.');
+    const names = list.map((m) => (typeof m === 'string' ? m.trim() : m)).filter((m) => m !== '');
+    if (!names.length) bad('Type at least one fallback model, or clear the setting.');
+    if (names.length > 10) bad('At most 10 fallback models.');
+    return names.map((m) => checkModelName(m, 'A fallback model'));
+  },
+  cleanupPeriodDays: (v) => {
+    const n = typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v) : v;
+    if (!Number.isInteger(n) || n < 1 || n > 36500) bad('Keep chats for a whole number of days, 1 to 36500.');
+    return n;
+  },
+  language: checkLine('language', 50, /^[\p{L}\p{M}][\p{L}\p{M} ()_-]*$/u),
+  effortLevel: (v) => (EFFORTS.includes(v) ? v : bad(`Effort is one of ${EFFORTS.join(', ')}.`)),
+  model: (v) => checkModelName(v),
+};
+
+/** A setting the sheet may write, checked: `{ key, value }`, value null to clear. Throws when it is not allowed. */
+function checkSetting(key, value) {
+  if (typeof key !== 'string' || !Object.hasOwn(SETTING_KEYS, key)) bad('That setting cannot be changed here.');
+  if (value === null || value === undefined) return { key, value: null };
+  return { key, value: SETTING_KEYS[key](value) };
+}
 
 /** A rule typed by a person, trimmed and checked: `Tool` or `Tool(specifier)`. Throws when it is not one. */
 function checkRule(input) {
@@ -169,17 +251,21 @@ function readSettingsFile(file) {
 
 /* ------------------------------ the change -------------------------------- */
 
-const plainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-
 /**
  * `settings` with one change made to its `permissions`, as a new object.
  * Every other key, and the order of all keys, stays. A key that is created
  * goes last.
  * @param {object} settings
- * @param {{ op: 'add'|'remove'|'mode', list?: string, rule?: string, mode?: string|null }} change
+ * @param {{ op: 'add'|'remove'|'mode'|'set', list?: string, rule?: string, mode?: string|null, key?: string, value?: * }} change
  */
 function applyChange(settings, change) {
   const next = JSON.parse(JSON.stringify(settings || {}));
+  if (change.op === 'set') {
+    const { key, value } = checkSetting(change.key, change.value);
+    if (value === null) delete next[key];
+    else next[key] = value;
+    return next;
+  }
   if ('permissions' in next && !plainObject(next.permissions)) bad('Its "permissions" is not an object. Fix it in an editor first.');
   const perms = next.permissions || {};
   if (change.op === 'add' || change.op === 'remove') {
@@ -263,7 +349,7 @@ function writeChange(file, change, base, { backups = backedUp } = {}) {
   }
   writeText(target, text, { mode });
   const stat = fs.statSync(target);
-  return { stamp: stampOf(true, text, stat.mtimeMs), permissions: next.permissions || {} };
+  return { stamp: stampOf(true, text, stat.mtimeMs), permissions: next.permissions || {}, settings: next };
 }
 
 /* ------------------------------ the listing ------------------------------- */
@@ -366,8 +452,99 @@ function collect({ user, local, resolved = [], shared = null, live = null }) {
   return { rules: rows, modes, files };
 }
 
+/* --------------------------- effective settings ---------------------------- */
+
+/** Setting names whose values may be secrets: hidden wherever they appear, at any depth. */
+const SECRET_NAME = /token|secret|passw|credential|auth|api[-_]?key|apikey|private|cookie|header|helper|bearer|key$|^env$/i;
+/** Values that look like a key or token whatever their name. */
+const TOKENISH = /^(sk-|sk_|ghp_|gho_|ghs_|github_pat_|glpat-|xox[abposr]-|AKIA|ASIA|AIza|eyJ)[A-Za-z0-9._\-]{8,}/;
+const HIDDEN = '(hidden)';
+
+function maskString(text) {
+  if (TOKENISH.test(text)) return HIDDEN;
+  // A long run of key characters in mixed case with digits, or a long hex string; not a lowercase model id.
+  const keyLike = /^[A-Za-z0-9+/=_-]{32,}$/.test(text) && /[A-Z]/.test(text) && /[a-z]/.test(text) && /\d/.test(text);
+  if (keyLike || /^[a-f0-9]{40,}$/i.test(text)) return HIDDEN;
+  // Credentials in a URL, and a bearer token in a line of text.
+  return text.replace(/(\/\/)[^/@\s]+@/g, `$1${HIDDEN}@`).replace(/(bearer\s+)\S+/gi, `$1${HIDDEN}`);
+}
+
+/**
+ * `value`, the setting `key` holds, with anything that may be a secret
+ * replaced by "(hidden)": every value under `env`, any value whose name looks
+ * like a token, key, header or helper (apiKeyHelper, headers, ...), and any
+ * text that looks like a key. Runs in main, before a value goes to the
+ * renderer.
+ */
+function maskSetting(key, value) {
+  const walk = (name, v, depth) => {
+    if (name !== null && SECRET_NAME.test(name)) {
+      if (plainObject(v)) return Object.fromEntries(Object.keys(v).map((k) => [k, HIDDEN]));
+      return v === null || typeof v === 'boolean' ? v : HIDDEN;
+    }
+    if (typeof v === 'string') return maskString(v);
+    if (depth > 20) return HIDDEN;
+    if (Array.isArray(v)) return v.map((x) => walk(null, x, depth + 1));
+    if (plainObject(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(k, x, depth + 1)]));
+    return v;
+  };
+  return walk(key, value, 0);
+}
+
+const MAX_DISPLAY = 400;
+
+/** A setting's value as one line of text for the sheet, masked and with invisible characters shown. */
+function displaySetting(key, value) {
+  const masked = maskSetting(key, value);
+  let text = typeof masked === 'string' ? masked : JSON.stringify(masked);
+  if (text === undefined) text = String(masked);
+  if (text.length > MAX_DISPLAY) text = `${text.slice(0, MAX_DISPLAY)}…`;
+  return visible(text);
+}
+
+/** What the sheet calls each source resolveSettings names. */
+const SOURCE_LABELS = { user: 'User', project: 'Project', local: 'Folder (local)', managed: 'Managed', flag: 'Flag' };
+
+/**
+ * The rows of the Effective settings list, from a resolveSettings result:
+ * each top-level key, its value as masked text, and the source and file it
+ * came from. Raw values never leave this function.
+ */
+function effectiveRows(resolved) {
+  const effective = plainObject(resolved?.effective) ? resolved.effective : {};
+  const provenance = plainObject(resolved?.provenance) ? resolved.provenance : {};
+  return Object.keys(effective)
+    .sort((a, b) => a.localeCompare(b))
+    .map((key) => {
+      const from = provenance[key] || {};
+      const source = typeof from.source === 'string' ? from.source : null;
+      return {
+        key: visible(key),
+        display: displaySetting(key, effective[key]),
+        source,
+        sourceLabel: SOURCE_LABELS[source] || source || 'Unknown',
+        ...(typeof from.path === 'string' && path.isAbsolute(from.path) ? { path: from.path } : {}),
+        editable: Object.hasOwn(SETTING_KEYS, key),
+      };
+    });
+}
+
+/** The values the sheet's form starts from: the allowlisted keys as the user file holds them. */
+function editableValues(settings) {
+  const out = {};
+  if (!plainObject(settings)) return out;
+  for (const key of Object.keys(SETTING_KEYS)) if (key in settings) out[key] = maskSetting(key, settings[key]);
+  return out;
+}
+
 module.exports = {
   MODES,
+  SETTING_KEYS,
+  checkSetting,
+  maskSetting,
+  displaySetting,
+  effectiveRows,
+  editableValues,
   SCOPES,
   PermissionsError,
   checkRule,
