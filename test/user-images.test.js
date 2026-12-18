@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { imagePart, imageParts, MAX_PREVIEW_CHARS } = require('../src/main/user-images');
+const { imagePart, imageParts, limitImageData } = require('../src/main/user-images');
 const { normalize } = require('../src/main/session-replay');
 
 const PNG = 'iVBORw0KGgo=';
@@ -24,11 +24,15 @@ test('data that is not plain base64 is dropped, so it cannot break out of a data
   assert.equal(imagePart(block('image/png', 5)), null);
 });
 
-test('bytes is the decoded size, and a huge picture keeps its size but not its data', () => {
+test('bytes is the decoded size', () => {
   assert.equal(imagePart(block('image/png', PNG)).bytes, 8);
-  const big = imagePart(block('image/png', 'A'.repeat(MAX_PREVIEW_CHARS + 4)));
-  assert.equal(big.data, null);
-  assert.ok(big.bytes > 0);
+});
+
+test('the budget keeps the newest messages\' pictures and nulls older ones, keeping their size', () => {
+  const mk = (n) => ({ role: 'user', parts: [imagePart(block('image/png', 'A'.repeat(n)))] });
+  const turns = limitImageData([mk(40), mk(40), mk(40)], 100);
+  assert.deepEqual(turns.map((t) => t.parts[0].data !== null), [false, true, true]);
+  assert.ok(turns[0].parts[0].bytes > 0);
 });
 
 test('imageParts keeps block order and ignores other blocks', () => {
@@ -47,4 +51,18 @@ test('a replayed user message lists its images before its words; an image-only o
   assert.equal(turns[0].text, 'what is this?');
   assert.deepEqual(turns[1].parts.map((p) => p.kind), ['image']);
   assert.equal(turns[1].text, '');
+});
+
+test('meta entries and tool-result envelopes get no image parts, and an empty meta turn is not pushed', () => {
+  const turns = normalize([
+    { type: 'user', isMeta: true, uuid: 'm1', message: { role: 'user', content: [block('image/png')] } },
+    { type: 'user', uuid: 't1', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', content: 'ok' }, block('image/png')] } },
+  ]);
+  assert.equal(turns.filter((t) => t.role === 'user' || t.role === 'meta').length, 0);
+});
+
+test('a long replay stays inside the image budget', () => {
+  const big = 'A'.repeat(12 * 1024 * 1024);
+  const turns = normalize([1, 2, 3].map((i) => ({ type: 'user', uuid: `u${i}`, message: { role: 'user', content: [block('image/png', big)] } })));
+  assert.deepEqual(turns.map((t) => t.parts[0].data !== null), [false, false, true]);
 });

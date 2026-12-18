@@ -93,9 +93,6 @@ function buildMessage(text, attachments = []) {
   return { content: blocks, images };
 }
 
-/** Just the content blocks of `buildMessage`. */
-const buildContent = (text, attachments) => buildMessage(text, attachments).content;
-
 /**
  * The /compact message. The steer keeps what the next turns need and drops
  * what can be fetched again; the user's own instructions come after it.
@@ -109,4 +106,4 @@ function compactText(instructions) {
   return `/compact ${steer}`;
 }
 
-module.exports = { InputQueue, buildContent, buildMessage, compactText };
+module.exports = { InputQueue, buildMessage, compactText };

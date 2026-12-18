@@ -11,7 +11,7 @@
  */
 
 const { blocksOf } = require('./transcript-io');
-const { imageParts } = require('./user-images');
+const { imageParts, limitImageData } = require('./user-images');
 const { assistantBlockEvents, userBlockEvents, hasTaskNotification, peerMessageOf, failureNotice, storedSystemEvents } = require('./messages');
 
 // The user side of a transcript is not just what the user typed. The CLI wraps
@@ -85,7 +85,7 @@ const shortenImagePaths = (text) =>
  * is dropped. A message with nothing left returns an empty array, which keeps
  * tool-result-only envelopes out of the transcript.
  */
-function userParts(blocks) {
+function userParts(blocks, { images = true } = {}) {
   const raw = shortenImagePaths(blocks
     .filter((b) => b.type === 'text')
     .map((b) => b.text)
@@ -125,7 +125,7 @@ function userParts(blocks) {
   }
   push('text', raw.slice(at));
   // Pictures first, as the thumbnails above the words; image-only messages still show.
-  parts.unshift(...imageParts(blocks));
+  if (images) parts.unshift(...imageParts(blocks));
 
   for (const part of parts) {
     if (part.kind === 'text' && COMPACT_SUMMARY.test(part.text)) part.kind = 'compact';
@@ -165,13 +165,18 @@ function userTurns(entry, at) {
   // Tool-result-only envelopes, reminders and CLI plumbing leave no parts.
   // `text` stays the user's own words so anything reading a turn's text —
   // search, titles — is unaffected by the split.
-  const parts = userParts(blocksOf(content));
+  // Pictures belong to a message you sent: not to Claude Code's own meta text,
+  // and not to a tool-result envelope.
+  const blocks = blocksOf(content);
+  const parts = userParts(blocks, { images: !entry.isMeta && !blocks.some((b) => b?.type === 'tool_result') });
   if (!parts.length) return out;
   const ownWords = parts.filter((p) => p.kind === 'text').map((p) => p.text).join('\n');
   // Text Claude Code adds on its own (a skill's instructions after the Skill
   // tool, for one) is stored as a user message marked isMeta. It is not
   // something you wrote, so it is shown as a note, not your bubble.
-  if (entry.isMeta) out.push({ role: 'meta', text: ownWords });
+  if (entry.isMeta) {
+    if (ownWords.trim()) out.push({ role: 'meta', text: ownWords });
+  }
   // uuid, parentUuid and leg: where this message sits, for fork, rewind and edit.
   else out.push({ role: 'user', text: ownWords, parts, ...at, parentUuid: entry.parentUuid || null });
   return out;
@@ -212,7 +217,7 @@ function normalize(messages, { mainThreadOnly = false } = {}) {
     // Command output and finished compactions, as the live stream showed them.
     else if (entry.type === 'system') out.push(...storedSystemEvents(entry).map(turnOf));
   }
-  return out;
+  return limitImageData(out);
 }
 
 module.exports = { normalize };

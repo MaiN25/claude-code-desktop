@@ -98,6 +98,7 @@ that first. This table is the map.
 | `sessions.js` | Lists and reads transcripts through the SDK. Calls are serialized because the SDK reads `CLAUDE_CONFIG_DIR` from the environment (`withProfile`). Also: fork, rename, delete, sub-agent transcripts. |
 | `session-replay.js` | `normalize`: stored transcript entries as the turns the live chat shows, tags on the user side unwrapped. Pure. |
 | `session-files.js` | A chat's leg files, read from disk and merged into one history, which survives compaction. |
+| `user-images.js` | Image blocks on a user message as thumbnail parts (type and base64 checked), and the 20 MB budget of image data per replayed transcript. Pure. |
 | `session-search.js` | Text scans of transcripts: a chat's opening for the title sub-agent, keyword search, finding a message's uuid. |
 | `spend-records.js` | Spend from Claude Code's `cost-state` records in transcripts: per day for the spend panel (`spendHistory`), one chat's spend (`savedCostState`), and the saved total a resumed run subtracts (`savedCostTotal`). One scanner finds the records for all three. |
 | `transcript-io.js` | Finding and reading transcript files: an index of a config folder's transcripts, line-by-line reading, message blocks and tool-result text. |
