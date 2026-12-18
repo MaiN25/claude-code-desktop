@@ -45,7 +45,14 @@ async function archiveKeys(keys, archived) {
 
 /** Follow the flag on each listed chat, so a chat archived or unarchived in the CLI shows up that way here. */
 function syncArchivedFromListing() {
-  state.archived = new Set(state.sessions.filter((s) => s.archivedInCli).map(sessionKey));
+  state.archived = ArchiveSync.archivedFromListing(state.sessions, sessionKey, state.unarchivedLocally);
+}
+
+/** A message was sent in an archived chat: the SDK unarchives it, so move it out of Archived at once. */
+function unarchiveLocally(key) {
+  if (!state.archived.delete(key)) return;
+  state.unarchivedLocally.set(key, Date.now());
+  renderSessions();
 }
 
 /** Chats idle past the cutoff that the user has not already ruled on. */
@@ -61,7 +68,7 @@ function staleSessions() {
       if (now - session.lastModified < STALE_MS) return false;
       const decision = state.archiveDecisions[key];
       if (decision?.action === 'keep') return false;
-      // "Not now" goes quiet for another full cutoff before asking again.
+      // "Remind me later" goes quiet for another full cutoff before asking again.
       if (decision?.action === 'snooze' && now - decision.at < STALE_MS) return false;
       return true;
     })
@@ -172,7 +179,7 @@ function renderTidySection(list, { label, sessions, defaultAction, choice, onCha
   });
 }
 
-/** "Not now": quiet the link for these chats until another cutoff passes. */
+/** "Remind me later": quiet the link for these chats until another cutoff passes. */
 async function snoozeTidy(stale, close) {
   const at = Date.now();
   for (const s of stale) state.archiveDecisions[sessionKey(s)] = { action: 'snooze', at };
@@ -234,7 +241,7 @@ function openTidyUp() {
 
   const actions = node('div', 'pf-actions');
   const snooze = node('button', 'btn btn-ghost btn-sm');
-  snooze.textContent = 'Not now';
+  snooze.textContent = 'Remind me later';
   snooze.title = 'Hide the Tidy up link for these chats until another week passes';
   snooze.addEventListener('click', () => snoozeTidy(stale, close));
   apply.addEventListener('click', () => applyTidy(choice, close));

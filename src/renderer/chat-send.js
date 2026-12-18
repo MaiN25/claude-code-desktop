@@ -127,6 +127,7 @@ async function sendNow(text, epoch = chatEpoch) {
   // Show the message only once it is really on its way, so a failed send
   // leaves the text in the box instead of a bubble that went nowhere.
   if (!result.ok) return showBanner(result.error, result.remedy);
+  if (state.archived.has(chatKey())) unarchiveLocally(chatKey());
   addUserMessage(text || `(${state.attachments.length} attachment(s))`, MAIN_LANE);
   if (queued) {
     state.queuedCount += 1;

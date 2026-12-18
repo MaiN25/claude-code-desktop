@@ -111,7 +111,7 @@ function signInLink(url) {
   return null;
 }
 
-/** A sign-in request: where the link goes, and Open, Done and Not now. */
+/** A sign-in request: where the link goes, and Open, Done and Skip sign-in. */
 function addElicitationSignIn(card, actions, { server, url }, answer) {
   const where = node('div', 'elicitation-url small muted');
   const safe = signInLink(url);
@@ -123,7 +123,7 @@ function addElicitationSignIn(card, actions, { server, url }, answer) {
   const done = node('button', 'btn btn-sm');
   done.textContent = 'Done';
   const cancel = node('button', 'btn btn-sm');
-  cancel.textContent = 'Not now';
+  cancel.textContent = 'Skip sign-in';
   actions.append(cancel, done, open);
   open.addEventListener('click', () => safe && window.open(safe.href, '_blank'));
   done.addEventListener('click', async () => {
