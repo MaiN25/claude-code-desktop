@@ -11,7 +11,7 @@
  * session-files.js, and text search is session-search.js.
  */
 
-const profiles = require('./profiles');
+const profiles = require('./profiles-store');
 const chats = require('./chats');
 const { loadSdk, serial } = require('./sdk');
 const { blocksOf } = require('./transcript-io');

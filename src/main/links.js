@@ -16,7 +16,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const profiles = require('./profiles');
+const profiles = require('./profiles-store');
 const { readJson } = require('./json-file');
 const { toolResultText, eachLine, eachEntry, transcriptIndex, transcriptFile } = require('./transcript-io');
 

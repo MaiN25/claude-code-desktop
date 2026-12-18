@@ -1,13 +1,14 @@
 'use strict';
 /**
  * IPC for the Providers screen: list, save, delete, import from an env file,
- * and sign in. Nothing sent back carries a secret (see profiles.js).
+ * and sign in. Nothing sent back carries a secret (see profiles-store.js).
  */
 
 const fs = require('node:fs');
 const os = require('node:os');
 const { dialog } = require('electron');
-const profiles = require('../profiles');
+const profiles = require('../profiles-store');
+const { profileHealth, syncProvider, syncableProviders } = require('../profiles');
 const setupSync = require('../setup-sync');
 const platform = require('../platform');
 const { claudeBinary } = require('../cli-binary');
@@ -16,7 +17,7 @@ const { handle } = require('./common');
 const providersPayload = () => ({
   ok: true,
   providers: profiles.describeProviders(),
-  health: profiles.profileHealth(),
+  health: profileHealth(),
   types: profiles.TYPES,
   syncParts: setupSync.PARTS,
   unlinkedDirs: profiles.discoverConfigDirs(),
@@ -28,7 +29,7 @@ const providersPayload = () => ({
  */
 function syncOne(id) {
   try {
-    const r = profiles.syncProvider(id);
+    const r = syncProvider(id);
     return { id, ok: r.ok, message: setupSync.describeResult(r.label, r), warnings: r.warnings, skipped: r.skipped };
   } catch (err) {
     const label = profiles.getProvider(id)?.label || id;
@@ -44,14 +45,14 @@ function register({ send, window }) {
     const isNew = !profiles.getProvider(input.id);
     const id = profiles.saveProvider(input);
     // The provider is saved by now: a failed sync is reported, never thrown.
-    const synced = isNew && profiles.syncableProviders().some((p) => p.id === id) ? syncOne(id) : null;
+    const synced = isNew && syncableProviders().some((p) => p.id === id) ? syncOne(id) : null;
     send('sessions:changed');
     return { ...providersPayload(), id, synced };
   });
 
   /** Copy your setup from ~/.claude into one provider's folder (`id`), or into every one that has its own. */
   handle('providers:sync', ({ id }) => {
-    const ids = typeof id === 'string' && id ? [id] : profiles.syncableProviders().map((p) => p.id);
+    const ids = typeof id === 'string' && id ? [id] : syncableProviders().map((p) => p.id);
     if (!ids.length) return { ok: false, error: 'No provider has a folder of its own, so there is nothing to sync.' };
     const results = ids.map(syncOne);
     return { ...providersPayload(), results };

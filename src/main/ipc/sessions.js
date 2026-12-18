@@ -7,7 +7,7 @@
  */
 
 const path = require('node:path');
-const profiles = require('../profiles');
+const profiles = require('../profiles-store');
 const sessions = require('../sessions');
 const sessionSearch = require('../session-search');
 const spendRecords = require('../spend-records');

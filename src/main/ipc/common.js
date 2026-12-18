@@ -13,7 +13,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ProfileError } = require('../profiles');
+const { ProfileError } = require('../profiles-store');
 
 /** The failure answer for an error: its message, and a remedy when it has one. */
 function fail(err) {

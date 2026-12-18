@@ -36,6 +36,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { readJson, writeJson } = require('./json-file');
 const { isInside } = require('./platform');
+const { ROUTING_ENV } = require('./provider-routing');
 
 /** The parts of a setup, in the order the provider editor lists them. */
 const PARTS = [
@@ -64,15 +65,6 @@ const SETTINGS_KEYS = {
   plugins: ['pluginConfigs'],
   settings: ['permissions', 'hooks', 'statusLine', 'outputStyle', 'env', 'attribution', 'includeCoAuthoredBy'],
 };
-
-/**
- * env variables that pick the backend, the endpoint, the credentials or the
- * config folder: the provider's own business. profiles.js strips these from
- * every chat's environment before the provider sets its own. Matched without
- * case: Windows reads env names that way.
- */
-const ROUTING_ENV =
-  /^(ANTHROPIC_\w*|CLAUDE_CODE_USE_\w+|CLAUDE_CODE_SKIP_\w+_AUTH|CLAUDE_CODE_OAUTH_\w+|AWS_BEARER_TOKEN_BEDROCK|VERTEX_REGION_\w+|CLOUD_ML_REGION|CLAUDE_CONFIG_DIR)$/i;
 
 /** env variables never carried over in settings: the routing ones, and any cloud credentials. */
 const BLOCKED_ENV = { test: (key) => ROUTING_ENV.test(key) || /^(AWS_|GOOGLE_|VERTEX_)/i.test(key) };
@@ -481,6 +473,5 @@ module.exports = {
   enabledPlugins,
   importLine,
   describeResult,
-  ROUTING_ENV,
   BLOCKED_ENV,
 };

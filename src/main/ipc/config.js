@@ -11,7 +11,9 @@
  */
 
 const os = require('node:os');
-const profiles = require('../profiles');
+const profiles = require('../profiles-store');
+const { resolveProfile } = require('../profiles');
+const { ROUTING_ENV } = require('../provider-routing');
 const setupSync = require('../setup-sync');
 const { claudeBinary } = require('../cli-binary');
 const { caller, ConfigError, DEFAULT_CONFIG_DIR } = require('../config-cli');
@@ -27,7 +29,7 @@ const call = caller({ binary: claudeBinary });
 /** The env for ~/.claude: this process's, without anything that routes requests or picks a folder. */
 function defaultEnv() {
   const env = {};
-  for (const [key, value] of Object.entries(process.env)) if (!setupSync.ROUTING_ENV.test(key)) env[key] = value;
+  for (const [key, value] of Object.entries(process.env)) if (!ROUTING_ENV.test(key)) env[key] = value;
   return env;
 }
 
@@ -39,7 +41,7 @@ function targetOf(id) {
   if (typeof id !== 'string') throw new ConfigError('Pick a provider.');
   const provider = profiles.getProvider(id);
   if (!provider) throw new ConfigError(`Unknown provider "${id}".`);
-  const { env } = profiles.resolveProfile(id, { sync: false });
+  const { env } = resolveProfile(id, { sync: false });
   return { id, label: provider.label, configDir: profiles.configDirOf(provider), env };
 }
 

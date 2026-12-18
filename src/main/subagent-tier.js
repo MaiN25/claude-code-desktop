@@ -6,7 +6,8 @@
  * chat's own tier, and never over a model the call already names.
  */
 
-const { modelFor, getProvider } = require('./profiles');
+const { modelFor } = require('./profiles');
+const { getProvider } = require('./profiles-store');
 
 const RANK = { haiku: 0, sonnet: 1, opus: 2 };
 /** The tier a model name belongs to; an unknown or unset one counts as the most expensive. */

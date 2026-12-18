@@ -255,9 +255,9 @@ test('a folder that cannot be created gives a warning, never a throw', { skip: p
 });
 
 /**
- * resolveProfile against a fake home and data folder: profiles.js reads
+ * resolveProfile against a fake home and data folder: profiles-store.js reads
  * ~/.claude through os.homedir() and providers.json from CCD_DATA_DIR, so it
- * is loaded fresh with both pointing at temp folders. HOME is read once at
+ * and profiles.js are loaded fresh with both pointing at temp folders. HOME is read once at
  * load, so it is put back; the data folder is read at each use, so it stays.
  */
 function loadProfiles(providers) {
@@ -267,12 +267,14 @@ function loadProfiles(providers) {
   const savedHome = process.env.HOME;
   process.env.HOME = home;
   process.env.CCD_DATA_DIR = data;
-  const file = require.resolve('../src/main/profiles');
-  delete require.cache[file];
+  const files = ['../src/main/profiles-store', '../src/main/profiles'].map((m) => require.resolve(m));
+  const forget = () => files.forEach((file) => delete require.cache[file]);
+  forget();
   try {
-    return { profiles: require(file), home, def, data };
+    const [store, profiles] = files.map((file) => require(file));
+    return { profiles, store, home, def, data };
   } finally {
-    delete require.cache[file];
+    forget();
     process.env.HOME = savedHome;
   }
 }
@@ -291,7 +293,7 @@ test('sync: false builds a provider but copies nothing, even in auto mode', () =
 });
 
 test('an auto sync records when it ran, at most once a minute', () => {
-  const { profiles, data } = loadProfiles(autoProvider);
+  const { profiles, store, data } = loadProfiles(autoProvider);
   const stored = () => JSON.parse(fs.readFileSync(path.join(data, 'providers.json'), 'utf8'))[0].sync.lastSyncedAt;
   assert.equal(stored(), undefined);
   profiles.resolveProfile('gw');
@@ -299,7 +301,7 @@ test('an auto sync records when it ran, at most once a minute', () => {
   assert.equal(typeof first, 'number');
   profiles.resolveProfile('gw');
   assert.equal(stored(), first, 'a second start within the minute does not rewrite providers.json');
-  assert.equal(profiles.describeProviders()[0].sync.lastSyncedAt, first);
+  assert.equal(store.describeProviders()[0].sync.lastSyncedAt, first);
 });
 
 test('resolveProfile hands the SDK your setup live, with nothing written for it', () => {

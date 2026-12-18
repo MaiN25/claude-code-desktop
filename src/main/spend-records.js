@@ -14,7 +14,7 @@
  */
 
 const fs = require('node:fs');
-const profiles = require('./profiles');
+const profiles = require('./profiles-store');
 const { dayKey } = require('../renderer/format');
 const { transcriptIndex, transcriptFile } = require('./transcript-io');
 
