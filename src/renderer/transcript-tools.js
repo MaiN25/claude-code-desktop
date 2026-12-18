@@ -11,7 +11,7 @@ const isPush = (name, input) => (name === 'Bash' && /\bgit\s+push\b/.test(String
 function addToolUse(toolId, name, input, laneKey) {
   const main = (laneKey || MAIN_LANE) === MAIN_LANE;
   if (!state.replaying && main && isPush(name, input)) state.pendingPush = toolId;
-  if ((name === 'Agent' || name === 'Task') && main) trackTask(toolId, input);
+  if (isSubagentTool(name) && main) trackTask(toolId, input);
   sealStream(laneKey);
   const lane = laneFor(laneKey);
   // The row reads as a verb — "Ran", "Read", "Reply in thread" — with the
@@ -70,7 +70,7 @@ function linkSpawnedSubsession(toolId, name) {
     const info = state.pendingTasks.get(toolId);
     state.pendingTasks.delete(toolId);
     markAsSubsession(toolId, info);
-  } else if (SUBAGENT_TOOLS.test(name)) {
+  } else if (isSubagentTool(name)) {
     // Replay: the agent index may already know this call spawned a subsession.
     const match = state.agentIndex.find((a) => a.parentToolUseId === toolId);
     if (match) markAsSubsession(toolId, { description: match.title, agentId: match.agentId });

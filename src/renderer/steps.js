@@ -10,13 +10,17 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.Steps = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  /** The connector tool that proposes a sub-chat. */
+  const SUB_CHAT_TOOL = 'mcp__sub-chats__propose_sub_chat';
+
+  /** Whether a tool starts a subagent (the SDK called it Task before Agent). */
+  const isSubagentTool = (name) => name === 'Agent' || name === 'Task';
+
   /**
    * A tool call said as a verb. `mcp__slack-mcp__reply_in_thread` is a wire
    * name, not something to read in a transcript, so the server drops away and
    * the rest becomes words.
    */
-  const SUB_CHAT_TOOL = 'mcp__sub-chats__propose_sub_chat';
-
   function toolVerb(name) {
     switch (name) {
       case 'Read': return 'Read';
@@ -116,7 +120,7 @@
       if (kind === 'search') return input.pattern || input.query || 'a pattern';
       if (kind === 'bash') return input.description || String(input.command || 'a command').split('\n')[0].slice(0, 60);
       if (kind === 'web') return input.query || input.url || 'the web';
-      if (item.name === 'Agent' || item.name === 'Task') return input.description || 'a task';
+      if (isSubagentTool(item.name)) return input.description || 'a task';
       if (item.name === 'Skill') return `the ${input.skill || input.name || input.command || ''} skill`.replace('the  skill', 'a skill');
       return toolVerb(item.name).toLowerCase();
     };
@@ -135,7 +139,7 @@
     for (const item of items) {
       const kind = stepCategory(item.name);
       if (kind === 'think') continue;
-      const agent = item.name === 'Agent' || item.name === 'Task';
+      const agent = isSubagentTool(item.name);
       const key = agent ? 'agent' : kind;
       if (!run || run.key !== key) {
         flush();
@@ -171,5 +175,5 @@
     return null;
   }
 
-  return { toolVerb, summarizeSteps, outlineSteps, applyPlanTool };
+  return { SUB_CHAT_TOOL, isSubagentTool, toolVerb, summarizeSteps, outlineSteps, applyPlanTool };
 });
