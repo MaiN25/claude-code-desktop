@@ -4,7 +4,7 @@
 const bridge = window.api;
 const { renderMarkdown, escapeHtml } = window.Markdown;
 const Groups = window.Groups;
-const { SUB_CHAT_TOOL, isSubagentTool, toolVerb, summarizeSteps, outlineSteps, applyPlanTool } = window.Steps;
+const { SUB_CHAT_TOOL, isSubagentTool, toolVerb, summarizeSteps, outlineSteps, applyPlanTool, agentTally } = window.Steps;
 const Diff = window.Diff;
 const Paths = window.Paths;
 const { formatTokens, relativeTime, dayGroup, money, dayKey, bytes, formatDuration, plural } = window.Format;
@@ -43,7 +43,7 @@ function chatDefaults() {
     lastActivity: null,
     /** Subagents this chat started: toolId -> { description, status, startedAt, finishedAt }. */
     tasks: new Map(),
-    /** The visible card of each subagent: toolId -> { box, pill, body, name }. */
+    /** Each subagent's row among the steps: toolId -> { card, box (its root), pill, body (its findings), name }. */
     taskCards: new Map(),
     /** Whether the context nudge was already shown for this chat. */
     nudged: false,

@@ -175,5 +175,28 @@
     return null;
   }
 
-  return { SUB_CHAT_TOOL, isSubagentTool, toolVerb, summarizeSteps, outlineSteps, applyPlanTool };
+  /**
+   * A group's subagents in a few words, from their statuses (running, done,
+   * failed, stopped): "2 of 4 agents running" while any run, else what they
+   * came to, "4 agents done" or "3 agents done, 1 failed". Empty for none.
+   */
+  function agentTally(statuses) {
+    const list = Array.isArray(statuses) ? statuses : [];
+    if (!list.length) return '';
+    const agents = (n) => `${n} agent${n === 1 ? '' : 's'}`;
+    const count = (s) => list.filter((x) => x === s).length;
+    const running = count('running');
+    if (running) return list.length === 1 ? '1 agent running' : `${running} of ${agents(list.length)} running`;
+    const parts = [];
+    for (const status of ['done', 'failed', 'stopped']) {
+      const n = count(status);
+      if (n) parts.push(parts.length ? `${n} ${status}` : `${agents(n)} ${status}`);
+    }
+    // An unknown status still counts, as finished.
+    const other = list.length - list.filter((s) => ['done', 'failed', 'stopped'].includes(s)).length;
+    if (other) parts.push(parts.length ? `${other} finished` : `${agents(other)} finished`);
+    return parts.join(', ');
+  }
+
+  return { SUB_CHAT_TOOL, isSubagentTool, toolVerb, summarizeSteps, outlineSteps, applyPlanTool, agentTally };
 });

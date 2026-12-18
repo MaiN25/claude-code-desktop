@@ -74,3 +74,26 @@ test('a sub-chat suggestion reads as one, not as a called tool', () => {
   assert.equal(line, 'Suggested a sub-chat');
   assert.equal(toolVerb('mcp__sub-chats__propose_sub_chat'), 'Suggested a sub-chat');
 });
+
+test('the agent tally counts the running ones while any run', () => {
+  const { agentTally } = require('../src/renderer/steps');
+  assert.equal(agentTally(['running', 'done', 'running', 'running']), '3 of 4 agents running');
+  assert.equal(agentTally(['done', 'running']), '1 of 2 agents running');
+  assert.equal(agentTally(['running']), '1 agent running');
+});
+
+test('the agent tally says what they came to once none run', () => {
+  const { agentTally } = require('../src/renderer/steps');
+  assert.equal(agentTally(['done', 'done', 'done', 'done']), '4 agents done');
+  assert.equal(agentTally(['done']), '1 agent done');
+  assert.equal(agentTally(['done', 'failed', 'done', 'stopped']), '2 agents done, 1 failed, 1 stopped');
+  assert.equal(agentTally(['stopped']), '1 agent stopped');
+  assert.equal(agentTally(['failed', 'failed']), '2 agents failed');
+  assert.equal(agentTally(['done', 'odd']), '1 agent done, 1 finished');
+});
+
+test('no agents, no tally', () => {
+  const { agentTally } = require('../src/renderer/steps');
+  assert.equal(agentTally([]), '');
+  assert.equal(agentTally(null), '');
+});
