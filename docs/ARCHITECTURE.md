@@ -148,6 +148,7 @@ framework. Each file adds functions to the shared page scope, and only
 | `chat-background.js` | Parked and kept idle chats, `bufferEvent` and `routeConversationEvent`, the "In the background" rows, badge, notifications. |
 | `chat-archive.js` | Compressing and restoring chats, the Clean up worktrees sheet. |
 | `keymap.js` | The Keyboard shortcuts sheet, and the hints (`data-shortcut`, `data-shortcut-title`) that show the keys in effect. While it records, main takes the menu down so a press is recorded, not run. |
+| `styles.css`, `styles-*.css` | The stylesheet in seven files, linked in cascade order (the order matters): tokens, themes, base and sidebar; chat and shared controls; panel; dialogs; the desktop-look layer that restyles the earlier files (`styles-polish.css`); feature areas; sheets. |
 | `boot-cli-output.js`, `boot-commands.js`, `boot-wiring.js` | Loaded just before `boot.js`, definitions only: keyed notices and the Claude Code output card; the menu command table and pane toggles; the `wire*` listener groups and select settings. |
 | `boot.js` | Conversation events (`CONVERSATION_EVENTS`, one handler per kind, checked against the main process by `test/event-kinds.test.js`) and the code that runs at load: bridge hookups, the `wire*` calls, start-up (`init`). |
 
