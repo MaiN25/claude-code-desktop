@@ -21,8 +21,6 @@ const CONVERSATION_EVENTS = {
     // reopened chat already has its own, and must not take a leftover.
     const wasNew = !state.activeSessionId;
     state.activeSessionId = event.sessionId;
-    // The row added at send time now has its real id; the file's listing replaces it.
-    PendingChats.adoptSessionId(state.pendingChats, event.conversationId, event.sessionId);
     const group = wasNew && state.newChatGroupId ? groupById(state.newChatGroupId) : null;
     state.newChatGroupId = null;
     if (group) addToGroup(group, sessionKey(currentProfileId(), event.sessionId));
