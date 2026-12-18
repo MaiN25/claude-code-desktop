@@ -99,8 +99,10 @@ function foldTurnWork(fold, items, durationMs) {
   head.append(label, detail, caret);
   const body = node('div', 'work-body');
   body.hidden = true;
+  head.setAttribute('aria-expanded', 'false');
   head.addEventListener('click', () => {
     body.hidden = !body.hidden;
+    head.setAttribute('aria-expanded', String(!body.hidden));
     box.classList.toggle('open', !body.hidden);
   });
   fold[0].before(turn);
