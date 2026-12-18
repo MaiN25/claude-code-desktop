@@ -17,6 +17,16 @@ async function moveProjectChats(project, target) {
   renderSessions();
 }
 
+/** Copy a folder's full path; the result shows in the banner above the composer. */
+async function copyFolderPath(path) {
+  try {
+    await navigator.clipboard.writeText(path);
+    showResult(`Copied ${path}`);
+  } catch {
+    showBanner('Could not copy the path.');
+  }
+}
+
 function projectMenuItems(project) {
   const items = [
     {
@@ -25,6 +35,7 @@ function projectMenuItems(project) {
     },
     { label: 'New group…', action: () => createGroup() },
   ];
+  if (project.id !== '(no folder)') items.push({ label: 'Copy folder path', action: () => copyFolderPath(project.id) });
   const targets = groupTargets();
   if (targets.length) {
     items.push('sep', { heading: 'Move these chats to' });

@@ -130,6 +130,7 @@ async function setCwd(dir) {
   dom.cwdText.textContent = tilde(dir);
   dom.cwdBtn.title = dir;
   dom.slCwd.textContent = tilde(dir);
+  dom.slCwd.title = `${dir}\nClick to copy path`;
   await refreshEnv();
 }
 
