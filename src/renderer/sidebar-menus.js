@@ -35,7 +35,7 @@ function projectMenuItems(project) {
     },
     { label: 'New group…', action: () => createGroup() },
   ];
-  if (project.id !== '(no folder)') items.push({ label: 'Copy folder path', action: () => copyFolderPath(project.id) });
+  if (project.id !== Groups.NO_FOLDER) items.push({ label: 'Copy folder path', action: () => copyFolderPath(project.id) });
   const targets = groupTargets();
   if (targets.length) {
     items.push('sep', { heading: 'Move these chats to' });
