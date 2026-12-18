@@ -1,7 +1,12 @@
 'use strict';
-/* Sidebar: chat list, groups, folders, archive, Tidy up, search. */
-
-/* ------------------------------ sidebar ------------------------------ */
+/*
+ * Sidebar: the chat list. Loads the list and its parent/child links, draws it
+ * in the chosen mode (Recent by day, by folder, or by group), and shows search
+ * results. The pieces it draws with live in the files loaded right after it:
+ * sidebar-rows.js (rows and open-in-place tree rows), sidebar-groups.js (groups
+ * and the Groups view), sidebar-menus.js (row menus), sidebar-tidy.js
+ * (archive and Tidy up) and sidebar-resize.js (pane widths).
+ */
 
 /** Child sessions of a session, in the order the parent started them. */
 function childrenOf(session, exclude, within) {
@@ -11,453 +16,6 @@ function childrenOf(session, exclude, within) {
     .filter((k) => (!exclude || !exclude.has(k)) && (!within || within.has(k)))
     .map((k) => state.sessionsByKey.get(k))
     .filter(Boolean);
-}
-
-/* ------------------------------- groups ------------------------------- */
-
-const saveGroups = () => bridge.setPrefs({ groups: state.groups });
-
-/** The group a session belongs to, or null. A session is in at most one. */
-const groupOf = (key) => state.groups.find((g) => g.sessions.includes(key)) || null;
-
-/** Every key claimed by any group, for pruning the ungrouped tree. */
-const groupedKeys = () => new Set(state.groups.flatMap((g) => g.sessions));
-
-const groupById = (id) => Groups.byId(state.groups, id);
-
-/** Direct subgroups, in the order they were made. */
-const childGroups = (parentId) => Groups.childGroups(state.groups, parentId);
-
-/** "Payouts / Reviews" — used wherever a group needs to be named unambiguously. */
-const groupPath = (group) => Groups.groupPath(state.groups, group);
-
-/** True when `maybe` is `group` or sits anywhere beneath it. */
-const inSubtree = (maybe, group) => Groups.inSubtree(state.groups, maybe, group);
-
-/** Chats filed into a group or anywhere beneath it. */
-const subtreeKeys = (group) => Groups.subtreeKeys(state.groups, group);
-
-const newGroupId = () => `g_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-
-async function createGroup({ parentId = null, withKey = null } = {}) {
-  const parent = parentId ? groupById(parentId) : null;
-  const name = await askName(parent ? `New subgroup in "${parent.name}"` : 'New group', '', 'Create');
-  if (!name) return;
-  const group = {
-    id: newGroupId(),
-    name,
-    parentId: parent ? parent.id : null,
-    sessions: withKey ? [withKey] : [],
-  };
-  if (withKey) removeFromGroups(withKey, { save: false });
-  state.groups.push(group);
-  await saveGroups();
-  if (state.sidebarMode !== 'group') {
-    state.sidebarMode = 'group';
-    bridge.setPrefs({ sidebarMode: 'group' });
-  }
-  renderSessions();
-}
-
-async function renameGroup(group) {
-  const name = await askName('Rename group', group.name, 'Rename');
-  if (!name) return;
-  group.name = name;
-  await saveGroups();
-  renderSessions();
-}
-
-/** Reparent a group. Refuses its own subtree, which would orphan the branch. */
-async function moveGroup(group, parentId) {
-  const parent = parentId ? groupById(parentId) : null;
-  if (parent && inSubtree(parent, group)) return;
-  group.parentId = parent ? parent.id : null;
-  await saveGroups();
-  renderSessions();
-}
-
-/**
- * Deleting a group never deletes chats, and never silently deletes subgroups:
- * the subgroups move up to take its place.
- */
-async function deleteGroup(group) {
-  const subs = childGroups(group.id);
-  const filed = group.sessions.length;
-  const parent = groupById(group.parentId);
-  const notes = [
-    filed ? `${plural(filed, 'chat')} will be ungrouped` : null,
-    subs.length
-      ? `${plural(subs.length, 'subgroup')} will move ${parent ? `into "${parent.name}"` : 'to the top level'}`
-      : null,
-  ].filter(Boolean);
-  const ok = await askConfirm(
-    `Delete the group "${group.name}"?`,
-    notes.length ? `${notes.join(', ')}. No chat is deleted.` : 'No chat is deleted.',
-    'Delete group',
-  );
-  if (!ok) return;
-  for (const sub of subs) sub.parentId = group.parentId || null;
-  state.groups = state.groups.filter((g) => g !== group);
-  await saveGroups();
-  renderSessions();
-}
-
-/** A session lives in one group, so adding removes it from any other. */
-function removeFromGroups(key, { save = true } = {}) {
-  for (const group of state.groups) {
-    const at = group.sessions.indexOf(key);
-    if (at !== -1) group.sessions.splice(at, 1);
-  }
-  if (save) saveGroups();
-}
-
-/**
- * Make a real group out of a folder row.
- *
- * A folder row is derived from each chat's `cwd`, not something the person
- * made, so it has no group to hang a subgroup off. Turning it into a group
- * once gives it everything a group has — subgroups, renaming, dragging — and
- * keeps the name and the chats it already showed.
- */
-async function groupFromProject(project) {
-  const name = await askName('New group from this folder', project.name, 'Create');
-  if (!name) return;
-  const keys = project.sessions.map(sessionKey);
-  const group = {
-    id: newGroupId(),
-    name,
-    parentId: null,
-    sessions: keys,
-  };
-  for (const key of keys) removeFromGroups(key, { save: false });
-  state.groups.push(group);
-  setOpen(`g:${group.id}`, true);
-  await saveGroups();
-  renderSessions();
-}
-
-/**
- * Bring over the groups made in Claude Desktop.
- *
- * Desktop keeps them in its own config file rather than in the session store,
- * which is why they did not follow the chats here. Each is imported once and
- * remembered by its Desktop id, so a group deleted here is not recreated on
- * the next launch. Purely additive: a chat already in a group of this app's
- * own is left where it is.
- */
-async function importDesktopGroups() {
-  const result = await bridge.desktopGroups();
-  if (!result?.ok || !result.groups.length) return;
-
-  const keyOf = new Map(state.sessions.map((session) => [session.sessionId, sessionKey(session)]));
-  const { groups, added, toppedUp } = Groups.mergeDesktopGroups(state.groups, result.groups, {
-    keyOf,
-    seen: state.desktopGroupsSeen,
-    newId: newGroupId,
-  });
-  state.groups = groups;
-
-  await bridge.setPrefs({ desktopGroupsSeen: [...state.desktopGroupsSeen] });
-  if (!added && !toppedUp) return;
-  await saveGroups();
-  renderSessions();
-  if (added) {
-    showResult(
-      `Brought ${plural(added, 'group')} over from Claude Desktop.`,
-      'They are in the Groups view.',
-    );
-  }
-}
-
-function projectMenuItems(project) {
-  const items = [
-    {
-      label: `New group from this folder (${project.sessions.length} chats)`,
-      action: () => groupFromProject(project),
-    },
-    { label: 'New group…', action: () => createGroup({}) },
-  ];
-  const targets = groupTargets({});
-  if (targets.length) {
-    items.push('sep', { heading: 'Move these chats to' });
-    for (const target of targets) {
-      items.push({
-        label: groupPath(target),
-        action: async () => {
-          for (const session of project.sessions) {
-            removeFromGroups(sessionKey(session), { save: false });
-            if (!target.sessions.includes(sessionKey(session))) target.sessions.push(sessionKey(session));
-          }
-          await saveGroups();
-          renderSessions();
-        },
-      });
-    }
-  }
-  return items;
-}
-
-async function addToGroup(group, key) {
-  if (group.sessions.includes(key)) return;
-  removeFromGroups(key, { save: false });
-  group.sessions.push(key);
-  await saveGroups();
-  renderSessions();
-}
-
-async function ungroup(key) {
-  removeFromGroups(key, { save: false });
-  await saveGroups();
-  renderSessions();
-}
-
-
-/* ------------------------------ rendering ------------------------------ */
-
-/** "1 branch", "3 branches": copies of a chat up to a message, listed under it. */
-const branchesLabel = (n) => `${n} ${n === 1 ? 'branch' : 'branches'}`;
-
-/** Initials of the provider's name, for the row badge (the full name is its tooltip). */
-const rowBadge = (id) => String(providerLabel(id)).replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?';
-
-let sidebarChromeDone = false;
-/** One-time icons for the sidebar's fixed buttons, drawn from the shared set. */
-function setupSidebarChrome() {
-  if (sidebarChromeDone) return;
-  sidebarChromeDone = true;
-  const put = (id, name, size) => {
-    const target = el(id);
-    if (target) target.replaceChildren(icon(name, { size }));
-  };
-  put('new-group', 'folder-plus', 15);
-  put('refresh-sessions', 'refresh', 14);
-  const plus = document.querySelector('#new-chat .nav-glyph');
-  if (plus) plus.replaceChildren(icon('plus', { size: 16 }));
-  const search = document.querySelector('.search-row .nav-glyph');
-  if (search) search.replaceChildren(icon('search', { size: 15 }));
-}
-
-function sessionItem(session, { showProject = true, childCount = 0 } = {}) {
-  const item = node('button', 'session-item');
-  item.dataset.sessionKey = sessionKey(session);
-  item.draggable = true;
-  if (session.sessionId === state.activeSessionId) item.classList.add('active');
-  if (childCount) item.classList.add('is-parent');
-
-  const title = node('span', 'session-title');
-  title.textContent = session.title;
-
-  const meta = node('span', 'session-meta');
-  // With one provider the badge says nothing, so it is only drawn for two or more.
-  if (state.profiles.length > 1) {
-    const pill = node('span', 'pill');
-    pill.dataset.provider = session.profileId;
-    pill.textContent = rowBadge(session.profileId);
-    pill.title = `Provider: ${providerLabel(session.profileId)}`;
-    meta.appendChild(pill);
-  }
-
-  const status = state.liveStatus.get(sessionKey(session));
-  if (status) {
-    const dot = node('span', `live-dot ${status === 'working' ? 'working' : ''}`);
-    dot.title = `live (${status})`;
-    meta.appendChild(dot);
-  }
-
-  const where = node('span', 'session-cwd');
-  // `HEAD` is what a detached checkout records, not a branch name anyone can
-  // read, and it accounts for about half the history here. Show nothing rather
-  // than spend the row's one meta slot saying "no branch".
-  const branch = session.gitBranch && session.gitBranch !== 'HEAD' ? session.gitBranch : '';
-  where.textContent = showProject ? shortPath(session.cwd) : branch;
-  meta.appendChild(where);
-
-  const when = node('span');
-  when.textContent = relativeTime(session.lastModified);
-  meta.appendChild(when);
-
-  // A chat that compacted or resumed owns several transcripts. It is one row,
-  // but say so rather than quietly dropping the other legs.
-  if (session.legs > 1) {
-    const badge = node('span', 'leg-count');
-    badge.textContent = `${session.legs}×`;
-    badge.title = `Continued ${session.legs} times (compacted or resumed)`;
-    meta.appendChild(badge);
-  }
-
-  if (childCount) {
-    const badge = node('span', 'child-count');
-    badge.textContent = String(childCount);
-    badge.title = `${branchesLabel(childCount)} of this chat`;
-    meta.appendChild(badge);
-  }
-
-  item.append(title);
-  if (session.aiSummary) {
-    const summary = node('span', 'session-summary');
-    summary.textContent = session.aiSummary;
-    item.appendChild(summary);
-  }
-  item.appendChild(meta);
-  const group = groupOf(sessionKey(session));
-  item.title = [
-    session.title,
-    tilde(session.cwd),
-    providerLabel(session.profileId),
-    group ? `Group: ${group.name}` : null,
-    session.aiSummary || null,
-    session.legs > 1 ? `Continued ${session.legs} times (compacted or resumed)` : null,
-    childCount ? branchesLabel(childCount) : null,
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  item.addEventListener('click', () => openSession(session));
-  item.addEventListener('dragstart', (e) => {
-    e.dataTransfer.setData(DRAG_SESSION, sessionKey(session));
-    e.dataTransfer.effectAllowed = 'move';
-    item.classList.add('dragging');
-  });
-  item.addEventListener('dragend', () => item.classList.remove('dragging'));
-  return item;
-}
-
-/** Per-chat `···` menu: grouping first, then rename and delete. */
-function sessionMenuItems(session) {
-  const key = sessionKey(session);
-  const current = groupOf(key);
-  const pinned = state.pinned.has(key);
-  const items = [
-    { label: pinned ? 'Unpin' : 'Pin to top', action: () => setPinned(key, !pinned) },
-    'sep',
-    { heading: 'Add to group' },
-  ];
-  for (const group of groupTargets()) {
-    if (group === current) continue;
-    items.push({ label: groupPath(group), action: () => addToGroup(group, key) });
-  }
-  items.push({ label: 'New group\u2026', action: () => createGroup({ withKey: key }) });
-  if (current) {
-    items.push({
-      label: `New subgroup in "${current.name}"\u2026`,
-      action: () => createGroup({ parentId: current.id, withKey: key }),
-    });
-  }
-  if (current) items.push({ label: `Remove from "${current.name}"`, action: () => ungroup(key) });
-  items.push('sep');
-  const archived = state.archived.has(key);
-  items.push({
-    label: archived ? 'Unarchive chat' : 'Archive chat',
-    action: () => setArchived([key], !archived),
-  });
-  items.push({
-    label: 'Archive and compress…',
-    action: () => markDone([session]),
-  });
-  items.push({
-    label: session.aiSummary ? 'Refresh summary' : 'Summarize chat',
-    action: async () => {
-      const result = await bridge.summarizeChat({ profileId: session.profileId, sessionId: session.sessionId });
-      if (!result.ok) return showBanner(result.error, result.remedy);
-      session.aiSummary = result.summary;
-      recordSpend(result.costUsd, null, { kind: 'summary' });
-      renderSpend();
-      state.sidebarSig = '';
-      renderSessions();
-    },
-  });
-  items.push({
-    label: 'Generate artifact…',
-    action: () => generateArtifact(session),
-  });
-  items.push({
-    label: 'Rename chat…',
-    action: async () => {
-      const title = await askName('Rename chat', session.title, 'Rename');
-      if (!title) return;
-      const result = await bridge.renameSession({ profileId: session.profileId, sessionId: session.sessionId, title });
-      if (!result.ok) return showBanner(result.error, result.remedy);
-      session.title = title;
-      renderSessions();
-    },
-  });
-  items.push({
-    label: 'Delete chat…',
-    danger: true,
-    action: async () => {
-      const ok = await askConfirm(
-        'Delete this chat?',
-        `"${session.title}" and its history are deleted from this computer. This cannot be undone. To keep it but hide it, use Archive chat instead.`,
-        'Delete chat',
-      );
-      if (!ok) return;
-      // A parked copy (running in the background, or kept idle) would keep its
-      // CLI writing to the transcript being deleted: close it first.
-      const parked = findView((v) => v.saved.activeSessionId === session.sessionId && currentProfileId(v.saved) === session.profileId);
-      if (parked) {
-        dropIdleView(parked);
-        updateBadge();
-        renderSessions();
-      }
-      const result = await bridge.deleteSession({ profileId: session.profileId, sessionId: session.sessionId });
-      if (!result.ok) return showBanner(result.error, result.remedy);
-      removeFromGroups(key);
-      refreshSessions();
-    },
-  });
-  return items;
-}
-
-/**
- * One row: caret, the chat itself, and its menu. `nest` false renders it as a
- * leaf even when it has children, which is what search results want.
- */
-function renderSessionNode(session, container, { showProject = true, nest = true, exclude = null, within = null } = {}) {
-  const children = nest ? childrenOf(session, exclude, within) : [];
-  const key = sessionKey(session);
-  // One row per chat per pass, whatever the data says. A chat belongs in one
-  // place in the list, and the first place to claim it keeps it: groups are
-  // drawn before folder rows, so a filed chat shows under its group. Without
-  // this the same chat could be drawn by two different branches — the defect
-  // this guards is cheap to reintroduce and hard to see in a long sidebar.
-  if (state.shownThisPass.has(key)) return;
-  state.shownThisPass.add(key);
-  const collapsed = state.collapsedParents.has(key);
-
-  const row = node('div', 'session-row');
-  const caret = node('button', `session-caret${children.length ? '' : ' leaf'}${children.length && !collapsed ? ' open' : ''}`, children.length ? CARET_SVG : '');
-  if (children.length) {
-    caret.title = collapsed ? 'Show branches' : 'Hide branches';
-    caret.setAttribute('aria-label', caret.title);
-    caret.setAttribute('aria-expanded', String(!collapsed));
-  } else {
-    caret.tabIndex = -1;
-    caret.setAttribute('aria-hidden', 'true');
-  }
-
-  const menuBtn = attachMenu(row, () => sessionMenuItems(session), 'Chat options');
-  row.append(caret, sessionItem(session, { showProject, childCount: children.length }), menuBtn);
-  container.appendChild(row);
-
-  if (!children.length) return;
-
-  const kids = node('div', 'session-children');
-  kids.hidden = collapsed;
-  for (const child of children) renderSessionNode(child, kids, { showProject: false, exclude, within });
-  container.appendChild(kids);
-
-  caret.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const nowCollapsed = !kids.hidden;
-    kids.hidden = nowCollapsed;
-    caret.classList.toggle('open', !nowCollapsed);
-    caret.title = nowCollapsed ? 'Show branches' : 'Hide branches';
-    caret.setAttribute('aria-label', caret.title);
-    caret.setAttribute('aria-expanded', String(!nowCollapsed));
-    if (nowCollapsed) state.collapsedParents.add(key);
-    else state.collapsedParents.delete(key);
-    bridge.setPrefs({ collapsedParents: [...state.collapsedParents] });
-  });
 }
 
 /**
@@ -490,46 +48,37 @@ async function setPinned(key, pinned) {
   renderSessions();
 }
 
+/** Pinned chats in their own section, above every view. Returns the rest of `list`. */
+function renderPinnedSection(list) {
+  const pinned = list.filter(isPinned).sort(byRecent);
+  if (pinned.length) {
+    sectionHeader('Pinned');
+    for (const session of pinned) renderSessionNode(session, dom.sessionList, { nest: false });
+  }
+  return list.filter((s) => !isPinned(s));
+}
+
 /**
  * The Recent view: Pinned first, then every chat by day. Groups and folders
- * have their own views, so they are not drawn here as well.
+ * have their own views, so they are not drawn here as well. `flat` (a search)
+ * drops Pinned and nesting so every match shows.
  */
 function renderSessionsByDate(list, { flat = false } = {}) {
-  if (!flat) {
-    const pinned = list.filter(isPinned).sort(byRecent);
-    if (pinned.length) {
-      sectionHeader('Pinned');
-      for (const session of pinned) renderSessionNode(session, dom.sessionList, { nest: false });
-    }
-
-    list = list.filter((s) => !isPinned(s));
-  }
-
-  let group = null;
-  for (const session of flat ? list : rootsWithin(list)) {
+  const rows = flat ? list : rootsWithin(renderPinnedSection(list));
+  let day = null;
+  for (const session of rows) {
     const label = dayGroup(session.lastModified);
-    if (label !== group) {
-      group = label;
-      const header = node('div', 'session-group');
-      header.textContent = label;
-      dom.sessionList.appendChild(header);
+    if (label !== day) {
+      day = label;
+      sectionHeader(label);
     }
     renderSessionNode(session, dom.sessionList, { nest: !flat });
   }
 }
 
-function renderSessionsByProject(list, { flat = false } = {}) {
-  // The same row as a group: chevron, name, last activity, count, menu. Pinned
-  // chats stay in their own section above, as in the other views.
-  if (!flat) {
-    const pinned = list.filter(isPinned).sort(byRecent);
-    if (pinned.length) {
-      sectionHeader('Pinned');
-      for (const session of pinned) renderSessionNode(session, dom.sessionList, { nest: false });
-      list = list.filter((s) => !isPinned(s));
-    }
-  }
-  for (const project of foldersByLatest(list)) {
+/** The folders view: Pinned, then one row per folder, opening in place like a group. */
+function renderSessionsByProject(list) {
+  for (const project of foldersByLatest(renderPinnedSection(list))) {
     treeRow(dom.sessionList, {
       label: project.name,
       suffix: project.suffix,
@@ -539,488 +88,14 @@ function renderSessionsByProject(list, { flat = false } = {}) {
       title: project.id === Groups.NO_FOLDER ? null : tilde(project.id),
       onMenu: () => projectMenuItems(project),
       renderBody: (into) => {
-        const roots = flat ? project.sessions : rootsWithin(project.sessions);
         const within = new Set(project.sessions.map(sessionKey));
-        renderLimited(into, roots.sort(byRecent), (session, target) =>
-          renderSessionNode(session, target, { showProject: false, nest: !flat, within }),
+        renderLimited(into, rootsWithin(project.sessions).sort(byRecent), (session, target) =>
+          renderSessionNode(session, target, { showProject: false, within }),
         );
       },
     });
   }
 }
-
-/**
- * A row's `⋯` menu button. It only appears on hover, so a right-click anywhere
- * on the row opens the same menu: that is where people look for Rename.
- */
-function attachMenu(row, getItems, title = 'Options') {
-  const button = node('button', 'row-menu');
-  button.appendChild(icon('more', { size: 16 }));
-  button.title = title;
-  button.setAttribute('aria-label', title);
-  button.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openMenu(button, getItems());
-  });
-  row.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
-    openMenu(button, getItems());
-  });
-  return button;
-}
-
-/** A target that accepts a dragged chat, a dragged group, or both. */
-function dropTarget(element, { onSession = null, onGroup = null } = {}) {
-  const accepts = (e) => {
-    const types = [...e.dataTransfer.types];
-    if (onSession && types.includes(DRAG_SESSION)) return 'session';
-    if (onGroup && types.includes(DRAG_GROUP)) return 'group';
-    return null;
-  };
-  element.addEventListener('dragover', (e) => {
-    if (!accepts(e)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.dataTransfer.dropEffect = 'move';
-    element.classList.add('drag-over');
-  });
-  element.addEventListener('dragleave', (e) => {
-    if (!element.contains(e.relatedTarget)) element.classList.remove('drag-over');
-  });
-  element.addEventListener('drop', (e) => {
-    const kind = accepts(e);
-    if (!kind) return;
-    e.preventDefault();
-    e.stopPropagation();
-    element.classList.remove('drag-over');
-    const payload = e.dataTransfer.getData(kind === 'session' ? DRAG_SESSION : DRAG_GROUP);
-    if (!payload) return;
-    if (kind === 'session') onSession(payload);
-    else onGroup(payload);
-  });
-}
-
-/** Every group a chat or group could be filed into, deepest paths included. */
-const groupTargets = (opts) => Groups.groupTargets(state.groups, opts);
-
-function groupMenuItems(group) {
-  const items = [
-    { label: 'New subgroup…', action: () => createGroup({ parentId: group.id }) },
-    { label: 'Rename group…', action: () => renameGroup(group) },
-  ];
-  // A group cannot move into itself or its own subtree.
-  const targets = groupTargets({ exclude: group });
-  if (targets.length || group.parentId) {
-    items.push('sep', { heading: 'Move group to' });
-    if (group.parentId) items.push({ label: 'Top level', action: () => moveGroup(group, null) });
-    for (const target of targets) {
-      if (target.id === group.parentId) continue;
-      items.push({ label: groupPath(target), action: () => moveGroup(group, target.id) });
-    }
-  }
-  items.push('sep', { label: 'Delete group', danger: true, action: () => deleteGroup(group) });
-  return items;
-}
-
-/* ------------------------------ resizing ------------------------------ */
-
-const PANE_LIMITS = {
-  sidebar: { min: 190, max: 520, base: 260 },
-  panel: { min: 230, max: 560, base: 300 },
-};
-
-/** The narrowest the chat column is allowed to get before the panes give way. */
-const CHAT_MIN_WIDTH = 440;
-
-/**
- * Lay out both side panes, shrinking them when the window cannot spare the
- * width they ask for.
- *
- * Widths were clamped only against their own min and max, never against the
- * window: a sidebar dragged to 520 and a panel to 440 left the chat a 210px
- * ribbon in an 1180px window, with the folder chip spilling under the panel.
- * The dragged width stays in prefs and comes back when the window grows; the
- * panel yields first, being the secondary pane.
- */
-function layoutPanes() {
-  const chrome = [dom.sidebarResizer, dom.panelResizer]
-    .reduce((n, el) => n + (el && el.offsetParent ? el.offsetWidth : 0), 0);
-  const budget = window.innerWidth - chrome - CHAT_MIN_WIDTH;
-  const shown = (name) => !dom.app.classList.contains(`${name}-hidden`);
-  let sidebar = shown('sidebar') ? state.sidebarWidth : 0;
-  let panel = shown('panel') ? state.panelWidth : 0;
-  let over = sidebar + panel - budget;
-  if (over > 0) {
-    const fromPanel = Math.min(over, Math.max(0, panel - PANE_LIMITS.panel.min));
-    panel -= fromPanel;
-    over -= fromPanel;
-  }
-  if (over > 0) sidebar -= Math.min(over, Math.max(0, sidebar - PANE_LIMITS.sidebar.min));
-  for (const [element, width] of [[dom.sidebar, sidebar], [dom.panel, panel]]) {
-    element.style.flex = `0 0 ${Math.round(width)}px`;
-    element.style.width = `${Math.round(width)}px`;
-  }
-}
-
-function setPaneWidth(which, width, { save = true } = {}) {
-  const limits = PANE_LIMITS[which];
-  const clamped = Math.round(Math.min(limits.max, Math.max(limits.min, width)));
-  state[`${which}Width`] = clamped;
-  layoutPanes();
-  if (save) bridge.setPrefs({ [`${which}Width`]: clamped });
-  return clamped;
-}
-
-/**
- * Drag to resize, double-click to reset, arrow keys for fine adjustment.
- * The sidebar grows rightward and the panel leftward, hence the sign flip.
- */
-function wireResizer(handle, which) {
-  const sign = which === 'sidebar' ? 1 : -1;
-  let startX = 0;
-  let startWidth = 0;
-
-  const onMove = (e) => setPaneWidth(which, startWidth + sign * (e.clientX - startX), { save: false });
-  const onUp = () => {
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', onUp);
-    document.body.classList.remove('resizing');
-    handle.classList.remove('dragging');
-    bridge.setPrefs({ [`${which}Width`]: state[`${which}Width`] });
-  };
-
-  handle.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    startX = e.clientX;
-    startWidth = (which === 'sidebar' ? dom.sidebar : dom.panel).getBoundingClientRect().width;
-    document.body.classList.add('resizing');
-    handle.classList.add('dragging');
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  });
-
-  handle.addEventListener('dblclick', () => setPaneWidth(which, PANE_LIMITS[which].base));
-
-  handle.addEventListener('keydown', (e) => {
-    const step = e.shiftKey ? 24 : 8;
-    if (e.key === 'ArrowLeft') setPaneWidth(which, state[`${which}Width`] - sign * step);
-    else if (e.key === 'ArrowRight') setPaneWidth(which, state[`${which}Width`] + sign * step);
-    else return;
-    e.preventDefault();
-  });
-}
-
-/* ------------------------------ archiving ------------------------------ */
-
-/** A chat untouched for this long is offered for archiving. */
-const STALE_DAYS = 7;
-const STALE_MS = STALE_DAYS * Format.DAY_MS;
-
-
-const isArchived = (session) => state.archived.has(sessionKey(session));
-
-const saveArchive = () =>
-  bridge.setPrefs({ archived: [...state.archived], archiveDecisions: state.archiveDecisions });
-
-/** Chats idle past the cutoff that the user has not already ruled on. */
-function staleSessions() {
-  const now = Date.now();
-  return state.sessions
-    .filter((session) => {
-      const key = sessionKey(session);
-      if (state.archived.has(key)) return false;
-      if (state.pinned.has(key)) return false;
-      if (key === chatKey()) return false;
-      if (findView((v) => chatKey(v.saved) === key)) return false;
-      if (now - session.lastModified < STALE_MS) return false;
-      const decision = state.archiveDecisions[key];
-      if (decision?.action === 'keep') return false;
-      // "Not now" goes quiet for another full cutoff before asking again.
-      if (decision?.action === 'snooze' && now - decision.at < STALE_MS) return false;
-      return true;
-    })
-    .sort((a, b) => a.lastModified - b.lastModified);
-}
-
-async function setArchived(keys, archived) {
-  for (const key of keys) {
-    if (archived) state.archived.add(key);
-    else state.archived.delete(key);
-  }
-  await saveArchive();
-  renderSessions();
-}
-
-/** Chats Claude Desktop archived that this app has not yet followed. */
-const desktopArchivedPending = () =>
-  state.sessions.filter((s) => s.archivedInDesktop && !state.archived.has(sessionKey(s)) && !state.desktopArchiveSeen.has(sessionKey(s)));
-
-/** The quiet sidebar link that replaces the launch pop-up. */
-function renderTidyLink() {
-  const link = el('tidy-link');
-  if (!link) return;
-  const n = staleSessions().length + desktopArchivedPending().length;
-  link.hidden = !n;
-  link.textContent = `Tidy up ${n} idle ${n === 1 ? 'chat' : 'chats'}`;
-}
-
-const TIDY_BUCKETS = [
-  { label: 'Idle over a month', min: 30 },
-  { label: 'Idle 2–4 weeks', min: 14 },
-  { label: `Idle ${STALE_DAYS}–14 days`, min: STALE_DAYS },
-];
-
-/**
- * Review idle chats in one place, when you choose to: each can be kept,
- * archived (hidden, nothing deleted) or archived and compressed (compressed,
- * and its worktree offered for removal when that is safe). Nothing happens
- * until Apply.
- */
-function openTidyUp() {
-  const stale = staleSessions();
-  const fromDesktop = desktopArchivedPending();
-  const { sheet, sub, close } = openSheet({ title: 'Tidy up idle chats', className: 'worktrees-sheet' });
-  sub.textContent = stale.length || fromDesktop.length
-    ? 'Archive hides a chat (nothing deleted). Archive and compress also shrinks it to about a third and offers to remove its worktree when nothing in it would be lost. Pinned chats never show here.'
-    : `No chat has been idle for ${STALE_DAYS} days. Nothing to tidy.`;
-
-  const choice = new Map(); // key -> 'keep' | 'archive' | 'done'
-  const list = node('div', 'wt-list');
-  const now = Date.now();
-  const section = (label, sessions, defaultAction) => {
-    if (!sessions.length) return;
-    const bar = node('div', 'tidy-section');
-    const name = node('span', 'session-group');
-    name.textContent = `${label} · ${sessions.length}`;
-    const all = node('select', 'meta-select');
-    for (const [v, t] of [['', 'Set all…'], ['keep', 'Keep all'], ['archive', 'Archive all'], ['done', 'Archive and compress all']]) {
-      const o = node('option');
-      o.value = v;
-      o.textContent = t;
-      all.appendChild(o);
-    }
-    bar.append(name, all);
-    list.appendChild(bar);
-    const selects = [];
-    for (const s of sessions) {
-      const key = sessionKey(s);
-      choice.set(key, defaultAction);
-      const row = node('div', 'tidy-row');
-      const title = node('span', 'wt-name');
-      title.textContent = s.title;
-      const meta = node('span', 'wt-meta');
-      const wt = worktreeNameOf(s.cwd);
-      meta.textContent = [relativeTime(s.lastModified), shortPath(s.cwd), s.fileSize ? bytes(s.fileSize) : '', wt ? `worktree ${wt}` : '']
-        .filter(Boolean)
-        .join(' · ');
-      const pick = node('select', 'meta-select');
-      for (const [v, t] of [['keep', 'Keep'], ['archive', 'Archive'], ['done', 'Archive and compress']]) {
-        const o = node('option');
-        o.value = v;
-        o.textContent = t;
-        pick.appendChild(o);
-      }
-      pick.value = defaultAction;
-      pick.addEventListener('change', () => {
-        choice.set(key, pick.value);
-        update();
-      });
-      selects.push([key, pick]);
-      const text = node('div', 'tidy-text');
-      text.append(title, meta);
-      row.append(text, pick);
-      list.appendChild(row);
-    }
-    all.addEventListener('change', () => {
-      if (!all.value) return;
-      for (const [key, pick] of selects) {
-        pick.value = all.value;
-        choice.set(key, all.value);
-      }
-      all.value = '';
-      update();
-    });
-  };
-  section('Archived in Claude Desktop', fromDesktop, 'archive');
-  for (const bucket of TIDY_BUCKETS) {
-    const upper = TIDY_BUCKETS[TIDY_BUCKETS.indexOf(bucket) - 1]?.min ?? Infinity;
-    section(bucket.label, stale.filter((s) => {
-      const days = (now - s.lastModified) / Format.DAY_MS;
-      return days >= bucket.min && days < upper;
-    }), 'keep');
-  }
-  sheet.appendChild(list);
-
-  const actions = node('div', 'pf-actions');
-  const snooze = node('button', 'btn btn-ghost btn-sm');
-  snooze.textContent = 'Not now';
-  snooze.title = 'Hide the Tidy up link for these chats until another week passes';
-  const spacer = node('div', 'spacer');
-  const apply = node('button', 'btn btn-accent btn-sm');
-  const update = () => {
-    const counts = { archive: 0, done: 0 };
-    for (const v of choice.values()) if (v in counts) counts[v] += 1;
-    apply.disabled = !counts.archive && !counts.done;
-    apply.textContent = apply.disabled ? 'Apply' : `Apply · ${counts.archive} to archive, ${counts.done} to compress`;
-  };
-  update();
-  snooze.addEventListener('click', async () => {
-    const at = Date.now();
-    for (const s of stale) state.archiveDecisions[sessionKey(s)] = { action: 'snooze', at };
-    await saveArchive();
-    close();
-    renderTidyLink();
-  });
-  apply.addEventListener('click', async () => {
-    const at = Date.now();
-    const done = [];
-    for (const [key, v] of choice) {
-      state.desktopArchiveSeen.add(key);
-      if (v === 'keep') state.archiveDecisions[key] = { action: 'keep', at };
-      if (v === 'archive' || v === 'done') state.archived.add(key);
-      if (v === 'done') done.push(state.sessionsByKey.get(key));
-    }
-    await saveArchive();
-    bridge.setPrefs({ desktopArchiveSeen: [...state.desktopArchiveSeen] });
-    close();
-    renderSessions();
-    if (done.filter(Boolean).length) await markDone(done.filter(Boolean), { confirm: false });
-  });
-  actions.append(snooze, spacer, apply);
-  sheet.appendChild(actions);
-}
-
-/**
- * Archive and compress a chat: archive it, compress its transcripts, and offer to remove
- * the worktree it ran in when nothing there would be lost.
- */
-async function markDone(sessions, { confirm = true } = {}) {
-  for (const s of sessions) state.archived.add(sessionKey(s));
-  await saveArchive();
-  renderSessions();
-  await compressSessions(sessions, { confirm });
-  const keys = new Set(sessions.map(sessionKey));
-  if (!sessions.some((s) => worktreeNameOf(s.cwd))) return;
-  const scan = await bridge.scanWorktrees();
-  if (!scan.ok) return;
-  const safe = scan.items.filter((i) => i.action !== 'keep' && i.chats.some((c) => keys.has(c.key)));
-  const kept = scan.items.filter((i) => i.action === 'keep' && i.chats.some((c) => keys.has(c.key)));
-  if (!safe.length) {
-    if (kept.length) showBanner(`Kept ${plural(kept.length, 'worktree')}: ${kept[0].reasons.join(', ')}.`, null, { info: true });
-    return;
-  }
-  const size = safe.reduce((n, i) => n + (i.size || 0), 0);
-  const ok = await askConfirm(
-    `Also remove ${plural(safe.length, 'worktree')}?`,
-    `${safe.map((i) => i.branch || baseName(i.path)).join(', ')} (${bytes(size)}). Nothing uncommitted, every commit is on a remote, and no chat runs there. Removal is never forced.`,
-    'Remove worktrees',
-  );
-  if (!ok) return;
-  const r = await bridge.removeWorktrees({ items: safe.map(({ repo, path, branch }) => ({ repo, path, branch })) });
-  const removed = r.ok ? r.results.filter((x) => x.ok).length : 0;
-  if (r.ok && removed === safe.length) showResult(`Removed ${plural(removed, 'worktree')}.`);
-  else showBanner(`Removed ${removed} of ${plural(safe.length, 'worktree')}.`, r.ok ? r.results.find((x) => !x.ok)?.error : r.error);
-}
-
-/* --------------------------- groups (disclosure tree) --------------------------- */
-
-const byRecent = (a, b) => b.lastModified - a.lastModified;
-
-const isOpen = (key) => state.openRows.has(key);
-function setOpen(key, open) {
-  if (open) state.openRows.add(key);
-  else state.openRows.delete(key);
-  bridge.setPrefs({ openRows: [...state.openRows] });
-}
-
-/**
- * A row that opens in place: caret, name, count, optional menu, children below.
- * `renderBody` is called the first time the row opens rather than up front, so
- * a sidebar of 26 projects does not build every chat row to show a closed list.
- */
-function treeRow(container, { label, suffix = null, count = null, when = null, openKey, title = null, onMenu = null, renderBody }) {
-  const wrap = node('div', 'tree-node');
-  const row = node('div', 'browse-row');
-  const open = isOpen(openKey);
-  if (open) wrap.classList.add('open');
-
-  const button = node('button', 'browse-main');
-  const caret = node('span', 'browse-caret', CARET_SVG);
-  button.appendChild(caret);
-  const text = node('span', 'browse-label');
-  text.textContent = label;
-  button.appendChild(text);
-  if (suffix) {
-    const extra = node('span', 'browse-suffix');
-    extra.textContent = `\u00b7 ${suffix}`;
-    button.appendChild(extra);
-  }
-  // Last activity, so a closed row still says whether anything happened there.
-  if (when) {
-    const at = node('span', 'browse-when');
-    at.textContent = relativeTime(when);
-    button.appendChild(at);
-  }
-  if (count !== null) {
-    const badge = node('span', 'browse-count');
-    badge.textContent = String(count);
-    button.appendChild(badge);
-  }
-  if (title) button.title = title;
-  row.appendChild(button);
-
-  if (onMenu) row.appendChild(attachMenu(row, onMenu));
-
-  const body = node('div', 'tree-body');
-  body.hidden = !open;
-  let built = open;
-  if (open) renderBody(body);
-
-  // The click lives on the row, not the button: `.browse-row` carries 6px of
-  // side padding for the inset hover pill, and a click landing there would
-  // otherwise hit a container with no handler. The menu button stops
-  // propagation, so it keeps its own clicks.
-  row.addEventListener('click', () => {
-    const nowOpen = body.hidden;
-    if (nowOpen && !built) {
-      renderBody(body);
-      built = true;
-    }
-    body.hidden = !nowOpen;
-    wrap.classList.toggle('open', nowOpen);
-    setOpen(openKey, nowOpen);
-  });
-
-  wrap.append(row, body);
-  container.appendChild(wrap);
-  return { wrap, row, body };
-}
-
-/** Rows a long group shows before "Show more"; a 99-chat group is a wall otherwise. */
-const ROWS_BEFORE_MORE = 10;
-
-/** Draw sessions into `into`, the newest ROWS_BEFORE_MORE first and the rest on request. */
-function renderLimited(into, sessions, draw) {
-  const head = sessions.slice(0, ROWS_BEFORE_MORE);
-  const rest = sessions.slice(ROWS_BEFORE_MORE);
-  for (const session of head) draw(session, into);
-  if (!rest.length) return;
-  const more = node('button', 'show-more');
-  more.textContent = `Show ${rest.length} more`;
-  more.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const frag = document.createDocumentFragment();
-    for (const session of rest) draw(session, frag);
-    more.replaceWith(frag);
-  });
-  into.appendChild(more);
-}
-
-const latestOf = (sessions) => sessions.reduce((t, s) => Math.max(t, s.lastModified || 0), 0) || null;
-
-/** Folder rows by latest activity: the one worked in today comes first, not whichever name sorts first. */
-const foldersByLatest = (sessions) =>
-  Groups.projectRows(sessions).sort((a, b) => (latestOf(b.sessions) || 0) - (latestOf(a.sessions) || 0));
 
 /** Close every open row in the sidebar: groups, folders, Archived, linked chats. */
 function collapseSidebar() {
@@ -1064,98 +139,6 @@ function toggleArchived(show = !state.showArchived) {
   }
 }
 
-/** Groups, then projects, then anything archived \u2014 each opening in place. */
-function renderGroupsTree(list, { flat }) {
-  const byKey = new Map(list.map((s) => [sessionKey(s), s]));
-  const grouped = groupedKeys();
-
-  const groupNode = (container, group) => {
-    const inGroup = [...subtreeKeys(group)].map((k) => byKey.get(k)).filter(Boolean);
-    const total = inGroup.length;
-    const { row, body } = treeRow(container, {
-      label: group.name,
-      count: total || null,
-      when: latestOf(inGroup),
-      openKey: `g:${group.id}`,
-      onMenu: () => groupMenuItems(group),
-      renderBody: (into) => {
-        for (const sub of childGroups(group.id)) groupNode(into, sub);
-        const members = group.sessions.map((k) => byKey.get(k)).filter(Boolean);
-        // A chat linked beneath a member but filed in another group belongs
-        // under that group, not nested here as well.
-        const own = subtreeKeys(group);
-        const elsewhere = new Set([...grouped].filter((k) => !own.has(k)));
-        renderLimited(into, members.sort(byRecent), (session, target) =>
-          renderSessionNode(session, target, { nest: !flat, exclude: elsewhere }),
-        );
-        if (!members.length && !childGroups(group.id).length) {
-          const hint = node('div', 'group-empty');
-          hint.textContent = 'Drag chats here, or use a chat\u2019s \u22ef menu.';
-          into.appendChild(hint);
-        }
-        dropTarget(into, { onSession: (key) => addToGroup(group, key) });
-      },
-    });
-    dropTarget(row, {
-      onSession: (key) => addToGroup(group, key),
-      onGroup: (id) => {
-        const moving = groupById(id);
-        if (moving && moving !== group) moveGroup(moving, group.id);
-      },
-    });
-    return body;
-  };
-
-  // The Groups view: Pinned, then your groups, then chats that are in none.
-  const pinned = list.filter(isPinned).sort(byRecent);
-  if (pinned.length && !flat) {
-    sectionHeader('Pinned');
-    for (const session of pinned) renderSessionNode(session, dom.sessionList, { nest: false });
-  }
-  const roots = childGroups(null);
-  if (roots.length) sectionHeader('Groups');
-  for (const group of roots) groupNode(dom.sessionList, group);
-
-  // A chat filed in a group is shown under that group — together with any
-  // chats linked beneath it — so the list below holds only what is still loose. `groupedKeys` was written for this pruning and never
-  // applied, so every grouped chat appeared twice in this view: once under
-  // its group and again under its folder. The link chain has to be walked
-  // too, or a chat whose parent is grouped shows under the group nested and
-  // under its folder as a root.
-  const parentOf = (key) => state.parentByChild.get(key);
-  const loose = list.filter((session) => !Groups.isClaimed(sessionKey(session), grouped, parentOf) && !(pinned.length && !flat && isPinned(session)));
-
-  // Folders have their own view. Chats in no group are listed flat so none
-  // can go missing from this one.
-  const loosePinned = (session) => !flat && isPinned(session);
-  const ungrouped = rootsWithin(loose.filter((s) => !loosePinned(s))).sort(byRecent);
-  if (ungrouped.length) {
-    if (roots.length) sectionHeader('Not in a group');
-    renderLimited(dom.sessionList, ungrouped, (session, target) =>
-      renderSessionNode(session, target, { nest: !flat, within: new Set(loose.map(sessionKey)) }),
-    );
-  }
-
-  if (state.showArchived && state.archived.size) {
-    const { wrap } = treeRow(dom.sessionList, {
-      label: 'Archived',
-      count: state.archived.size,
-      openKey: 'archived',
-      renderBody: (into) => {
-        const archived = state.sessions.filter((s) => state.archived.has(sessionKey(s)));
-        for (const session of archived.sort(byRecent)) renderSessionNode(session, into, { nest: false });
-      },
-    });
-    wrap.classList.add('archived');
-  }
-
-  if (!state.groups.length && !list.length) {
-    const hint = node('div', 'group-empty standalone');
-    hint.textContent = 'Nothing yet.';
-    dom.sessionList.appendChild(hint);
-  }
-}
-
 /* --------------------------- search in chats --------------------------- */
 
 /**
@@ -1192,6 +175,40 @@ async function rankTextSearch() {
   renderSessions();
 }
 
+/** Haiku's picks first, each with its reason, then the other hits in their order. */
+function orderedSearchHits(ts) {
+  if (!ts.picks) return ts.hits.map((hit) => ({ hit }));
+  const picked = ts.picks.map((p) => ({ hit: ts.hits[p.index], why: p.why }));
+  const others = ts.hits.filter((_, i) => !ts.picks.some((p) => p.index === i)).map((hit) => ({ hit }));
+  return [...picked, ...others];
+}
+
+/** One search result: title, mention count, Haiku's reason if any, snippets. */
+function searchHitRow(hit, why) {
+  const session = state.sessionsByKey.get(sessionKey(hit));
+  const row = node('button', 'search-hit');
+  const title = node('span', 'session-title');
+  title.textContent = hit.title;
+  const meta = node('span', 'search-count');
+  meta.textContent = `${hit.count}×`;
+  const top = node('span', 'search-top');
+  top.append(title, meta);
+  row.appendChild(top);
+  if (why) {
+    const reason = node('span', 'search-why');
+    reason.textContent = why;
+    row.appendChild(reason);
+  }
+  for (const snip of hit.snippets) {
+    const line = node('span', 'search-snippet');
+    line.textContent = snip;
+    row.appendChild(line);
+  }
+  if (session) row.addEventListener('click', () => openSession(session));
+  else row.disabled = true;
+  return row;
+}
+
 function renderTextSearch() {
   const ts = state.textSearch;
   const head = node('div', 'search-head');
@@ -1214,34 +231,20 @@ function renderTextSearch() {
     err.textContent = ts.error;
     dom.sessionList.appendChild(err);
   }
+  for (const { hit, why } of orderedSearchHits(ts)) dom.sessionList.appendChild(searchHitRow(hit, why));
+}
 
-  const ordered = ts.picks
-    ? [...ts.picks.map((p) => ({ hit: ts.hits[p.index], why: p.why })), ...ts.hits.filter((_, i) => !ts.picks.some((p) => p.index === i)).map((hit) => ({ hit }))]
-    : ts.hits.map((hit) => ({ hit }));
-  for (const { hit, why } of ordered) {
-    const session = state.sessionsByKey.get(sessionKey(hit));
-    const row = node('button', 'search-hit');
-    const title = node('span', 'session-title');
-    title.textContent = hit.title;
-    const meta = node('span', 'search-count');
-    meta.textContent = `${hit.count}×`;
-    const top = node('span', 'search-top');
-    top.append(title, meta);
-    row.appendChild(top);
-    if (why) {
-      const reason = node('span', 'search-why');
-      reason.textContent = why;
-      row.appendChild(reason);
-    }
-    for (const snip of hit.snippets) {
-      const line = node('span', 'search-snippet');
-      line.textContent = snip;
-      row.appendChild(line);
-    }
-    if (session) row.addEventListener('click', () => openSession(session));
-    else row.disabled = true;
-    dom.sessionList.appendChild(row);
-  }
+/* ------------------------------ the list ------------------------------ */
+
+/** The footer says "N chats"; what else is in the list is in its tooltip. */
+function renderSessionCount(list) {
+  const breakdown = [];
+  if (state.archived.size) breakdown.push(`${state.archived.size} archived`);
+  if (state.parentByChild.size) breakdown.push(branchesLabel(state.parentByChild.size));
+  const groupRoots = childGroups(null).length;
+  if (groupRoots) breakdown.push(plural(groupRoots, 'group'));
+  dom.sessionCount.textContent = plural(list.length, 'chat');
+  dom.sessionCount.title = breakdown.length ? `${plural(list.length, 'chat')} shown. Also: ${breakdown.join(', ')}.` : '';
 }
 
 function renderSessions() {
@@ -1258,7 +261,8 @@ function renderSessions() {
       (!term || s.title.toLowerCase().includes(term) || (s.cwd || '').toLowerCase().includes(term)),
   );
   // While searching, show every match in one flat list: a hit whose parent did
-  // not match would otherwise be hidden inside a collapsed branch.
+  // not match would otherwise be hidden inside a collapsed branch, and a closed
+  // folder or group would hide matches.
   const flat = Boolean(term);
 
   // The list now re-renders on its own when history changes on disk, so hold
@@ -1271,20 +275,11 @@ function renderSessions() {
   if (!flat && state.showArchived) renderCompressed();
   setupSidebarChrome();
   dom.sessionList.classList.toggle('browsing', state.sidebarMode === 'group' || state.sidebarMode === 'project');
-  // Searching inside a closed folder or group would hide matches, so a
-  // search always lands on a flat result list.
-  if (state.sidebarMode === 'group' && !flat) renderGroupsTree(list, { flat });
-  else if (state.sidebarMode === 'project' && !flat) renderSessionsByProject(list, { flat });
+  if (!flat && state.sidebarMode === 'group') renderGroupsTree(list);
+  else if (!flat && state.sidebarMode === 'project') renderSessionsByProject(list);
   else renderSessionsByDate(list, { flat });
 
-  // The footer says "N chats"; what else is in the list is in its tooltip.
-  const breakdown = [];
-  if (state.archived.size) breakdown.push(`${state.archived.size} archived`);
-  if (state.parentByChild.size) breakdown.push(branchesLabel(state.parentByChild.size));
-  const groupRoots = childGroups(null).length;
-  if (groupRoots) breakdown.push(plural(groupRoots, 'group'));
-  dom.sessionCount.textContent = plural(list.length, 'chat');
-  dom.sessionCount.title = breakdown.length ? `${plural(list.length, 'chat')} shown. Also: ${breakdown.join(', ')}.` : '';
+  renderSessionCount(list);
   renderTidyLink();
 
   for (const button of dom.sidebarModes.querySelectorAll('button')) {
@@ -1363,35 +358,4 @@ async function refreshSessionTree() {
     state.childrenByParent.set(parent, [...(state.childrenByParent.get(parent) || []), child]);
   }
   renderSessions();
-}
-
-
-const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData'];
-
-/**
- * "Generate artifact": the Artifact tools are off in every chat by default
- * (their definitions alone are 12k+ tokens a request). This turns them on for
- * this chat only, restarting its Claude Code process once so they load, then
- * asks Claude to make the page. The chat keeps them from then on.
- */
-async function generateArtifact(session) {
-  const key = sessionKey(session);
-  const what = await askName('Generate artifact', 'A shareable page that summarises this chat', 'Generate');
-  if (!what) return;
-  const current = state.conversationId && chatKey() === key;
-  if (current && state.busy) return addNotice('Wait for the current reply to finish, then try again.');
-  if (!current) await openSession(session);
-  const had = state.chatTools[key] || [];
-  if (!ARTIFACT_TOOLS.every((t) => had.includes(t))) {
-    state.chatTools[key] = [...new Set([...had, ...ARTIFACT_TOOLS])];
-    bridge.setPrefs({ chatTools: state.chatTools });
-    if (state.conversationId) {
-      await bridge.disposeConversation({ conversationId: state.conversationId });
-      state.conversationId = null;
-      state.pendingResume = session.sessionId;
-    }
-    addNotice('Artifact tools turned on for this chat. Its next request writes the cache once.');
-  }
-  dom.input.value = `Create a claude.ai artifact: ${what}. Use the Artifact tool, then give me its link.`;
-  await send();
 }
