@@ -258,7 +258,7 @@ test('projectRows folds Windows spellings of one folder into one row, with a rea
   assert.equal(rows.length, 1);
   assert.equal(rows[0].sessions.length, 4);
   assert.equal(rows[0].id, 'c:\\proj', 'the most recent chat decides the displayed path');
-  assert.equal(rows[0].key, 'C:\\proj');
+  assert.equal(rows[0].key, 'c:\\proj');
 });
 
 test('projectRows keeps POSIX folders that differ in case or prefix apart', () => {
@@ -274,4 +274,16 @@ test('newChatFolder returns a real path of the latest chat for a Windows folder'
     ['k2', { cwd: 'c:\\proj\\.claude\\worktrees\\w', lastModified: 2 }],
   ]);
   assert.equal(G.newChatFolder(groups, groups[0], byKey), 'c:\\proj');
+});
+
+test('projectRows: on a tie in lastModified the first-seen path is the row id', () => {
+  const rows = G.projectRows([{ cwd: 'C:\\Proj', lastModified: 5 }, { cwd: 'c:/proj', lastModified: 5 }]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, 'C:\\Proj');
+});
+
+test('projectRows folds UNC spellings into one row', () => {
+  const rows = G.projectRows([{ cwd: '\\\\Srv\\Share\\p' }, { cwd: '//srv/share/p/' }]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].key, '\\\\srv\\share\\p');
 });

@@ -200,18 +200,26 @@ test('tildeOf shortens only the home folder and its children', () => {
   assert.equal(Paths.tildeOf('c:\\users\\x\\code', 'C:\\Users\\x'), '~\\code');
   assert.equal(Paths.tildeOf('c:\\users\\x', 'C:\\Users\\x'), '~');
   assert.equal(Paths.tildeOf('C:\\Users\\xavier', 'C:\\Users\\x'), 'C:\\Users\\xavier');
-  assert.equal(Paths.tildeOf('C:/Users/x/code', 'C:\\Users\\x'), 'C:/Users/x/code');
+  assert.equal(Paths.tildeOf('C:/Users/x/code', 'C:\\Users\\x'), '~/code');
+  assert.equal(Paths.tildeOf('\\\\Srv\\Home\\x\\a', '//srv/home/x'), '~\\a');
 });
 
 test('folderKey unifies Windows spellings and leaves POSIX alone', () => {
-  assert.equal(Paths.folderKey('c:\\proj'), 'C:\\proj');
-  assert.equal(Paths.folderKey('C:/proj'), 'C:\\proj');
-  assert.equal(Paths.folderKey('C:\\proj\\'), 'C:\\proj');
-  assert.equal(Paths.folderKey('c:/a/b/'), 'C:\\a\\b');
-  assert.equal(Paths.folderKey('C:\\'), 'C:\\');
-  assert.equal(Paths.folderKey('c:'), 'C:\\');
+  assert.equal(Paths.folderKey('c:\\proj'), 'c:\\proj');
+  assert.equal(Paths.folderKey('C:\\Proj'), 'c:\\proj');
+  assert.equal(Paths.folderKey('C:/proj'), 'c:\\proj');
+  assert.equal(Paths.folderKey('C:\\proj\\'), 'c:\\proj');
+  assert.equal(Paths.folderKey('C:\\'), 'c:\\');
+  assert.equal(Paths.folderKey('c:'), 'c:\\');
   assert.equal(Paths.folderKey('/Users/Mai/proj/'), '/Users/Mai/proj');
   assert.equal(Paths.folderKey('/Users/Mai/proj'), '/Users/Mai/proj');
   assert.equal(Paths.folderKey('/'), '/');
   assert.equal(Paths.folderKey(''), '');
+});
+
+test('folderKey treats UNC paths like drive paths, with \\\\server\\share as the root', () => {
+  assert.equal(Paths.folderKey('\\\\Srv\\Share\\Proj\\'), '\\\\srv\\share\\proj');
+  assert.equal(Paths.folderKey('//srv/share/proj'), '\\\\srv\\share\\proj');
+  assert.equal(Paths.folderKey('\\\\srv\\share\\'), '\\\\srv\\share');
+  assert.equal(Paths.folderKey('\\\\srv\\share'), '\\\\srv\\share');
 });

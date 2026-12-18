@@ -132,7 +132,8 @@
 
   /**
    * Chats as folder rows, one per project (a worktree counts as its project):
-   * `{ kind, id: root, key, name, suffix, sessions }` (`key` is the folder's comparison key, `id` a real path). Two folders with one name
+   * `{ kind, id: root, key, name, suffix, sessions }`: `key` compares folders
+   * (Paths.folderKey), `id` is a real path to show and open. Two folders with one name
    * get their parent as `suffix` ("server · GF4"). Sorted by name in plain
    * code-unit order on the lowercased name, so ".claude" leads the letters
    * rather than being collated as "claude"; the catch-all sinks.

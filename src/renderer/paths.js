@@ -28,30 +28,38 @@
     return m ? cwd.slice(m.index + m[0].length) : null;
   }
 
-  /** `~` for the home folder at the start of a path. */
-  const DRIVE = /^[A-Za-z]:/;
+  /** Windows paths (drive letter or UNC) ignore case and treat `/` like `\`; POSIX does neither. */
+  const isWin = (p) => /^[A-Za-z]:/.test(p) || /^[\\/]{2}[^\\/]/.test(p);
+  const winForm = (p) => p.toLowerCase().replace(/\//g, '\\');
+
+  /** `~` for the home folder at the start of a path, only for the home folder itself or a child of it. */
   function tildeOf(p, home) {
     if (!p || !home) return p || '';
-    // Drive-letter (Windows) paths compare without case; POSIX stays case-sensitive.
-    const win = DRIVE.test(p) && DRIVE.test(home);
+    const win = isWin(p) && isWin(home);
     const head = p.slice(0, home.length);
-    if (win ? head.toLowerCase() !== home.toLowerCase() : head !== home) return p;
+    if (win ? winForm(head) !== winForm(home) : head !== home) return p;
     const next = p.charAt(home.length);
-    // The home folder itself, or a child of it: never a sibling that shares the prefix (/Users/mailer).
+    // Never a sibling that shares the prefix (/Users/mailer).
     return next === '' || next === '/' || next === '\\' ? '~' + p.slice(home.length) : p;
   }
 
   /**
-   * One key per folder, for grouping and comparing. Windows paths: drive letter
-   * uppercased, `/` turned into `\`; both drop a trailing separator except at the root.
+   * One key per folder, for grouping and comparing. Drive-letter and UNC paths
+   * are lowercased with `/` turned into `\`; every path drops a trailing
+   * separator except at the root (`c:\`, `\\server\share`, `/`).
    */
   function folderKey(p) {
     let s = String(p || '');
-    const win = DRIVE.test(s);
-    if (win) s = s.charAt(0).toUpperCase() + s.slice(1).replace(/\//g, '\\');
-    const rootLen = win ? 3 : 1;
+    const win = isWin(s);
+    if (win) s = winForm(s);
+    let rootLen = 1;
+    if (win) {
+      const unc = /^\\\\[^\\]+\\[^\\]+/.exec(s);
+      rootLen = unc ? unc[0].length : 3;
+      if (/^[a-z]:$/.test(s)) return s + '\\';
+    }
     while (s.length > rootLen && /[\\/]$/.test(s)) s = s.slice(0, -1);
-    return win && s.length === 2 ? s + '\\' : s;
+    return s;
   }
 
   /** Last two path segments, in the path's own separator. */

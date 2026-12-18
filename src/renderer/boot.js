@@ -195,7 +195,8 @@ function loadSidebarState(boot) {
   state.collapsedProjects = new Set(boot.collapsedProjects || []);
   state.collapsedParents = new Set(boot.collapsedParents || []);
   state.groups = Groups.normalizeGroups(boot.groups || []);
-  state.openRows = new Set(boot.openRows || []);
+  // Folder rows saved under a raw path (`p:<root>`) move to the folder key.
+  state.openRows = new Set((boot.openRows || []).map((k) => (k.startsWith('p:') ? 'p:' + Paths.folderKey(k.slice(2)) : k)));
   state.showArchived = Boolean(boot.showArchived);
   state.archived = new Set(boot.archived || []);
   state.pinned = new Set(boot.pinned || []);
