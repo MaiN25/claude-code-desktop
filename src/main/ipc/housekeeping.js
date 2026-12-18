@@ -51,10 +51,13 @@ function register({ conversations, send, window }) {
     return { ok: true, ...(await worktrees.scan(list, { running })) };
   });
 
-  handle('worktrees:remove', async ({ items, deleteBranches }) => ({
-    ok: true,
-    results: await worktrees.remove(Array.isArray(items) ? items : [], { deleteBranches: Boolean(deleteBranches) }),
-  }));
+  handle('worktrees:remove', async ({ items, deleteBranches }) => {
+    const running = new Set([...conversations.values()].filter((c) => !c.disposed).map((c) => c.cwd));
+    return {
+      ok: true,
+      results: await worktrees.remove(Array.isArray(items) ? items : [], { deleteBranches: Boolean(deleteBranches), running }),
+    };
+  });
 
   handle('dialog:pick-folder', async ({ defaultPath }) => {
     const result = await dialog.showOpenDialog(window(), {

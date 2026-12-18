@@ -110,11 +110,15 @@ async function scan(sessions, { running = new Set() } = {}) {
  * a worktree with changes. With `deleteBranches`, a branch is deleted only
  * with `git branch -d`, which refuses one that is not merged.
  */
-async function remove(items, { deleteBranches = false } = {}) {
+async function remove(items, { deleteBranches = false, running = new Set() } = {}) {
   const results = [];
   const repos = new Set();
   for (const it of items) {
     repos.add(it.repo);
+    if (running.has(it.path)) {
+      results.push({ path: it.path, ok: false, error: 'a running chat is using this folder' });
+      continue;
+    }
     if (!fs.existsSync(it.path)) {
       results.push({ path: it.path, ok: true, pruned: true });
       continue;

@@ -61,6 +61,8 @@ test('a gateway without a name for the tier keeps the chat model, one with a nam
       return require('../src/main/subagent-tier');
     };
     assert.equal(load({}).subagentModelFor('gw', 'opus'), null);
+    // Only a main model set: it is not a name for the Haiku tier.
+    assert.equal(load({ model: 'gw-main' }).subagentModelFor('gw', 'haiku'), null);
     assert.equal(load({ opusModel: 'gw-opus-x' }).subagentModelFor('gw', 'opus'), 'gw-opus-x');
   } finally {
     forget();

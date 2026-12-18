@@ -46,6 +46,7 @@ class ChatCards {
   askPermission(toolName, input, { signal, suggestions } = {}) {
     // The sub-chat card is itself the question, so the call needs no permission card.
     if (toolName === subChats.TOOL_ID) return Promise.resolve({ behavior: 'allow' });
+    if (signal?.aborted) return Promise.resolve({ behavior: 'deny', message: 'Cancelled before a decision was made.' });
     const { requestId, settle, answer } = waitForCard(this.permissions, { suggestions, toolName });
     signal?.addEventListener('abort', () => settle({ behavior: 'deny', message: 'Cancelled before a decision was made.' }));
     this.emit({

@@ -189,8 +189,11 @@ function resolveProfile(id, { check = false, sync = true, cwd = null } = {}) {
  * else to its default model, else stays the alias the CLI understands.
  */
 function modelFor(id, tier) {
-  const f = getProvider(id)?.fields || {};
-  return f[`${tier}Model`] || f.model || tier;
+  const provider = getProvider(id);
+  const named = provider?.fields?.[`${tier}Model`];
+  if (named) return named;
+  // A gateway names its own models: the bare alias may not exist there.
+  return provider?.type === 'gateway' ? null : tier;
 }
 
 /** Which providers can run right now, for the picker. No secrets in the result. */

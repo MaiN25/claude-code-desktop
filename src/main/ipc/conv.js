@@ -10,7 +10,7 @@ const os = require('node:os');
 const { Conversation } = require('../runner');
 const { loadPrefs, savePrefs, costPrefs } = require('../prefs');
 const { MODES } = require('../permissions');
-const { handle, onConv: onConvIn, okOr, existingDir, strings, str, maybeStr, oneOf, NOT_RUNNING } = require('./common');
+const { handle, onConv: onConvIn, okOr, existingDir, strings, str, maybeStr, oneOf } = require('./common');
 
 const DECISIONS = ['allow', 'allow-always', 'deny'];
 
@@ -114,12 +114,12 @@ function register({ conversations, send }) {
   onConv('conv:model', async (conversation, { model, effort }) => {
     // undefined leaves a setting as it is; null or '' resets it.
     if (!maybeStr(model) || !maybeStr(effort, 40)) return { ok: false, error: 'Unknown model or effort.' };
-    return okOr(await conversation.setModelAndEffort({ model, effort }), 'Could not change the model or effort.');
+    return conversation.setModelAndEffort({ model, effort });
   });
 
   onConv('conv:models', async (conversation) => ({ ok: true, models: await conversation.supportedModels() }));
 
-  onConv('conv:context-usage', async (conversation, { detail }) => ({ ok: true, usage: await conversation.getContextUsage(oneOf(detail, ['summary', 'full']) || 'summary') }));
+  onConv('conv:context-usage', (conversation, { detail }) => conversation.getContextUsage(oneOf(detail, ['summary', 'full']) || 'summary'));
 
   onConv('conv:account', async (conversation) => ({ ok: true, account: await conversation.accountInfo() }));
 
@@ -129,7 +129,7 @@ function register({ conversations, send }) {
 
   onConv('conv:mcp-toggle', async (conversation, { name, enabled }) => {
     if (!str(name)) return { ok: false, error: 'No connector named.' };
-    return okOr(await conversation.toggleMcp(name, enabled), `Could not turn ${name} ${enabled ? 'on' : 'off'}.`);
+    return conversation.toggleMcp(name, enabled);
   });
 
   onConv('conv:mcp-reconnect', async (conversation, { name }) => {
@@ -150,15 +150,12 @@ function register({ conversations, send }) {
     if (instructions !== undefined && instructions !== null && typeof instructions !== 'string') {
       return { ok: false, error: 'Compact instructions must be text.' };
     }
-    return okOr(conversation.compact(instructions?.trim().slice(0, 2000) || undefined), NOT_RUNNING);
+    return conversation.compact(instructions?.trim().slice(0, 2000) || undefined);
   });
 
   onConv('conv:rewind-files', async (conversation, { userMessageId, dryRun }) => {
     if (!str(userMessageId)) return { ok: false, error: 'No message named.' };
-    return {
-      ok: true,
-      ...(await conversation.rewindFiles(userMessageId, { dryRun: Boolean(dryRun) })),
-    };
+    return conversation.rewindFiles(userMessageId, { dryRun: Boolean(dryRun) });
   });
 }
 

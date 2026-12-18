@@ -69,6 +69,14 @@ test('only clean, pushed worktrees are offered; gone ones are pruned', async () 
   assert.ok(!sh(f.repo, 'worktree', 'list').includes('/gone'), 'gone worktree pruned');
 });
 
+test('remove skips a worktree a running chat uses', async () => {
+  const f = fixture();
+  const done = await remove([{ repo: f.repo, path: f.clean }], { running: new Set([f.clean]) });
+  assert.equal(done[0].ok, false);
+  assert.match(done[0].error, /running chat/);
+  assert.ok(fs.existsSync(f.clean), 'folder kept');
+});
+
 test('porcelain parsing reads branch and detached state', () => {
   const [main, wt] = parsePorcelain('worktree /r\nHEAD abc\nbranch refs/heads/main\n\nworktree /r/w\nHEAD def\ndetached\n');
   assert.equal(main.branch, 'main');
