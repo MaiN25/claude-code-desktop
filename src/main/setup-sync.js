@@ -31,10 +31,11 @@
  */
 
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const fs = require('node:fs');
 const path = require('node:path');
 const { readJson, writeJson } = require('./json-file');
-const { isInside } = require('./platform');
+const { isInside, samePath } = require('./platform');
 const { ROUTING_ENV } = require('./provider-routing');
 const { signatureOf, stillThere, mirrorDir } = require('./folder-mirror');
 
@@ -63,7 +64,7 @@ const FOLDERS = { skills: 'skills', agents: 'agents', commands: 'commands', outp
  */
 const SETTINGS_KEYS = {
   plugins: ['pluginConfigs'],
-  settings: ['permissions', 'hooks', 'statusLine', 'outputStyle', 'env', 'attribution', 'includeCoAuthoredBy'],
+  settings: ['permissions', 'hooks', 'statusLine', 'outputStyle', 'env', 'attribution', 'includeCoAuthoredBy', 'sandbox', 'disableAllHooks'],
 };
 
 /** Whether an env variable is never carried over in settings: the routing ones, and any cloud credentials. */
@@ -108,8 +109,12 @@ function optionsOf(provider) {
   return { mode: provider.shareConnectors ? 'auto' : 'manual', parts: every, lastSyncedAt: null };
 }
 
-/** The line a provider's CLAUDE.md holds to read yours live. Forward slashes: Claude Code reads imports that way everywhere. */
-const importLine = (defaultDir) => `@${path.join(defaultDir, 'CLAUDE.md').split(path.sep).join('/')}`;
+/** The line a provider's CLAUDE.md holds to read yours live. `~`, not a home path: the CLI's import ends at a space. */
+const IMPORT_LINE = '@~/.claude/CLAUDE.md';
+const importLine = () => IMPORT_LINE;
+
+/** The absolute-path line older versions wrote: still the app's own. Forward slashes, as Claude Code reads imports. */
+const oldImportLine = (defaultDir) => `@${path.join(defaultDir, 'CLAUDE.md').split(path.sep).join('/')}`;
 
 /* --------------------------------- reading -------------------------------- */
 
@@ -134,10 +139,16 @@ function pickSettings(source, parts) {
 }
 
 /** Your user-level MCP servers from ~/.claude.json: the servers only, never the account. Null when it cannot be read. */
-function mcpServersOf(home) {
+function mcpServersOf(home, cwd) {
   const main = readJson(path.join(home, '.claude.json'), null);
   if (!main || typeof main !== 'object') return null;
-  return main.mcpServers && typeof main.mcpServers === 'object' ? main.mcpServers : {};
+  const user = main.mcpServers && typeof main.mcpServers === 'object' ? main.mcpServers : {};
+  if (!cwd) return user;
+  // Local scope: the entry for the chat's folder, which outranks a user server of the same name.
+  const projects = main.projects && typeof main.projects === 'object' ? main.projects : {};
+  const key = Object.keys(projects).find((p) => samePath(p, cwd));
+  const local = key && projects[key]?.mcpServers;
+  return local && typeof local === 'object' ? { ...user, ...local } : user;
 }
 
 /**
@@ -172,6 +183,16 @@ function readManifest(configDir) {
   return m && typeof m === 'object' ? { entries: {}, signatures: {}, ...m } : { entries: {}, signatures: {} };
 }
 
+/** Whether `dst` is a symbolic link, or resolves to the same file as `src`: writing it would write yours. */
+function isLinkToSource(dst, src) {
+  try {
+    if (fs.lstatSync(dst).isSymbolicLink()) return true;
+    return fs.realpathSync(dst) === fs.realpathSync(src);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The provider's CLAUDE.md: kept as the import line in auto mode, a copy of
  * yours in manual mode, and never replaced when you wrote it yourself. A file
@@ -181,7 +202,7 @@ function readManifest(configDir) {
 function placeInstructions(configDir, defaultDir, { mode, on }, manifest, result) {
   const dst = path.join(configDir, 'CLAUDE.md');
   const src = path.join(defaultDir, 'CLAUDE.md');
-  const line = importLine(defaultDir);
+  const line = importLine();
   const read = (file) => {
     try {
       return fs.readFileSync(file, 'utf8');
@@ -194,8 +215,13 @@ function placeInstructions(configDir, defaultDir, { mode, on }, manifest, result
   const ours =
     current === null ||
     current.trim() === line ||
+    current.trim() === oldImportLine(defaultDir) ||
     (manifest.instructions && hash(current) === manifest.instructions) ||
     (source !== null && current === source);
+  if (isLinkToSource(dst, src)) {
+    if (on) result.warnings.push(`Instructions: ${dst} is a link to your own file, so it was left as it is and ~/.claude/CLAUDE.md is not loaded there.`);
+    return;
+  }
   if (!ours) {
     if (on) result.warnings.push(`Instructions: ${dst} is your own, so it was left as it is and ~/.claude/CLAUDE.md is not loaded.`);
     return;
@@ -206,7 +232,17 @@ function placeInstructions(configDir, defaultDir, { mode, on }, manifest, result
     return;
   }
   const text = mode === 'auto' ? `${line}\n` : source;
-  if (current !== text) fs.writeFileSync(dst, text);
+  if (current !== text) {
+    // Temp file then rename: replaces the path itself, never writes through whatever sits there.
+    const tmp = `${dst}.ccd-tmp-${process.pid}`;
+    try {
+      fs.writeFileSync(tmp, text);
+      fs.renameSync(tmp, dst);
+    } catch (err) {
+      fs.rmSync(tmp, { force: true });
+      throw err;
+    }
+  }
   manifest.instructions = hash(text);
   result.copied.push(labelOf('instructions'));
 }
@@ -262,8 +298,19 @@ function mirrorPart(part, configDir, defaultDir, on, manifest, result, fail) {
   }
 }
 
+/** Delete a snapshot file the app wrote: it can hold tokens, so it must not outlive the choice that made it. */
+function removeSnapshot(configDir, file) {
+  try {
+    fs.rmSync(path.join(configDir, file), { force: true });
+  } catch {
+    // Left in place: a chat ignores a snapshot whose part is off.
+  }
+}
+
 /** A manual sync's snapshots of your MCP servers and settings. Mode 600: env, hooks and server entries can carry tokens. */
 function writeSnapshots(configDir, defaultDir, home, parts, result, fail) {
+  if (!parts.mcp) removeSnapshot(configDir, MCP_FILE);
+  if (!parts.settings && !parts.plugins) removeSnapshot(configDir, SETTINGS_FILE);
   if (parts.mcp) {
     const servers = mcpServersOf(home);
     if (servers) {
@@ -340,7 +387,13 @@ function syncSetup(configDir, parts, { defaultDir, home, mode = 'manual' }) {
   for (const part of Object.keys(FOLDERS)) mirrorPart(part, configDir, defaultDir, Boolean(parts[part]), manifest, result, fail);
   setAsideOldPluginLists(configDir, defaultDir, result);
   const live = liveLabels(defaultDir, parts, mode);
-  if (mode === 'manual') writeSnapshots(configDir, defaultDir, home, parts, result, fail);
+  if (mode === 'manual') {
+    writeSnapshots(configDir, defaultDir, home, parts, result, fail);
+  } else {
+    // Live mode reads ~/.claude itself: snapshots from an earlier manual sync would only linger.
+    removeSnapshot(configDir, MCP_FILE);
+    removeSnapshot(configDir, SETTINGS_FILE);
+  }
 
   try {
     writeJson(path.join(configDir, MANIFEST_FILE), manifest, { indent: 2 });
@@ -373,12 +426,12 @@ function freshSnapshot(configDir, file, lastSyncedAt) {
  * @param {{ mode: string, parts: Record<string, boolean>, lastSyncedAt: number|null }} options
  * @returns {{ settings: object, mcpServers: object, plugins: { type: 'local', path: string }[], warnings: string[] }}
  */
-function loadSetup(configDir, { mode, parts, lastSyncedAt }, { defaultDir, home }) {
+function loadSetup(configDir, { mode, parts, lastSyncedAt }, { defaultDir, home, cwd }) {
   const out = { settings: {}, mcpServers: {}, plugins: [], warnings: [] };
   if (mode === 'auto') {
     if (parts.settings || parts.plugins) out.settings = settingsSnapshot(defaultDir, parts) || {};
     if (parts.mcp) {
-      const servers = mcpServersOf(home);
+      const servers = mcpServersOf(home, cwd);
       if (servers) out.mcpServers = { ...servers };
       else out.warnings.push('MCP servers: could not read ~/.claude.json.');
     }
@@ -411,6 +464,44 @@ function missingSetup(configDir, loaded) {
   return missing;
 }
 
+/**
+ * The chosen parts of a manual provider whose source in ~/.claude differs from
+ * what the last sync copied, by label. Compared by content, so only labels
+ * leave this module, never a value. Empty before the first sync.
+ * @returns {string[]}
+ */
+function changedSinceSync(configDir, { mode, parts, lastSyncedAt }, { defaultDir, home }) {
+  if (mode !== 'manual' || !lastSyncedAt) return [];
+  const changed = [];
+  const manifest = readManifest(configDir);
+  if (parts.instructions) {
+    let source = null;
+    try {
+      source = fs.readFileSync(path.join(defaultDir, 'CLAUDE.md'), 'utf8');
+    } catch {
+      // No CLAUDE.md of yours.
+    }
+    if (source !== null && hash(source) !== manifest.instructions) changed.push(labelOf('instructions'));
+  }
+  for (const part of Object.keys(FOLDERS)) {
+    if (!parts[part] || isInside(path.join(configDir, FOLDERS[part]), defaultDir)) continue;
+    const sig = signatureOf(path.join(defaultDir, FOLDERS[part]));
+    const had = Array.isArray(manifest.entries[part]) && manifest.entries[part].length;
+    if (sig !== manifest.signatures[part] && (had || fs.existsSync(path.join(defaultDir, FOLDERS[part])))) changed.push(labelOf(part));
+  }
+  if (parts.mcp) {
+    const now = mcpServersOf(home);
+    const was = readJson(path.join(configDir, MCP_FILE), null)?.mcpServers;
+    if (now && !isDeepStrictEqual(now, was)) changed.push(labelOf('mcp'));
+  }
+  if (parts.settings || parts.plugins) {
+    const now = settingsSnapshot(defaultDir, parts);
+    const was = readJson(path.join(configDir, SETTINGS_FILE), null);
+    if (now && !isDeepStrictEqual(now, was)) changed.push(labelOf('settings'));
+  }
+  return changed;
+}
+
 /** One line for a banner: what a sync did. */
 function describeResult(name, result) {
   if (!result.ok) return `${name}: ${result.warnings[0] || 'nothing synced.'}`;
@@ -424,6 +515,7 @@ module.exports = {
   cleanOptions,
   syncSetup,
   loadSetup,
+  changedSinceSync,
   missingSetup,
   enabledPlugins,
   importLine,

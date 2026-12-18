@@ -135,9 +135,9 @@ function missingNotice(provider, configDir, loaded, mode) {
  * the copied folders are brought up to date (unless `sync` is false).
  * Manual: what the last recorded sync wrote.
  */
-function ownSetup(provider, configDir, sync) {
+function ownSetup(provider, configDir, sync, cwd) {
   const options = setupSync.optionsOf(provider);
-  const where = { defaultDir: DEFAULT_CONFIG_DIR, home: HOME };
+  const where = { defaultDir: DEFAULT_CONFIG_DIR, home: HOME, cwd };
   const warnings = [];
   const warnOnce = (text) => {
     if (once(provider.id, text)) warnings.push(`${provider.label}: ${text}`);
@@ -178,7 +178,7 @@ function resolveProfile(id, { check = false, sync = true, cwd = null } = {}) {
 
   if (check) return { profile, env: {}, extraArgs: {}, settings: {}, mcpServers: {}, plugins: [], warnings: [] };
   if (isDefaultDir(configDir)) return { profile, env, extraArgs: {}, settings: {}, mcpServers: {}, plugins: [], warnings: routeWarnings };
-  const setup = ownSetup(provider, configDir, sync);
+  const setup = ownSetup(provider, configDir, sync, cwd);
   return { profile, env, extraArgs: {}, ...setup, warnings: [...routeWarnings, ...setup.warnings] };
 }
 

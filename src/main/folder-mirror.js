@@ -50,10 +50,21 @@ function signatureOf(dir) {
 /** Whether every entry copied last time (`previous`) is still in `dst`. */
 const stillThere = (dst, previous) => previous.every((n) => !plainName(n) || fs.existsSync(path.join(dst, n)));
 
+/** Whether a source entry can be read through any link: a dangling link is skipped, not fatal. */
+const readable = (file) => {
+  try {
+    fs.statSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Make `dst` hold `src`'s top-level entries: copy each, and remove the ones
  * copied before (`previous`) that `src` no longer has. Hidden top-level
- * entries (.trash) stay behind. Throws when a copy fails.
+ * entries (.trash) stay behind. Links are copied as what they point at (a
+ * link needs privileges on Windows). Throws when a copy fails.
  * @returns {string[]} the names now copied, to pass back as `previous` next time
  */
 function mirrorDir(src, dst, previous) {
@@ -62,7 +73,7 @@ function mirrorDir(src, dst, previous) {
     if (plainName(name) && !names.includes(name)) fs.rmSync(path.join(dst, name), { recursive: true, force: true });
   }
   if (names.length) fs.mkdirSync(dst, { recursive: true });
-  for (const name of names) fs.cpSync(path.join(src, name), path.join(dst, name), { recursive: true, force: true });
+  for (const name of names) fs.cpSync(path.join(src, name), path.join(dst, name), { recursive: true, force: true, dereference: true, filter: readable });
   return names;
 }
 

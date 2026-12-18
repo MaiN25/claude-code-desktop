@@ -84,9 +84,9 @@ test('manual: nothing loads before a recorded sync, and stale snapshots are igno
   const after = sync.loadSetup(dir, { mode: 'manual', parts: all, lastSyncedAt: Date.now() }, where);
   assert.deepEqual(after.mcpServers, {}, 'a file older than the last sync is not that sync\'s');
 
-  // A sync with MCP turned off leaves the old file, which then never loads.
+  // A sync with MCP turned off deletes the old file, so it never loads.
   const r = manualSync(dir, { ...all, mcp: false }, where);
-  fs.utimesSync(path.join(dir, 'shared-mcp.json'), old / 1000, old / 1000);
+  assert.ok(!fs.existsSync(path.join(dir, 'shared-mcp.json')));
   const loaded = sync.loadSetup(dir, { mode: 'manual', parts: all, lastSyncedAt: r.at }, where);
   assert.deepEqual(loaded.mcpServers, {});
   assert.deepEqual(loaded.settings.permissions, { allow: ['Bash(ls)'] });
@@ -367,4 +367,90 @@ test('a settings copy drops every variable that routes, logs in or picks a cloud
     assert.ok(sync.blockedEnv(key), key);
   }
   for (const key of ['ENABLE_TOOL_SEARCH', 'HTTPS_PROXY', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS']) assert.ok(!sync.blockedEnv(key), key);
+});
+
+test('auto never writes through a CLAUDE.md that links to yours', { skip: process.platform === 'win32' && 'links need privileges' }, () => {
+  const { home, def } = fakeHome();
+  const dir = path.join(home, '.claude-gw');
+  fs.mkdirSync(dir);
+  fs.symlinkSync(path.join(def, 'CLAUDE.md'), path.join(dir, 'CLAUDE.md'));
+  const r = sync.syncSetup(dir, all, { defaultDir: def, home, mode: 'auto' });
+  assert.equal(fs.readFileSync(path.join(def, 'CLAUDE.md'), 'utf8'), 'my rules');
+  assert.ok(fs.lstatSync(path.join(dir, 'CLAUDE.md')).isSymbolicLink());
+  assert.ok(r.warnings.some((w) => /link/.test(w)));
+});
+
+test('the import line is ~-relative, and the old absolute line is still the app\'s own', () => {
+  const { home, def } = fakeHome();
+  assert.equal(sync.importLine(def), '@~/.claude/CLAUDE.md');
+  const dir = path.join(home, '.claude-gw');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'CLAUDE.md'), `@${path.join(def, 'CLAUDE.md').split(path.sep).join('/')}\n`);
+  sync.syncSetup(dir, all, { defaultDir: def, home, mode: 'auto' });
+  assert.equal(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'), '@~/.claude/CLAUDE.md\n');
+});
+
+test('copied folders hold what links point at', { skip: process.platform === 'win32' && 'links need privileges' }, () => {
+  const { home, def } = fakeHome();
+  const real = path.join(home, 'elsewhere');
+  fs.mkdirSync(real);
+  fs.writeFileSync(path.join(real, 'SKILL.md'), 'linked skill');
+  fs.symlinkSync(real, path.join(def, 'skills', 'linked'));
+  fs.symlinkSync(path.join(home, 'nowhere'), path.join(def, 'skills', 'dangling'));
+  const dir = path.join(home, '.claude-gw');
+  const r = manualSync(dir, all, { defaultDir: def, home });
+  assert.equal(r.ok, true);
+  assert.ok(!fs.lstatSync(path.join(dir, 'skills', 'linked')).isSymbolicLink());
+  assert.equal(fs.readFileSync(path.join(dir, 'skills', 'linked', 'SKILL.md'), 'utf8'), 'linked skill');
+});
+
+test('local-scope MCP servers of the chat folder load live, and win over a user server', () => {
+  const { home, def } = fakeHome();
+  const cwd = path.join(home, 'repo');
+  fs.writeFileSync(
+    path.join(home, '.claude.json'),
+    JSON.stringify({ mcpServers: { jira: { command: 'jira' } }, projects: { [cwd]: { mcpServers: { jira: { command: 'local-jira' }, db: { command: 'db' } } }, '/other': { mcpServers: { no: {} } } } }),
+  );
+  const options = { mode: 'auto', parts: all, lastSyncedAt: null };
+  const loaded = sync.loadSetup(path.join(home, '.claude-gw'), options, { defaultDir: def, home, cwd });
+  assert.deepEqual(loaded.mcpServers, { jira: { command: 'local-jira' }, db: { command: 'db' } });
+  assert.deepEqual(sync.loadSetup(path.join(home, '.claude-gw'), options, { defaultDir: def, home }).mcpServers, { jira: { command: 'jira' } });
+});
+
+test('sandbox and disableAllHooks are carried', () => {
+  const { home, def } = fakeHome();
+  fs.writeFileSync(path.join(def, 'settings.json'), JSON.stringify({ sandbox: { enabled: true }, disableAllHooks: true, model: 'opus' }));
+  const loaded = sync.loadSetup(path.join(home, '.claude-gw'), { mode: 'auto', parts: all, lastSyncedAt: null }, { defaultDir: def, home });
+  assert.deepEqual(loaded.settings, { sandbox: { enabled: true }, disableAllHooks: true });
+});
+
+test('snapshots go when their part is turned off or the provider goes live', () => {
+  const { home, def } = fakeHome();
+  const dir = path.join(home, '.claude-gw');
+  const where = { defaultDir: def, home };
+  const mcp = path.join(dir, 'shared-mcp.json');
+  const settings = path.join(dir, 'shared-settings.json');
+  manualSync(dir, all, where);
+  assert.ok(fs.existsSync(mcp) && fs.existsSync(settings));
+  manualSync(dir, { ...all, mcp: false }, where);
+  assert.ok(!fs.existsSync(mcp) && fs.existsSync(settings));
+  manualSync(dir, { ...all, settings: false, plugins: false }, where);
+  assert.ok(!fs.existsSync(settings));
+  manualSync(dir, all, where);
+  sync.syncSetup(dir, all, { ...where, mode: 'auto' });
+  assert.ok(!fs.existsSync(mcp) && !fs.existsSync(settings));
+});
+
+test('changedSinceSync names the parts of ~/.claude that moved since the last copy', () => {
+  const { home, def } = fakeHome();
+  const dir = path.join(home, '.claude-gw');
+  const where = { defaultDir: def, home };
+  manualSync(dir, all, where);
+  const options = { mode: 'manual', parts: all, lastSyncedAt: Date.now() };
+  assert.deepEqual(sync.changedSinceSync(dir, options, where), []);
+  fs.writeFileSync(path.join(def, 'CLAUDE.md'), 'edited');
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { wiki: {} } }));
+  fs.writeFileSync(path.join(def, 'skills', 'review', 'extra.md'), 'more');
+  assert.deepEqual(sync.changedSinceSync(dir, options, where).sort(), ['Instructions', 'MCP servers', 'Skills']);
+  assert.deepEqual(sync.changedSinceSync(dir, { ...options, mode: 'auto' }, where), []);
 });
