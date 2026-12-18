@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('api', {
   getSubagentTranscript: invoke('sessions:subagent-transcript'),
   renameSession: invoke('sessions:rename'),
   deleteSession: invoke('sessions:delete'),
+  archiveSession: invoke('sessions:archive'),
 
   startConversation: invoke('conv:start'),
   sendMessage: invoke('conv:send'),

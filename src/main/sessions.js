@@ -58,7 +58,7 @@ async function listForProfile(profileId, { limit = 80 } = {}) {
     batch.forEach((s, j) => flags[j] && headless.add(s.sessionId));
   }
   return listed
-    .filter((s) => !s.archived && !headless.has(s.sessionId))
+    .filter((s) => !headless.has(s.sessionId))
     .map((s) => ({
       profileId,
       sessionId: s.sessionId,
@@ -75,6 +75,9 @@ async function listForProfile(profileId, { limit = 80 } = {}) {
       // Set by the chat collapser from the Desktop store, so a chat archived
       // in Claude Desktop starts out archived here too.
       archivedInDesktop: false,
+      // The SDK's own flag, shared with the CLI. A chat archived there is
+      // listed as archived here rather than dropped.
+      archivedInCli: s.archived === true,
     }));
 }
 
@@ -181,6 +184,53 @@ function remove(profileId, sessionId) {
   return withProfile(profileId, ({ deleteSession }) => deleteSession(sessionId));
 }
 
+/**
+ * Archive or unarchive a chat through the SDK, so the CLI and this app agree.
+ * Every leg of a collapsed chat is marked; a leg whose transcript is gone is
+ * skipped, and it is an error only when none could be marked. The SDK also
+ * unarchives a chat itself when a prompt is sent in it.
+ */
+async function setArchived(profileId, sessionId, archived) {
+  let legs = [sessionId];
+  try {
+    const { legOf } = chats.readChats();
+    legs = chats.chainLegs(sessionId, legOf);
+  } catch {
+    // No desktop store: the chat is just this session.
+  }
+  if (!legs.includes(sessionId)) legs.push(sessionId);
+  let done = 0;
+  let lastError = null;
+  for (const leg of legs) {
+    try {
+      await withProfile(profileId, ({ archiveSession, unarchiveSession }) => (archived ? archiveSession : unarchiveSession)(leg));
+      done += 1;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  if (!done && lastError) throw lastError;
+}
+
+/**
+ * One-time move of the app's old archive list into the SDK flag. Keys are
+ * `profileId:sessionId`. Returns the keys that could not be moved for a reason
+ * other than the chat being gone, so the caller keeps only those.
+ */
+async function migrateArchived(keys) {
+  const kept = [];
+  for (const key of keys) {
+    const i = String(key).indexOf(':');
+    if (i <= 0) continue;
+    try {
+      await setArchived(key.slice(0, i), key.slice(i + 1), true);
+    } catch (err) {
+      if (!/not found/i.test(err.message || '')) kept.push(key);
+    }
+  }
+  return kept;
+}
+
 /** A new chat holding this one's history up to (and including) `upTo`. */
 function fork(profileId, sessionId, { upTo, title } = {}) {
   return withProfile(profileId, ({ forkSession }) => forkSession(sessionId, { ...(upTo ? { upToMessageId: upTo } : {}), ...(title ? { title } : {}) }));
@@ -194,6 +244,8 @@ module.exports = {
   subagentTranscript,
   rename,
   remove,
+  setArchived,
+  migrateArchived,
   fork,
   withConfigDir,
 };

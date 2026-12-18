@@ -140,3 +140,12 @@ test('collapsing never invents or loses a conversation', () => {
   const counted = out.reduce((n, r) => n + (r.legs || 1), 0);
   assert.equal(counted, rows.length);
 });
+
+test('a chat archived in the CLI keeps its flag when legs collapse, from the live leg', () => {
+  const out = collapseLegs(
+    [s('a', 1, { archivedInCli: false }), s('b', 2, { archivedInCli: true })],
+    legs([['a', 'b']]),
+  );
+  assert.equal(out.length, 1);
+  assert.equal(out[0].archivedInCli, true);
+});

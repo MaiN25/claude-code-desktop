@@ -307,9 +307,10 @@ async function refreshSessions() {
     if (!result.ok) return showBanner(result.error, result.remedy);
     // Most refreshes find nothing new. Rebuilding the list anyway is what made
     // it flicker and drop hover state, so only redraw when a row changed.
-    const sig = result.sessions.map((s) => `${sessionKey(s)}|${s.lastModified}|${s.title}|${s.legs || 1}`).join('\n');
+    const sig = result.sessions.map((s) => `${sessionKey(s)}|${s.lastModified}|${s.title}|${s.legs || 1}|${s.archivedInCli ? 1 : 0}`).join('\n');
     state.sessions = result.sessions;
     state.sessionsByKey = new Map(state.sessions.map((s) => [sessionKey(s), s]));
+    syncArchivedFromListing();
     if (sig !== state.sidebarSig) {
       state.sidebarSig = sig;
       renderSessions();

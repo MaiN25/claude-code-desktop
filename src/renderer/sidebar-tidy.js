@@ -13,8 +13,40 @@ const STALE_MS = STALE_DAYS * Format.DAY_MS;
 
 const isArchived = (session) => state.archived.has(sessionKey(session));
 
-const saveArchive = () =>
-  bridge.setPrefs({ archived: [...state.archived], archiveDecisions: state.archiveDecisions });
+// Whether a chat is archived lives in the SDK's session flag, shared with the
+// CLI; only the Tidy up decisions are kept in prefs.
+const saveArchive = () => bridge.setPrefs({ archiveDecisions: state.archiveDecisions });
+
+/**
+ * Archive or unarchive through the SDK. `state.archived` changes first so the
+ * list reacts at once, and is put back for any chat the SDK refused. Sending a
+ * prompt in an archived chat unarchives it there too; the next listing carries
+ * that flag and syncArchivedFromListing follows it.
+ */
+async function archiveKeys(keys, archived) {
+  const failed = [];
+  for (const key of keys) {
+    if (archived) state.archived.add(key);
+    else state.archived.delete(key);
+  }
+  await Promise.all(
+    keys.map(async (key) => {
+      const i = key.indexOf(':');
+      const r = await bridge.archiveSession({ profileId: key.slice(0, i), sessionId: key.slice(i + 1), archived }).catch(() => null);
+      if (!r || !r.ok) failed.push(key);
+    }),
+  );
+  for (const key of failed) {
+    if (archived) state.archived.delete(key);
+    else state.archived.add(key);
+  }
+  return failed;
+}
+
+/** Follow the flag on each listed chat, so a chat archived or unarchived in the CLI shows up that way here. */
+function syncArchivedFromListing() {
+  state.archived = new Set(state.sessions.filter((s) => s.archivedInCli).map(sessionKey));
+}
 
 /** Chats idle past the cutoff that the user has not already ruled on. */
 function staleSessions() {
@@ -37,12 +69,9 @@ function staleSessions() {
 }
 
 async function setArchived(keys, archived) {
-  for (const key of keys) {
-    if (archived) state.archived.add(key);
-    else state.archived.delete(key);
-  }
-  await saveArchive();
+  const failed = await archiveKeys(keys, archived);
   renderSessions();
+  if (failed.length) showBanner(`Could not ${archived ? 'archive' : 'unarchive'} ${failed.length} chat${failed.length === 1 ? '' : 's'}.`);
 }
 
 /** Chats Claude Desktop archived that this app has not yet followed. */
@@ -156,13 +185,15 @@ async function snoozeTidy(stale, close) {
 async function applyTidy(choice, close) {
   const at = Date.now();
   const done = [];
+  const toArchive = [];
   for (const [key, v] of choice) {
     state.desktopArchiveSeen.add(key);
     if (v === 'keep') state.archiveDecisions[key] = { action: 'keep', at };
-    if (v === 'archive' || v === 'done') state.archived.add(key);
+    if (v === 'archive' || v === 'done') toArchive.push(key);
     if (v === 'done') done.push(state.sessionsByKey.get(key));
   }
   await saveArchive();
+  await archiveKeys(toArchive, true);
   bridge.setPrefs({ desktopArchiveSeen: [...state.desktopArchiveSeen] });
   close();
   renderSessions();
@@ -216,8 +247,7 @@ function openTidyUp() {
  * the worktree it ran in when nothing there would be lost.
  */
 async function markDone(sessions, { confirm = true } = {}) {
-  for (const s of sessions) state.archived.add(sessionKey(s));
-  await saveArchive();
+  await archiveKeys(sessions.map(sessionKey), true);
   renderSessions();
   await compressSessions(sessions, { confirm });
   const keys = new Set(sessions.map(sessionKey));

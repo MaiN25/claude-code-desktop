@@ -18,7 +18,7 @@ const review = require('../review');
 const notes = require('../notes');
 const { dataDir } = require('../platform');
 const { cachedJson } = require('../json-file');
-const { loadPrefs } = require('../prefs');
+const { loadPrefs, savePrefs } = require('../prefs');
 const { handle, fail, existingDir, str, maybeStr, oneOf } = require('./common');
 
 const SPEND_CACHE_FILE = () => path.join(dataDir(), 'spend-index.json');
@@ -29,8 +29,24 @@ const TITLE_MAX = 1000;
 const onChat = (channel, fn) =>
   handle(channel, (payload) => (str(payload.profileId) && str(payload.sessionId) ? fn(payload) : { ok: false, error: 'No chat named.' }));
 
+/**
+ * The app used to keep its own archive list in prefs. Move each entry onto the
+ * SDK's flag once, then stop using the list: only entries that failed for a
+ * reason other than a missing chat stay, to be tried again next time.
+ */
+async function migrateOldArchive() {
+  const old = loadPrefs().archived;
+  if (!Array.isArray(old) || !old.length) return;
+  try {
+    savePrefs({ archived: await sessions.migrateArchived(old) });
+  } catch (err) {
+    console.error('[sessions] archive migration failed:', err.message);
+  }
+}
+
 function register({ send }) {
   handle('sessions:list', async (opts) => {
+    await migrateOldArchive();
     const list = notes.applyNotes(await sessions.listAll(opts));
     if (loadPrefs().autoTitles !== false) {
       notes.titleUntitled(list, {
@@ -156,6 +172,11 @@ function register({ send }) {
   onChat('sessions:rename', async ({ profileId, sessionId, title }) => {
     if (!str(title, TITLE_MAX)) return { ok: false, error: `A title is 1 to ${TITLE_MAX} characters.` };
     await sessions.rename(profileId, sessionId, title);
+    return { ok: true };
+  });
+
+  onChat('sessions:archive', async ({ profileId, sessionId, archived }) => {
+    await sessions.setArchived(profileId, sessionId, archived !== false);
     return { ok: true };
   });
 
