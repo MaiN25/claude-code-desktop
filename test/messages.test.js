@@ -8,7 +8,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const { translate, usableCommands } = require('../src/main/messages');
-const { normalize } = require('../src/main/sessions');
+const { normalize } = require('../src/main/session-replay');
 
 const only = (message, ctx) => {
   const { events, updates } = translate(message, ctx);

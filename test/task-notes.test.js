@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { parseTaskNotification } = require('../src/main/task-notes');
-const { normalize } = require('../src/main/sessions');
+const { normalize } = require('../src/main/session-replay');
 
 const note = '<task-notification><task-id>t1</task-id><tool-use-id>toolu_abc</tool-use-id><status>completed</status><summary>Agent "Sweep" finished</summary><note>x</note><result>## Findings\nThe flag is off.</result><usage>u</usage></task-notification>';
 
