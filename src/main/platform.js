@@ -306,7 +306,57 @@ function keychainPassword(service, { platform = PLATFORM, run = execFileSync } =
   }
 }
 
+/** A size x size BGRA bitmap holding a filled circle in `rgb`, edges anti-aliased by alpha. */
+function circleBitmap(size, [r, g, b]) {
+  const buf = Buffer.alloc(size * size * 4);
+  const c = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dist = Math.hypot(x + 0.5 - c, y + 0.5 - c);
+      const a = Math.max(0, Math.min(1, c - dist));
+      const i = (y * size + x) * 4;
+      buf[i] = Math.round(b * a); // premultiplied BGRA
+      buf[i + 1] = Math.round(g * a);
+      buf[i + 2] = Math.round(r * a);
+      buf[i + 3] = Math.round(255 * a);
+    }
+  }
+  return buf;
+}
+
+let overlayIcon = null;
+
+/** The Windows taskbar overlay dot (the app's accent colour), made once. */
+function waitingOverlayIcon(nativeImage) {
+  if (!overlayIcon) overlayIcon = nativeImage.createFromBitmap(circleBitmap(16, [0xc9, 0x64, 0x42]), { width: 16, height: 16 });
+  return overlayIcon;
+}
+
+/**
+ * Show how many chats are waiting: the Dock badge on macOS, a taskbar overlay
+ * dot on Windows (the count is its description), the launcher count on Linux
+ * where supported. `count` 0 clears it.
+ */
+function setWaitingBadge(win, count, { platform = PLATFORM, app, nativeImage } = {}) {
+  const n = Math.max(0, Math.floor(Number(count)) || 0);
+  try {
+    if (platform === 'darwin') {
+      app?.dock?.setBadge(n ? String(n) : '');
+    } else if (platform === 'win32') {
+      if (!win || win.isDestroyed?.()) return;
+      if (!nativeImage) nativeImage = require('electron').nativeImage;
+      if (n) win.setOverlayIcon(waitingOverlayIcon(nativeImage), `${n} waiting`);
+      else win.setOverlayIcon(null, '');
+    } else {
+      app?.setBadgeCount?.(n);
+    }
+  } catch {
+    /* a badge is never worth an error */
+  }
+}
+
 module.exports = {
+  setWaitingBadge,
   appDataRoot,
   fallbackDataDir,
   dataDir,

@@ -1,7 +1,7 @@
 'use strict';
 /**
  * IPC for the app as a whole: start-up state, prefs, the menu's recording
- * mode, the dock badge, focusing the window and keeping the computer awake.
+ * mode, the waiting badge, focusing the window and keeping the computer awake.
  */
 
 const fs = require('node:fs');
@@ -60,7 +60,7 @@ function register({ window }) {
   });
 
   handle('app:badge', ({ text }) => {
-    if (process.platform === 'darwin' && app.dock) app.dock.setBadge(String(text || ''));
+    platform.setWaitingBadge(window(), Number(text) || 0, { app });
     return { ok: true };
   });
 
