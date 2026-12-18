@@ -205,10 +205,16 @@ Every token-related change is measured, not assumed. Run
 
 ### Add a setting
 
-1. Renderer: save it with `bridge.setPrefs({ key })`. It lands in
+1. Add one entry to `PREF_SCHEMA` in `src/main/prefs.js`: its default, its
+   `check` (allowed values or type), and `cost: true` if a chat process needs
+   it. That table builds `costPrefs()`, `rendererPrefs()` (what bootstrap
+   sends) and `RENDERER_PREFS` (what the renderer may write). Do not repeat
+   the default anywhere else.
+2. Renderer: add the control to `index.html`; for a select, add a row to
+   `SELECT_SETTINGS` in `boot-wiring.js`. Read the value from bootstrap with no
+   default of its own, and save it with `bridge.setPrefs({ key })`. It lands in
    `prefs.json`.
-2. If a chat process needs it, add it with its default to `costPrefs()` in
-   `src/main/prefs.js`, and take it in the `Conversation` constructor.
+3. If a chat process needs it, take it in the `Conversation` constructor.
 
 ### Add a module
 
