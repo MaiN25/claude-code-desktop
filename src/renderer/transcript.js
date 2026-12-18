@@ -146,6 +146,7 @@ function stepsFor(laneKey) {
   const setOpen = (open) => {
     root.classList.toggle('open', open);
     body.hidden = !open;
+    head.setAttribute('aria-expanded', String(open));
   };
   // Replayed history arrives folded; a live run stays open so it can be
   // watched, and folds itself once Claude starts talking again.
