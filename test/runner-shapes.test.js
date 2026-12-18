@@ -1,7 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { connectorOf, rateLimitOf, peerMessageOf, peerHoldOf, dialogExpiryMs, UNUSED_TOOLS } = require('../src/main/runner');
+const { connectorOf, dialogExpiryMs, UNUSED_TOOLS } = require('../src/main/runner');
+const { rateLimitOf, peerMessageOf, peerHoldOf } = require('../src/main/messages');
 
 test('connector info leaves out anything that can hold a secret', () => {
   const c = connectorOf({

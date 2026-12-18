@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { subagentModelFor, tierOf } = require('../src/main/runner');
+const { subagentModelFor, tierOf } = require('../src/main/subagent-tier');
 
 test('tier of a model name, unknown counts as the most expensive', () => {
   assert.equal(tierOf('claude-haiku-5-5'), 'haiku');
@@ -24,14 +24,14 @@ test('the Default model is read from the provider, then settings.json', () => {
   const fs = require('node:fs');
   const os = require('node:os');
   const path = require('node:path');
-  const { defaultModelOf } = require('../src/main/runner');
+  const { defaultModelOf, readSettings } = require('../src/main/runner');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-cfg-'));
   try {
-    assert.equal(defaultModelOf({ ANTHROPIC_MODEL: 'gw-haiku' }, dir), 'gw-haiku');
-    assert.equal(defaultModelOf({}, dir), undefined);
+    assert.equal(defaultModelOf({ ANTHROPIC_MODEL: 'gw-haiku' }, { model: 'opus' }), 'gw-haiku');
+    assert.equal(defaultModelOf({}, readSettings(dir)), undefined);
     fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ model: 'haiku' }));
-    assert.equal(defaultModelOf({}, dir), 'haiku');
-    assert.equal(subagentModelFor('none', defaultModelOf({}, dir), 'sonnet'), null, 'a Haiku default keeps Haiku subagents');
+    assert.equal(defaultModelOf({}, readSettings(dir)), 'haiku');
+    assert.equal(subagentModelFor('none', defaultModelOf({}, readSettings(dir)), 'sonnet'), null, 'a Haiku default keeps Haiku subagents');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

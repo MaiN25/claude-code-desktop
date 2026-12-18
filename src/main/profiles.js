@@ -16,17 +16,17 @@
  * on macOS read at start time from a Keychain item you name. Secrets never reach the renderer.
  *
  * Each provider can keep its own CLAUDE_CONFIG_DIR, so its history and login
- * stay apart, and can take a copy of your setup from ~/.claude (instructions,
- * skills, plugins, MCP servers, settings): see setup-sync.js.
+ * stay apart, and can bring your setup from ~/.claude (instructions, skills,
+ * plugins, MCP servers, settings), live at each chat start or as a copy you
+ * sync: see setup-sync.js.
  */
 
-const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { readJson, writeJson } = require('./json-file');
+const { readJson, cachedJson } = require('./json-file');
 const setupSync = require('./setup-sync');
-const { dataDir } = require('./platform');
+const { dataDir, pathKey, samePath, keychainPassword } = require('./platform');
 
 const HOME = os.homedir();
 const DEFAULT_CONFIG_DIR = path.join(HOME, '.claude');
@@ -41,30 +41,38 @@ const TYPES = {
 
 /**
  * Variables stripped from every child env before a provider sets its own, so
- * one provider's settings in the shell cannot redirect another's requests.
+ * one provider's settings in the shell cannot redirect another's requests or
+ * put it on another login: everything setup-sync's ROUTING_ENV matches
+ * (ANTHROPIC_*, CLAUDE_CODE_USE_*, CLAUDE_CODE_OAUTH_TOKEN, …), plus these.
  */
-const OVERRIDES = [
-  'ANTHROPIC_BASE_URL',
-  'ANTHROPIC_AUTH_TOKEN',
-  'ANTHROPIC_API_KEY',
-  'ANTHROPIC_MODEL',
-  'ANTHROPIC_SMALL_FAST_MODEL',
-  'ANTHROPIC_DEFAULT_OPUS_MODEL',
-  'ANTHROPIC_DEFAULT_SONNET_MODEL',
-  'ANTHROPIC_DEFAULT_HAIKU_MODEL',
-  'ANTHROPIC_CUSTOM_HEADERS',
-  'ANTHROPIC_VERTEX_PROJECT_ID',
-  'CLAUDE_CODE_USE_BEDROCK',
-  'CLAUDE_CODE_USE_VERTEX',
+const APP_SET = new Set([
   'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS',
-  'CLOUD_ML_REGION',
-  'CLAUDE_CONFIG_DIR',
   // Cost settings the app sets per chat; a shell value must not override them.
   'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
   'CLAUDE_CODE_SUBAGENT_MODEL',
   'MAX_MCP_OUTPUT_TOKENS',
   'CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS',
-];
+]);
+
+/**
+ * Routing variables a cloud provider still takes from the shell: they only
+ * shape that cloud's own requests, whose credentials come from the shell's
+ * default chain anyway (a Bedrock API key, a private endpoint).
+ */
+const INHERITS = {
+  bedrock: /^(AWS_BEARER_TOKEN_BEDROCK|ANTHROPIC_BEDROCK_BASE_URL|CLAUDE_CODE_SKIP_BEDROCK_AUTH)$/i,
+  vertex: /^(ANTHROPIC_VERTEX_BASE_URL|VERTEX_REGION_\w+|CLAUDE_CODE_SKIP_VERTEX_AUTH)$/i,
+};
+
+/** The env with every inherited routing variable removed, but those the provider type keeps. */
+function strippedEnv(source, type) {
+  const env = {};
+  for (const [key, value] of Object.entries(source)) {
+    const routes = setupSync.ROUTING_ENV.test(key) || APP_SET.has(key.toUpperCase());
+    if (!routes || INHERITS[type]?.test(key)) env[key] = value;
+  }
+  return env;
+}
 
 class ProfileError extends Error {
   constructor(message, { remedy } = {}) {
@@ -89,20 +97,14 @@ const PROVIDERS_FILE = () => path.join(dataDir(), 'providers.json');
 
 const DEFAULTS = [{ id: 'ai', label: 'claude.ai', type: 'claude-ai', configDir: DEFAULT_CONFIG_DIR, fields: {} }];
 
-let cache = null;
-
-function readProviders() {
-  if (cache) return cache;
-  const list = readJson(PROVIDERS_FILE(), null);
-  cache = Array.isArray(list) && list.length ? list : DEFAULTS.map((p) => ({ ...p }));
-  return cache;
-}
-
 /** Written at mode 600: the file holds encrypted secrets and Keychain item names. */
-function writeProviders(list) {
-  writeJson(PROVIDERS_FILE(), list, { mode: 0o600, indent: 2 });
-  cache = list;
-}
+const store = cachedJson(PROVIDERS_FILE, () => DEFAULTS.map((p) => ({ ...p })), {
+  valid: (list) => Array.isArray(list) && list.length > 0,
+  mode: 0o600,
+  indent: 2,
+});
+const readProviders = () => store.get();
+const writeProviders = (list) => store.set(list);
 
 /* ------------------------------- secrets ------------------------------- */
 
@@ -122,38 +124,77 @@ function decryptSecret(blob) {
   }
 }
 
-/** Read a generic password from the login Keychain by its item (service) name. macOS only. */
-function keychainItem(service) {
-  if (!service || process.platform !== 'darwin') return '';
-  try {
-    return execFileSync('security', ['find-generic-password', '-s', service, '-w'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-  } catch {
-    return '';
-  }
-}
 
 /** A provider's secret: stored encrypted, else a named Keychain item. */
 function secretOf(provider) {
-  return decryptSecret(provider.secret) || keychainItem(provider.keychainItem);
+  return decryptSecret(provider.secret) || keychainPassword(provider.keychainItem);
 }
 
 /* ------------------------------- sharing ------------------------------- */
 
+/** Provider types whose own secret goes with each request: a login, an API key, a gateway token. */
+const SENDS_SECRET = new Set(['claude-ai', 'api-key', 'gateway']);
+
+/** env entries in a settings file that pick the endpoint, the credentials or the backend. */
+const ROUTES = new RegExp(
+  '^(ANTHROPIC_(\\w+_)?BASE_URL|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY|ANTHROPIC_CUSTOM_HEADERS|ANTHROPIC_FOUNDRY_\\w+|' +
+    'CLAUDE_CODE_USE_\\w+|CLAUDE_CODE_SKIP_\\w+_AUTH|CLAUDE_CODE_OAUTH_\\w+|AWS_BEARER_TOKEN_BEDROCK)$',
+  'i',
+);
+
 /**
- * A subscription login must not be sent to another endpoint. If the config's
- * settings.json routes requests elsewhere, refuse rather than leak it.
+ * Proxies and extra trusted certificates: normal on a company network, and
+ * through an HTTPS proxy the request stays encrypted end to end, so these
+ * only warn, and only when a repo sets them, not your own config folder.
  */
-function redirectIn(configDir) {
-  const env = readJson(path.join(configDir, 'settings.json'), {})?.env || {};
-  return env.ANTHROPIC_BASE_URL || (env.ANTHROPIC_AUTH_TOKEN ? 'a token set in settings.json' : '');
+const PROXIES = /^(HTTPS?_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS)$/i;
+
+/**
+ * Settings that would send this provider's requests, and with them its login
+ * or key, somewhere other than where the provider says. Read from the
+ * provider's settings.json and, given a working folder, from that folder's
+ * .claude/settings.json and settings.local.json, which the CLI also loads and
+ * which come with any repo you open. A repo may not reroute any provider; your
+ * own settings.json may not reroute one that sends a secret. A value the
+ * provider sets itself is no reroute.
+ * @returns {{ refuse: string[], warn: string[] }} one "NAME in FILE" per finding
+ */
+function routingIn(type, configDir, env, cwd) {
+  const sources = [{ file: path.join(configDir, 'settings.json'), own: true }];
+  if (cwd) for (const name of ['settings.json', 'settings.local.json']) sources.push({ file: path.join(cwd, '.claude', name), own: false });
+  const refuse = [];
+  const warn = [];
+  const seen = new Set();
+  for (const { file, own } of sources) {
+    // One file twice (a chat in your home folder, on ~/.claude): checked once, as your own.
+    const key = pathKey(file);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const settings = readJson(file, null);
+    if (!settings || typeof settings !== 'object') continue;
+    const strict = !own || SENDS_SECRET.has(type);
+    const at = (name) => `${name} in ${file}`;
+    if (settings.apiKeyHelper && (!own || type === 'claude-ai')) refuse.push(at('apiKeyHelper'));
+    for (const [name, raw] of Object.entries(settings.env && typeof settings.env === 'object' ? settings.env : {})) {
+      const value = String(raw);
+      if (ROUTES.test(name)) {
+        if (strict && env[name] !== value) refuse.push(at(name));
+      } else if (!own && /^NODE_TLS_REJECT_UNAUTHORIZED$/i.test(name) && value === '0') {
+        refuse.push(at(name));
+      } else if (!own && PROXIES.test(name)) {
+        warn.push(at(name));
+      }
+    }
+  }
+  return { refuse, warn };
 }
 
 /* ------------------------------- resolve ------------------------------- */
 
 const configDirOf = (provider) => provider.configDir || DEFAULT_CONFIG_DIR;
+
+/** Whether a folder is ~/.claude, by any name for it (a link, `~/.Claude` on macOS). */
+const isDefaultDir = (dir) => samePath(dir, DEFAULT_CONFIG_DIR);
 
 function listProfiles() {
   return readProviders().map((p) => ({
@@ -168,6 +209,12 @@ function getProvider(id) {
   return readProviders().find((p) => p.id === id) || null;
 }
 
+/** A provider's config folder, where its history lives, or null for an unknown id. */
+function configDirFor(id) {
+  const provider = getProvider(id);
+  return provider ? configDirOf(provider) : null;
+}
+
 /**
  * The given provider ids, keeping the first of each config folder. Providers
  * that share a folder share one history, so it is listed or counted once.
@@ -178,7 +225,7 @@ function uniqueByConfigDir(ids) {
   return ids.filter((id) => {
     const provider = getProvider(id);
     if (!provider) return false;
-    const dir = configDirOf(provider);
+    const dir = pathKey(configDirOf(provider));
     if (seen.has(dir)) return false;
     seen.add(dir);
     return true;
@@ -203,19 +250,22 @@ function recordSynced(id, at) {
 /**
  * Build the child env and CLI flags for a provider. Throws ProfileError with a
  * remedy when it cannot run. `check` only validates: no files are written.
- * `sync: false` builds everything but copies nothing, even for a provider
- * that syncs automatically: for helper runs that load no setup.
+ * `sync: false` builds everything but writes nothing, even for a provider
+ * that loads live: for helper runs that load no setup. `cwd`, the chat's
+ * working folder, adds its project settings to the reroute check.
+ * `settings`, `mcpServers` and `plugins` are your setup for the SDK options
+ * of the same names; `extraArgs` stays empty.
  */
-function resolveProfile(id, { check = false, sync = true } = {}) {
+function resolveProfile(id, { check = false, sync = true, cwd = null } = {}) {
   const provider = getProvider(id);
   if (!provider) throw new ProfileError(`Unknown provider "${id}".`, { remedy: 'Open Providers… to set it up.' });
   const f = provider.fields || {};
   const configDir = configDirOf(provider);
+  const ownDir = !isDefaultDir(configDir);
   const profile = { id: provider.id, label: provider.label, configDir };
 
-  const env = { ...process.env };
-  for (const key of OVERRIDES) delete env[key];
-  if (configDir !== DEFAULT_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = configDir;
+  const env = strippedEnv(process.env, provider.type);
+  if (ownDir) env.CLAUDE_CONFIG_DIR = configDir;
 
   const need = (value, what) => {
     if (!value) throw new ProfileError(`${provider.label}: ${what} is not set.`, { remedy: 'Open Providers… to finish setting it up.' });
@@ -226,15 +276,8 @@ function resolveProfile(id, { check = false, sync = true } = {}) {
   const secret = () => (check ? (provider.secret || provider.keychainItem ? 'set' : '') : secretOf(provider));
 
   switch (provider.type) {
-    case 'claude-ai': {
-      const redirect = redirectIn(configDir);
-      if (redirect) {
-        throw new ProfileError(`${provider.label}: settings.json in ${configDir} sends requests to ${redirect}, which would send your login there.`, {
-          remedy: 'Remove the ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN env entries from that settings.json, then try again.',
-        });
-      }
+    case 'claude-ai':
       break;
-    }
     case 'api-key':
       env.ANTHROPIC_API_KEY = need(secret(), 'the API key');
       break;
@@ -262,24 +305,71 @@ function resolveProfile(id, { check = false, sync = true } = {}) {
   if (f.sonnetModel) env.ANTHROPIC_DEFAULT_SONNET_MODEL = f.sonnetModel;
   if (f.haikuModel) env.ANTHROPIC_DEFAULT_HAIKU_MODEL = f.haikuModel;
 
-  if (check) return { profile, env: {}, extraArgs: {}, settings: {}, warnings: [] };
+  const routing = routingIn(provider.type, configDir, env, cwd);
+  if (routing.refuse.length) {
+    const what = provider.type === 'claude-ai' ? 'your login' : TYPES[provider.type]?.secret ? 'its key' : 'its requests';
+    throw new ProfileError(`${provider.label}: settings would send ${what} somewhere else: ${routing.refuse.join(', ')}.`, {
+      remedy: 'Remove those entries from the settings files named, then try again.',
+    });
+  }
 
-  let extraArgs = {};
+  if (check) return { profile, env: {}, extraArgs: {}, settings: {}, mcpServers: {}, plugins: [], warnings: [] };
+
   let settings = {};
-  const warnings = [];
-  if (configDir !== DEFAULT_CONFIG_DIR) {
-    // Your setup from ~/.claude: copied again now when the provider syncs
-    // automatically, else loaded as it was last synced.
-    const { mode, parts, lastSyncedAt } = setupSync.optionsOf(provider);
-    if (mode === 'auto' && sync) {
-      const result = setupSync.syncSetup(configDir, parts, { defaultDir: DEFAULT_CONFIG_DIR, home: HOME });
-      warnings.push(...result.warnings);
-      const last = Math.max(lastSyncedAt || 0, lastRecorded.get(provider.id) || 0);
+  let mcpServers = {};
+  let plugins = [];
+  const warnings = routing.warn.map((at) => `${provider.label}: this folder's settings set ${at}; requests go through it.`);
+  if (ownDir) {
+    // Your setup from ~/.claude. Live: settings, MCP servers and plugins are
+    // read now and passed in memory, and the copied folders are brought up to
+    // date. Manual: what the last recorded sync wrote.
+    const options = setupSync.optionsOf(provider);
+    const where = { defaultDir: DEFAULT_CONFIG_DIR, home: HOME };
+    if (options.mode === 'auto' && sync) {
+      const result = setupSync.syncSetup(configDir, options.parts, { ...where, mode: 'auto' });
+      for (const text of result.warnings) if (once(provider.id, text)) warnings.push(`${provider.label}: ${text}`);
+      const last = Math.max(options.lastSyncedAt || 0, lastRecorded.get(provider.id) || 0);
       if (result.ok && result.at - last >= RECORD_EVERY_MS) recordSynced(provider.id, result.at);
     }
-    ({ extraArgs, settings } = setupSync.syncedFlags(configDir, parts));
+    const loaded = setupSync.loadSetup(configDir, options, where);
+    ({ settings, mcpServers, plugins } = loaded);
+    for (const text of loaded.warnings) if (once(provider.id, text)) warnings.push(`${provider.label}: ${text}`);
+    if (sync) {
+      const notice = missingNotice(provider, configDir, loaded, options.mode);
+      if (notice) warnings.push(notice);
+    }
   }
-  return { profile, env, extraArgs, settings, warnings };
+  return { profile, env, extraArgs: {}, settings, mcpServers, plugins, warnings };
+}
+
+/** Warnings an automatic sync repeats at every chat start are shown once per app run. */
+const shown = new Set();
+function once(id, text) {
+  const key = `${id}\n${text}`;
+  if (shown.has(key)) return false;
+  shown.add(key);
+  return true;
+}
+
+/**
+ * A one-time notice when a chat on a provider with its own folder runs
+ * without your instructions or settings. Shown again only when what is
+ * missing changes. A failed write only means it may show again.
+ */
+function missingNotice(provider, configDir, loaded, mode) {
+  const missing = setupSync.missingSetup(configDir, loaded);
+  const key = missing.join(',');
+  if (!missing.length || provider.setupNotice === key) return null;
+  try {
+    writeProviders(readProviders().map((p) => (p.id === provider.id ? { ...p, setupNotice: key } : p)));
+  } catch (err) {
+    console.error(`[providers] could not record the setup notice for ${provider.id}: ${err.message}`);
+  }
+  const fix =
+    mode === 'auto'
+      ? 'Turn those parts on in Providers… to load them from ~/.claude.'
+      : 'Choose Sync now in Providers…, or switch it to load live from ~/.claude.';
+  return `${provider.label} has its own folder, and this chat runs without your ${missing.join(' and ')}. ${fix}`;
 }
 
 /**
@@ -346,7 +436,9 @@ function saveProvider(input) {
   }
   existing.label = label;
   existing.type = input.type;
-  existing.configDir = input.configDir ? path.resolve(String(input.configDir).replace(/^~(?=$|[\\/])/, HOME)) : DEFAULT_CONFIG_DIR;
+  const dir = input.configDir ? path.resolve(String(input.configDir).replace(/^~(?=$|[\\/])/, HOME)) : DEFAULT_CONFIG_DIR;
+  // Saved as ~/.claude when it is that folder by another name, so plain comparisons elsewhere hold.
+  existing.configDir = isDefaultDir(dir) ? DEFAULT_CONFIG_DIR : dir;
   // A save that says nothing about syncing keeps the choices it had.
   existing.sync = input.sync ? setupSync.cleanOptions(input.sync, setupSync.optionsOf(existing)) : setupSync.optionsOf(existing);
   delete existing.shareConnectors;
@@ -373,14 +465,14 @@ function saveProvider(input) {
 function syncProvider(id) {
   const provider = getProvider(id);
   if (!provider) throw new ProfileError(`Unknown provider "${id}".`);
-  const { parts } = setupSync.optionsOf(provider);
-  const result = setupSync.syncSetup(configDirOf(provider), parts, { defaultDir: DEFAULT_CONFIG_DIR, home: HOME });
+  const { mode, parts } = setupSync.optionsOf(provider);
+  const result = setupSync.syncSetup(configDirOf(provider), parts, { defaultDir: DEFAULT_CONFIG_DIR, home: HOME, mode });
   if (result.ok) recordSynced(id, result.at);
   return { ...result, label: provider.label };
 }
 
 /** Providers with a folder of their own: the ones a sync applies to. */
-const syncableProviders = () => listProfiles().filter((p) => p.configDir !== DEFAULT_CONFIG_DIR);
+const syncableProviders = () => listProfiles().filter((p) => !isDefaultDir(p.configDir));
 
 function deleteProvider(id) {
   const list = readProviders().filter((p) => p.id !== id);
@@ -390,7 +482,7 @@ function deleteProvider(id) {
 
 /** Other Claude config folders in your home that hold chat history. */
 function discoverConfigDirs() {
-  const known = new Set(readProviders().map(configDirOf));
+  const known = new Set(readProviders().map((p) => pathKey(configDirOf(p))));
   let names = [];
   try {
     names = fs.readdirSync(HOME).filter((n) => /^\.claude[-_.]/.test(n));
@@ -399,7 +491,7 @@ function discoverConfigDirs() {
   }
   return names
     .map((n) => path.join(HOME, n))
-    .filter((dir) => !known.has(dir) && fs.existsSync(path.join(dir, 'projects')));
+    .filter((dir) => !known.has(pathKey(dir)) && fs.existsSync(path.join(dir, 'projects')));
 }
 
 /**
@@ -441,6 +533,8 @@ module.exports = {
   profileHealth,
   resolveProfile,
   configDirOf,
+  configDirFor,
+  isDefaultDir,
   getProvider,
   uniqueByConfigDir,
   modelFor,

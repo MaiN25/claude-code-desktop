@@ -89,6 +89,42 @@ test('Git Bash is found in the usual places or next to git', () => {
   assert.equal(platform.gitBashPath({ env: {}, exists: () => false, run: () => { throw new Error('no git'); } }), null);
 });
 
+test('only Windows can be missing something to run Claude Code', () => {
+  assert.equal(platform.setupProblem({ platform: 'darwin', findGitBash: () => null }), null);
+  assert.equal(platform.setupProblem({ platform: 'linux', findGitBash: () => null }), null);
+  const env = {};
+  assert.equal(platform.setupProblem({ platform: 'win32', env, findGitBash: () => 'D:\\Git\\bin\\bash.exe' }), null);
+  assert.equal(env.CLAUDE_CODE_GIT_BASH_PATH, 'D:\\Git\\bin\\bash.exe', 'a Git Bash found is handed to Claude Code');
+  const set = { CLAUDE_CODE_GIT_BASH_PATH: 'E:\\bash.exe' };
+  platform.setupProblem({ platform: 'win32', env: set, findGitBash: () => 'D:\\Git\\bin\\bash.exe' });
+  assert.equal(set.CLAUDE_CODE_GIT_BASH_PATH, 'E:\\bash.exe', 'a path already set is kept');
+  const problem = platform.setupProblem({ platform: 'win32', env: {}, findGitBash: () => null });
+  assert.match(problem.reason, /Git for Windows/);
+  assert.ok(problem.remedy);
+});
+
+test('sign-in runs the bundled claude only on Windows', () => {
+  let asked = 0;
+  const bundled = () => (asked++, 'C:\\app\\claude.exe');
+  assert.equal(platform.signInExe({ platform: 'darwin', bundled }), 'claude');
+  assert.equal(platform.signInExe({ platform: 'linux', bundled }), 'claude');
+  assert.equal(asked, 0, 'the bundled binary is not looked for off Windows');
+  assert.equal(platform.signInExe({ platform: 'win32', bundled }), 'C:\\app\\claude.exe');
+  assert.equal(platform.signInExe({ platform: 'win32', bundled: () => null }), 'claude');
+});
+
+test('Keychain items are read on macOS only', () => {
+  const calls = [];
+  const run = (cmd, args) => (calls.push([cmd, ...args]), 'secret\n');
+  assert.equal(platform.keychainPassword('item', { platform: 'darwin', run }), 'secret');
+  assert.deepEqual(calls, [['security', 'find-generic-password', '-s', 'item', '-w']]);
+  assert.equal(platform.keychainPassword('item', { platform: 'win32', run }), '');
+  assert.equal(platform.keychainPassword('item', { platform: 'linux', run }), '');
+  assert.equal(platform.keychainPassword('', { platform: 'darwin', run }), '');
+  assert.equal(calls.length, 1);
+  assert.equal(platform.keychainPassword('gone', { platform: 'darwin', run: () => { throw new Error('not found'); } }), '');
+});
+
 test('renderer paths split on either separator', () => {
   assert.equal(Paths.baseName('C:\\Users\\a\\code\\app'), 'app');
   assert.equal(Paths.baseName('/Users/a/code/app/'), 'app');
@@ -130,4 +166,27 @@ test('Windows finds what an exited process left running by its parent pid', asyn
   assert.deepEqual(await platform.childrenOf('42; rm', started, { run }), []);
   assert.deepEqual(platform.childrenOfSync(7, started, { run: () => out }), [1200, 1400]);
   assert.deepEqual(platform.childrenOfSync(7, started, { run: () => { throw new Error('no powershell'); } }), []);
+});
+
+test('samePath: one folder by a link, by case on macOS and Windows, and before it exists', () => {
+  const { samePath, isInside } = platform;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ccd-samepath-'));
+  made.push(root);
+  const dir = path.join(root, '.claude');
+  fs.mkdirSync(dir);
+  fs.symlinkSync(dir, path.join(root, 'link'));
+  // A realpath that keeps the case it was given, as on a case-insensitive disk.
+  const keepCase = (p) => fs.realpathSync(p);
+  const upper = path.join(root, '.Claude');
+  if (fs.existsSync(upper)) {
+    assert.equal(samePath(upper, dir, { platform: 'darwin', realpath: keepCase }), true);
+    assert.equal(samePath(upper, dir, { platform: 'win32', realpath: keepCase }), true);
+    assert.equal(samePath(upper, dir), true, 'this disk ignores case');
+  }
+  assert.equal(samePath(upper, dir, { platform: 'linux', realpath: keepCase }), false, 'Linux keeps case');
+  assert.equal(samePath(path.join(root, 'link'), dir), true);
+  assert.equal(samePath(path.join(root, 'link', 'new', '..', 'x'), path.join(dir, 'x')), true, 'a path not made yet');
+  assert.equal(samePath(path.join(root, 'other'), dir), false);
+  assert.equal(isInside(path.join(root, 'link', 'skills'), dir), true);
+  assert.equal(isInside(path.join(root, '.claude-gw'), dir), false, 'a sibling with the same prefix is not inside');
 });

@@ -10,18 +10,17 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { resolveProfile, modelFor, getProvider } = require('./profiles');
+const { resolveProfile } = require('./profiles');
 const { claudeBinary } = require('./cli-binary');
 const { replyBudget, capReply, DEFAULT_WINDOW } = require('./reply-cap');
 const procs = require('./procs');
 const toolStore = require('./tool-store');
-const sessions = require('./sessions');
-const { pickTier } = require('./subagent-tier');
-const { parseTaskNotification } = require('./task-notes');
+const { savedCostTotal } = require('./spend-records');
+const { pickTier, subagentModelFor } = require('./subagent-tier');
 const subChats = require('./sub-chats');
 const { loadSdk } = require('./sdk');
-const { blocksOf, toolResultText } = require('./transcript-io');
 const { readJson } = require('./json-file');
+const { translate, usableCommands } = require('./messages');
 
 /**
  * Limits for what flows into a chat's context. Command output past
@@ -81,32 +80,16 @@ const SUBAGENT_BRIEF = 'Your final report is added to the parent chat and stays 
   + 'of the chat. Keep it under about 400 words: conclusions first, with file:line references. Do not paste '
   + 'file contents, long logs or command output the parent can read itself.';
 
-const TIER_RANK = { haiku: 0, sonnet: 1, opus: 2 };
-/** The tier a model name belongs to; an unknown or unset one counts as the most expensive. */
-const tierOf = (model) => (/haiku/i.test(model || '') ? 'haiku' : /sonnet/i.test(model || '') ? 'sonnet' : 'opus');
-
-/**
- * The model subagents get when their definition names none. A cheaper tier
- * than the chat's own is used; a chat already on that tier or below keeps
- * its own model, so a Haiku chat never pays for Sonnet subagents.
- */
-function subagentModelFor(profileId, chatModel, wanted) {
-  // 'auto' picks per task in the PreToolUse hook; Sonnet is the default under it.
-  if (wanted === 'auto') wanted = 'sonnet';
-  if (!wanted || wanted === 'inherit' || !(wanted in TIER_RANK)) return null;
-  if (TIER_RANK[wanted] >= TIER_RANK[tierOf(chatModel)]) return null;
-  const name = modelFor(profileId, wanted);
-  // A gateway names its own models; with none set for this tier, the bare
-  // alias may not exist there, so subagents keep the chat's model.
-  if (name === wanted && getProvider(profileId)?.type === 'gateway') return null;
-  return name;
-}
+/** A provider folder's settings.json, or {} when it is missing or unreadable. */
+const readSettings = (configDir) => readJson(path.join(configDir, 'settings.json'), null) || {};
 
 /** The model a chat runs when the picker is on Default: the provider's, else settings.json's. */
-function defaultModelOf(env, configDir) {
-  if (env.ANTHROPIC_MODEL) return env.ANTHROPIC_MODEL;
-  return readJson(path.join(configDir, 'settings.json'), null)?.model || undefined;
+function defaultModelOf(env, userSettings) {
+  return env.ANTHROPIC_MODEL || userSettings.model || undefined;
 }
+
+/** An error as text. */
+const errText = (err) => err?.message || String(err);
 
 /** Last resort when compression throws: the reply as text, cut to the budget. */
 function hardCut(response, budgetTokens) {
@@ -188,42 +171,55 @@ function buildContent(text, attachments = []) {
   return blocks;
 }
 
-/** The usage-window fields the status bar needs from an SDK rate-limit event. */
-function rateLimitOf(info = {}) {
+const textOr = (v, max = 200) => (typeof v === 'string' && v ? v.slice(0, max) : null);
+
+/**
+ * Who a chat is signed in as, for the info panel: the account's own email,
+ * organization and plan, and the API backend. Token and key sources stay here.
+ */
+function accountOf(info) {
+  if (!info || typeof info !== 'object') return null;
   return {
-    status: info.status || 'allowed',
-    type: info.rateLimitType || null,
-    utilization: typeof info.utilization === 'number' ? info.utilization : null,
-    resetsAt: typeof info.resetsAt === 'number' ? info.resetsAt : null,
-    usingOverage: Boolean(info.isUsingOverage || info.overageInUse),
-    overageStatus: info.overageStatus || null,
-    overageResetsAt: typeof info.overageResetsAt === 'number' ? info.overageResetsAt : null,
+    email: textOr(info.email),
+    organization: textOr(info.organization),
+    plan: textOr(info.subscriptionType, 60),
+    provider: textOr(info.apiProvider, 40),
   };
 }
 
+/** The plan usage windows in a `/usage` answer, in the order the panel lists them. */
+const PLAN_WINDOWS = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_oauth_apps'];
+
 /**
- * A message another session sent this chat, as the UI event that shows it, or
- * null for anything else. A subagent's hand-back is also a peer message, but
- * carries senderTaskId and arrives as a task result instead.
+ * A `/usage` answer cut to what the panel shows: each plan window's use
+ * (0-100) and reset time (ISO), or `available: false` off a subscription.
+ * Session cost and the transcript scan are left out.
  */
-function peerMessageOf(message) {
-  const origin = message?.origin;
-  if (message?.type !== 'user' || origin?.kind !== 'peer' || origin.senderTaskId) return null;
-  let text = typeof origin.body === 'string' ? origin.body : '';
-  if (!text) {
-    text = blocksOf(message.message?.content)
-      .filter((b) => b.type === 'text')
-      .map((b) => b.text)
-      .join('\n')
-      .replace(/^\s*<cross-session-message\b[^>]*>([\s\S]*)<\/cross-session-message>\s*$/, '$1')
-      .trim();
+function planUsageOf(response) {
+  if (!response || typeof response !== 'object') return null;
+  const limits = response.rate_limits && typeof response.rate_limits === 'object' ? response.rate_limits : null;
+  const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const windowOf = (type, w, name = null) => ({
+    type,
+    name,
+    utilization: num(w.utilization_precise) ?? num(w.utilization),
+    resetsAt: textOr(w.resets_at, 40),
+  });
+  const windows = [];
+  if (limits) {
+    for (const type of PLAN_WINDOWS) {
+      const w = limits[type];
+      if (w && typeof w === 'object' && num(w.utilization) != null) windows.push(windowOf(type, w));
+    }
+    for (const w of Array.isArray(limits.model_scoped) ? limits.model_scoped : []) {
+      const name = textOr(w?.display_name, 60);
+      if (name && num(w.utilization) != null) windows.push(windowOf(`model:${name}`, w, name));
+    }
   }
   return {
-    kind: 'peer-message',
-    text,
-    name: origin.name || null,
-    fromSession: origin.fromSession || null,
-    lane: message.parent_tool_use_id ?? null,
+    available: Boolean(response.rate_limits_available && limits),
+    plan: textOr(response.subscription_type, 60),
+    windows,
   };
 }
 
@@ -243,46 +239,6 @@ function dialogExpiryMs(envValue, setting) {
 
 /** The CLI drops an unanswered mode-mismatch hold after this long when no host shows them. */
 const DEFAULT_HOLD_MS = 5 * 60_000;
-
-const ENVELOPE = /^\s*<cross-session-message\b([^>]*)>\n?([\s\S]*?)\n?<\/cross-session-message>\s*$/;
-const attrOf = (attrs, name) => new RegExp(`\\s${name}="([^"]*)"`).exec(attrs)?.[1] || null;
-
-/**
- * A `peer_message_hold` frame as a UI event, or null for anything else.
- * Claude Code holds a message another session sent when the two sessions'
- * permission classes differ (or a setting says so) and waits for a person.
- * 'held' becomes `peer-hold` (sent again for the same holdId when the cause
- * changes); 'released' and 'dropped' become `peer-hold-settled`. The frame
- * carries no deadline: `expiryMs` (from dialogExpiryMs, or DEFAULT_HOLD_MS when
- * the host did not set_peer_delivery) gives one for mode-mismatch holds only.
- * The preview is the sender's untrusted words: display text, never markup.
- */
-function peerHoldOf(message, { expiryMs = null, now = Date.now() } = {}) {
-  if (message?.type !== 'system' || message.subtype !== 'peer_message_hold' || !message.hold_id) return null;
-  const holdId = String(message.hold_id);
-  if (message.state === 'released') return { kind: 'peer-hold-settled', holdId, outcome: 'delivered' };
-  if (message.state === 'dropped') return { kind: 'peer-hold-settled', holdId, outcome: String(message.outcome || 'dropped') };
-  if (message.state !== 'held') return null;
-  const raw = typeof message.preview?.text === 'string' ? message.preview.text : '';
-  const envelope = ENVELOPE.exec(raw);
-  const attrs = envelope?.[1] || '';
-  const since = Date.parse(message.written_at) || now;
-  return {
-    kind: 'peer-hold',
-    holdId,
-    name: message.from_name || attrOf(attrs, 'from-name') || null,
-    from: message.from || null,
-    fromSession: attrOf(attrs, 'from-session'),
-    // Absent until the host calls set_peer_delivery({ shows_held_messages: true }).
-    preview: envelope ? envelope[2] : raw || null,
-    previewCut: message.preview ? message.preview.is_whole === false : false,
-    otherBlocks: Number(message.preview?.other_blocks) || 0,
-    canDeliver: message.can_deliver !== false,
-    cause: message.cause || null,
-    expiresAt: message.cause === 'mode-mismatch' && expiryMs ? since + expiryMs : null,
-    lane: message.parent_tool_use_id ?? null,
-  };
-}
 
 /** A URL without its credentials, query or fragment, where tokens tend to sit. */
 function bareUrl(url) {
@@ -310,6 +266,118 @@ function connectorOf(s) {
     type,
     address: config.url ? bareUrl(config.url) : config.command ? require('node:path').basename(String(config.command)) : null,
   };
+}
+
+const clip = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+
+/** A link the app may open for a connector's sign-in: http(s) only, else null. */
+function webUrlOf(url) {
+  if (typeof url !== 'string' || url.length > 8000) return null;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What the app does with an mcp_authenticate reply: { ok, url } to open in
+ * the browser (url null when no sign-in is needed), or { ok: false, error }.
+ * The reply's state and port stay here. A callback the CLI does not catch on
+ * localhost would need the app to relay it, which it does not do.
+ */
+function mcpAuthOf(reply) {
+  if (!reply || typeof reply !== 'object') return { ok: false, error: 'The sign-in did not start.' };
+  if (reply.requiresUserAction === false) return { ok: true, url: null };
+  if (reply.callbackExpected && reply.redirectScheme && reply.redirectScheme !== 'localhost') {
+    return { ok: false, error: 'This connector signs in through a callback the app cannot receive.' };
+  }
+  const url = webUrlOf(reply.authUrl);
+  return url ? { ok: true, url } : { ok: false, error: 'The connector sent no web sign-in page.' };
+}
+
+/**
+ * The fields an MCP form elicitation asks for, from its JSON schema: top-level
+ * text, number, integer, yes/no and string-choice fields. Null when the schema
+ * asks for anything else (arrays, objects), which the card cannot draw.
+ */
+function elicitationFieldsOf(schema) {
+  const props = schema && typeof schema === 'object' && schema.properties && typeof schema.properties === 'object' ? schema.properties : null;
+  if (!props) return [];
+  const required = new Set(Array.isArray(schema.required) ? schema.required.filter((r) => typeof r === 'string') : []);
+  const fields = [];
+  for (const name of Object.keys(props).slice(0, 50)) {
+    const p = props[name];
+    if (!p || typeof p !== 'object') return null;
+    const field = { name: name.slice(0, 200), title: clip(p.title, 200) || name.slice(0, 200), description: clip(p.description, 1000), required: required.has(name) };
+    const choices = Array.isArray(p.enum)
+      ? p.enum.map((v, i) => ({ value: v, label: Array.isArray(p.enumNames) ? p.enumNames[i] : v }))
+      : Array.isArray(p.oneOf) ? p.oneOf.map((o) => ({ value: o?.const, label: o?.title ?? o?.const })) : null;
+    if (choices) {
+      if (p.type && p.type !== 'string') return null;
+      field.type = 'enum';
+      field.options = choices.filter((c) => typeof c.value === 'string').slice(0, 100)
+        .map((c) => ({ value: c.value.slice(0, 500), label: clip(typeof c.label === 'string' ? c.label : c.value, 200) }));
+    } else if (['string', 'number', 'integer', 'boolean'].includes(p.type)) {
+      field.type = p.type;
+    } else {
+      return null;
+    }
+    if (['string', 'number', 'boolean'].includes(typeof p.default)) field.default = typeof p.default === 'string' ? p.default.slice(0, 2000) : p.default;
+    fields.push(field);
+  }
+  return fields;
+}
+
+/**
+ * What the elicitation card shows. The server's words are untrusted text;
+ * a URL that is not http(s) is dropped, so the card cannot open it.
+ */
+function elicitationOf(request = {}) {
+  const mode = request.mode === 'url' ? 'url' : 'form';
+  return {
+    server: clip(request.serverName, 200),
+    mode,
+    message: clip(request.message, 4000),
+    title: clip(request.title, 200) || null,
+    url: mode === 'url' ? webUrlOf(request.url) : null,
+    fields: mode === 'form' ? elicitationFieldsOf(request.requestedSchema) : null,
+  };
+}
+
+/**
+ * A form answer checked against the fields that were asked: each value of the
+ * right type, choices among the options, required ones present, nothing else.
+ * Returns { content } or { error }.
+ */
+function elicitationContentOf(fields, content) {
+  if (!Array.isArray(fields)) return { error: 'This form cannot be answered here.' };
+  const given = content && typeof content === 'object' ? content : {};
+  const out = {};
+  for (const f of fields) {
+    let v = Object.hasOwn(given, f.name) ? given[f.name] : undefined;
+    if (v === '' || v === null) v = undefined;
+    if (v === undefined) {
+      if (f.required) return { error: `${f.title} is required.` };
+      continue;
+    }
+    if (f.type === 'boolean') {
+      if (typeof v !== 'boolean') return { error: `${f.title} must be yes or no.` };
+    } else if (f.type === 'number' || f.type === 'integer') {
+      v = typeof v === 'string' ? Number(v.trim()) : v;
+      if (typeof v !== 'number' || !Number.isFinite(v) || (f.type === 'integer' && !Number.isInteger(v))) {
+        return { error: `${f.title} must be ${f.type === 'integer' ? 'a whole number' : 'a number'}.` };
+      }
+    } else if (f.type === 'enum') {
+      if (!f.options.some((o) => o.value === v)) return { error: `${f.title}: pick one of the choices.` };
+    } else {
+      if (typeof v !== 'string') return { error: `${f.title} must be text.` };
+      v = v.slice(0, 10_000);
+    }
+    out[f.name] = v;
+  }
+  return { content: out };
 }
 
 class Conversation {
@@ -345,6 +413,7 @@ class Conversation {
     this.queue = new InputQueue();
     this.query = null;
     this.pendingPermissions = new Map();
+    this.pendingElicitations = new Map();
     this.proposals = new subChats.Proposals((event) => this.#emit(event));
     this.busy = false;
     this.disposed = false;
@@ -369,7 +438,7 @@ class Conversation {
       // Claude Code no longer caps these replies itself, so a failure here
       // must still cut, never pass the raw reply through.
       capped = hardCut(input?.tool_response, budget);
-      this.#emit({ kind: 'stderr', text: `Reply compression failed, cut instead: ${err?.message || err}` });
+      this.#emit({ kind: 'stderr', text: `Reply compression failed, cut instead: ${errText(err)}` });
     }
     if (!capped) return { continue: true };
     this.#emit({ kind: 'notice', level: 'info', text: `Compressed a large ${input.tool_name} reply to save context.` });
@@ -402,14 +471,15 @@ class Conversation {
 
   /** Resolve the profile, open the query and start pumping messages. */
   async start() {
-    const { env, extraArgs, settings, warnings, profile } = resolveProfile(this.profileId);
+    const { env, extraArgs, settings, mcpServers, plugins, warnings, profile } = resolveProfile(this.profileId, { cwd: this.cwd });
     for (const text of warnings) this.#emit({ kind: 'notice', level: 'warn', text });
 
     // Compact well before a 1M window fills: every turn re-sends the whole history.
     if (this.compactAt >= MIN_COMPACT_WINDOW) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(Math.round(this.compactAt));
     env.MAX_MCP_OUTPUT_TOKENS = String(MCP_HANDOFF_TOKENS);
     env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS = String(FILE_READ_MAX_TOKENS);
-    const chatModel = this.model || defaultModelOf(env, profile.configDir);
+    const userSettings = readSettings(profile.configDir);
+    const chatModel = this.model || defaultModelOf(env, userSettings);
     this.chatModel = chatModel;
     const subModel = subagentModelFor(this.profileId, chatModel, this.subagentModel);
     if (subModel) env.CLAUDE_CODE_SUBAGENT_MODEL = subModel;
@@ -418,7 +488,7 @@ class Conversation {
     const { query } = sdkModule;
     const { z } = await import('zod');
     // What the chat had already cost: Claude Code's totals continue from it.
-    this.costBase = this.resume ? await sessions.savedCostTotal(this.profileId, this.resume) : 0;
+    this.costBase = this.resume ? await savedCostTotal(this.profileId, this.resume) : 0;
     // Tell the SDK where the binary really is. Left to itself it resolves the
     // copy inside app.asar, which cannot be executed — `spawn ENOTDIR`.
     const executable = claudeBinary();
@@ -450,7 +520,9 @@ class Conversation {
         ...(this.effort ? { effort: this.effort } : {}),
         includePartialMessages: true,
         systemPrompt: { type: 'preset', preset: 'claude_code', append: CHAT_STYLE + SUBAGENT_POLICY[this.subagentUse] + subChats.GUIDANCE },
-        mcpServers: { [subChats.SERVER]: subChats.buildServer(sdkModule, z, this.proposals) },
+        // A provider's own folder gets your MCP servers and plugins from ~/.claude here (see setup-sync.js).
+        mcpServers: { ...mcpServers, [subChats.SERVER]: subChats.buildServer(sdkModule, z, this.proposals) },
+        ...(plugins?.length ? { plugins } : {}),
         disallowedTools: [
           ...(this.advancedTools ? [] : UNUSED_TOOLS.filter((t) => !this.allowTools.includes(t))),
           ...(this.subagentUse === 'off' ? ['Agent', 'Task'] : []),
@@ -461,6 +533,9 @@ class Conversation {
         // Match the CLI: load user/project/local settings, CLAUDE.md, plugins, skills.
         settingSources: ['user', 'project', 'local'],
         canUseTool: (toolName, input, opts) => this.#askPermission(toolName, input, opts),
+        // An MCP server asking for sign-in (a URL) or details (a form); without
+        // this the SDK declines every such request by itself.
+        onElicitation: (request, opts) => this.askElicitation(request, opts),
         hooks: {
           PostToolUse: [{ matcher: '^mcp__', hooks: [(input) => this.#capMcpReply(input)] }],
           PreToolUse: [{ matcher: '^(Task|Agent)$', hooks: [(input) => this.#pickSubagentModel(input)] }],
@@ -487,8 +562,7 @@ class Conversation {
 
     // Held peer messages: the CLI's default deadline until it hears a person
     // can answer them; then none, unless a setting or the env sets one.
-    const userSettings = readJson(path.join(profile.configDir, 'settings.json'), null);
-    const expiry = dialogExpiryMs(env.CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS, settings?.dialogExpiry ?? userSettings?.dialogExpiry);
+    const expiry = dialogExpiryMs(env.CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS, settings?.dialogExpiry ?? userSettings.dialogExpiry);
     this.holdExpiryMs = expiry === undefined ? DEFAULT_HOLD_MS : expiry;
     this.#enablePeerDelivery().then((on) => {
       if (on && expiry === undefined) this.holdExpiryMs = null;
@@ -510,14 +584,8 @@ class Conversation {
    * carry a preview and a mode-mismatch hold waits for an answer instead of
    * expiring. An internal SDK call, not in its types: absent on older SDKs.
    */
-  async #enablePeerDelivery() {
-    if (typeof this.query?.setPeerDelivery !== 'function') return false;
-    try {
-      await this.query.setPeerDelivery({ shows_held_messages: true });
-      return true;
-    } catch {
-      return false;
-    }
+  #enablePeerDelivery() {
+    return this.#call(async (q) => (await q.setPeerDelivery({ shows_held_messages: true }), true), false);
   }
 
   /**
@@ -534,7 +602,7 @@ class Conversation {
       const res = await this.query.decideHeldPeerMessage({ hold_id: holdId, decision: decision === 'deliver' ? 'deliver' : 'drop' });
       return { ok: true, outcome: res?.outcome || null };
     } catch (err) {
-      return { ok: false, error: err?.message || String(err) };
+      return { ok: false, error: errText(err) };
     }
   }
 
@@ -551,6 +619,29 @@ class Conversation {
   #push(message) {
     if (this.switching) this.switching.then(() => this.queue.push(message));
     else this.queue.push(message);
+  }
+
+  /** Start a turn with a message from the person (`origin` stamps it as keyboard input). */
+  #pushUser(content, uuid) {
+    this.busy = true;
+    this.#push({
+      type: 'user',
+      ...(uuid ? { uuid } : {}),
+      message: { role: 'user', content },
+      parent_tool_use_id: null,
+      origin: { kind: 'human' },
+    });
+    this.#emit({ kind: 'turn-start' });
+  }
+
+  /** `fn(query)`, or `fallback` when the chat has no query or the call throws. */
+  async #call(fn, fallback) {
+    if (!this.query) return fallback;
+    try {
+      return await fn(this.query);
+    } catch {
+      return fallback;
+    }
   }
 
   /**
@@ -630,6 +721,54 @@ class Conversation {
     return true;
   }
 
+  /**
+   * An MCP server asks for input: a sign-in page to open (url) or a few
+   * fields (form). The card answers through respondToElicitation(); a stop,
+   * a close or the CLI withdrawing it cancels. The SDK's onElicitation;
+   * public so tests can call it the same way.
+   */
+  askElicitation(request, { signal } = {}) {
+    if (signal?.aborted) return Promise.resolve({ action: 'cancel' });
+    const shown = elicitationOf(request);
+    return new Promise((resolve) => {
+      const requestId = randomUUID();
+      const settle = (result) => {
+        if (!this.pendingElicitations.has(requestId)) return;
+        this.pendingElicitations.delete(requestId);
+        resolve(result);
+      };
+      this.pendingElicitations.set(requestId, { settle, mode: shown.mode, fields: shown.fields });
+      signal?.addEventListener('abort', () => {
+        if (!this.pendingElicitations.has(requestId)) return;
+        settle({ action: 'cancel' });
+        this.#emit({ kind: 'mcp-elicitation-settled', requestId, text: 'No longer waiting: the connector withdrew it.' });
+      });
+      this.#emit({ kind: 'mcp-elicitation', requestId, ...shown });
+    });
+  }
+
+  /**
+   * The person's answer on an elicitation card. A form's content is checked
+   * against the fields it asked for. Returns { ok, error }.
+   * @param {{action:'accept'|'decline'|'cancel', content?:object}} answer
+   */
+  respondToElicitation(requestId, { action, content } = {}) {
+    const pending = this.pendingElicitations.get(requestId);
+    if (!pending) return { ok: false, error: 'That request is no longer waiting for an answer.' };
+    if (action !== 'accept') {
+      pending.settle({ action: action === 'decline' ? 'decline' : 'cancel' });
+      return { ok: true };
+    }
+    if (pending.mode === 'url') {
+      pending.settle({ action: 'accept' });
+      return { ok: true };
+    }
+    const checked = elicitationContentOf(pending.fields, content);
+    if (checked.error) return { ok: false, error: checked.error };
+    pending.settle({ action: 'accept', content: checked.content });
+    return { ok: true };
+  }
+
   /** Consume the SDK message stream and translate it into UI events. */
   async #pump() {
     try {
@@ -638,187 +777,29 @@ class Conversation {
         this.#translate(message);
       }
     } catch (err) {
-      if (!this.disposed) this.#emit({ kind: 'error', text: err?.message || String(err) });
+      if (!this.disposed) this.#emit({ kind: 'error', text: errText(err) });
     } finally {
       this.busy = false;
       if (!this.disposed) this.#emit({ kind: 'closed' });
     }
   }
 
+  /**
+   * Apply one SDK message: its state changes first, then its events. The
+   * reading itself is messages.js `translate`, shared in part with replay.
+   */
   #translate(message) {
-    // Which lane a frame belongs to: null is the main thread, anything else is
-    // the tool_use id of the Task call whose subagent produced it. Without this
-    // every subagent's text and tool calls land in the main transcript.
-    const lane = message.parent_tool_use_id ?? null;
-
-    switch (message.type) {
-      case 'system':
-        if (message.subtype === 'init') {
-          this.sessionId = message.session_id;
-          this.terminalCommands = new Set(message.terminal_slash_commands || []);
-          this.#emit({
-            kind: 'init',
-            sessionId: message.session_id,
-            model: message.model,
-            cwd: message.cwd,
-            toolCount: (message.tools || []).length,
-            slashCommands: message.slash_commands || [],
-            mcpServers: (message.mcp_servers || []).filter((s) => s.name !== subChats.SERVER).map((s) => ({
-              name: s.name,
-              status: s.status,
-              source: s.source ?? null,
-            })),
-            skillCount: (message.skills || []).length,
-            plugins: (message.plugins || []).map((p) => p.name),
-            version: message.claude_code_version,
-          });
-        } else if (message.subtype === 'status') {
-          // Compaction, asked for or automatic: started, then how it ended.
-          if (message.status === 'compacting') this.#emit({ kind: 'compact', state: 'running' });
-          else if (message.compact_result === 'failed') this.#emit({ kind: 'compact', state: 'failed', error: message.compact_error || null });
-        } else if (message.subtype === 'compact_boundary') {
-          const meta = message.compact_metadata || {};
-          this.#emit({
-            kind: 'compact',
-            state: 'done',
-            trigger: meta.trigger || null,
-            preTokens: meta.pre_tokens ?? null,
-            postTokens: meta.post_tokens ?? null,
-            durationMs: meta.duration_ms ?? null,
-          });
-        } else if (message.subtype === 'local_command_output') {
-          // What a slash command Claude Code runs itself printed (no model turn).
-          this.#emit({ kind: 'command-output', text: String(message.content || ''), lane });
-        } else if (message.subtype === 'commands_changed') {
-          this.#emit({ kind: 'commands', commands: this.#usableCommands(message.commands) });
-        } else if (message.subtype === 'background_tasks_changed') {
-          this.backgroundTasks = (message.tasks || []).length;
-          this.#emit({
-            kind: 'background-tasks',
-            tasks: (message.tasks || []).map((t) => ({
-              taskId: t.task_id,
-              taskType: t.task_type,
-              subagentType: t.subagent_type ?? null,
-              description: t.description,
-            })),
-          });
-        } else if (message.subtype === 'peer_message_hold') {
-          // Another session's message, parked until a person delivers or denies it.
-          const hold = peerHoldOf(message, { expiryMs: this.holdExpiryMs });
-          if (hold) this.#emit(hold);
-        } else if (message.subtype === 'task_started') {
-          // Announces a subagent before its frames arrive, with the metadata
-          // needed to label the subsession.
-          this.#emit({
-            kind: 'task-started',
-            taskId: message.task_id,
-            toolId: message.tool_use_id ?? null,
-            parentTaskId: message.parent_task_id ?? null,
-            description: message.description,
-            subagentType: message.subagent_type ?? null,
-            taskType: message.task_type ?? null,
-            spawnDepth: message.spawn_depth ?? null,
-          });
-        }
-        return;
-
-      case 'stream_event': {
-        const event = message.event;
-        if (event?.type === 'content_block_delta') {
-          const delta = event.delta;
-          if (delta?.type === 'text_delta') {
-            this.#emit({ kind: 'delta', channel: 'text', text: delta.text, lane });
-          } else if (delta?.type === 'thinking_delta') {
-            this.#emit({ kind: 'delta', channel: 'thinking', text: delta.thinking, lane });
-          }
-        }
-        return;
-      }
-
-      case 'assistant': {
-        // Keep the reading the MCP reply cap sizes against current mid-turn,
-        // not only at the start: many tool calls can run in one turn.
-        const u = lane === null ? message.message?.usage : null;
-        if (u && typeof u.input_tokens === 'number') {
-          const used = u.input_tokens + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);
-          if (used > 0) this.context = { ...this.context, used };
-        }
-        for (const block of message.message.content || []) {
-          if (block.type === 'text') {
-            this.#emit({ kind: 'assistant-text', text: block.text, lane, uuid: message.uuid || null });
-          } else if (block.type === 'thinking') {
-            this.#emit({ kind: 'assistant-thinking', text: block.thinking, lane });
-          } else if (block.type === 'tool_use') {
-            this.#emit({ kind: 'tool-use', toolId: block.id, name: block.name, input: block.input, lane });
-          }
-        }
-        return;
-      }
-
-      case 'user': {
-        // Another session's message starts a turn of its own in the CLI.
-        const peer = peerMessageOf(message);
-        if (peer) {
-          if (!this.busy) {
-            this.busy = true;
-            this.#emit({ kind: 'turn-start' });
-          }
-          this.#emit(peer);
-          return;
-        }
-        // Tool results arrive as user-role messages.
-        for (const block of blocksOf(message.message?.content)) {
-          if (block.type === 'text') {
-            const note = parseTaskNotification(block.text);
-            if (note && (note.toolId || note.summary)) this.#emit({ kind: 'task-result', ...note });
-            continue;
-          }
-          if (block.type !== 'tool_result') continue;
-          this.#emit({
-            kind: 'tool-result',
-            toolId: block.tool_use_id,
-            isError: Boolean(block.is_error),
-            text: toolResultText(block.content, { images: true }),
-            lane,
-          });
-        }
-        return;
-      }
-
-      case 'result':
-        this.busy = false;
-        this.#emit({
-          kind: 'turn-end',
-          subtype: message.subtype,
-          // Spent since this chat was opened here; lifetime is the chat's whole total.
-          costUsd: Math.max(0, (message.total_cost_usd || 0) - (this.costBase || 0)),
-          lifetimeCostUsd: message.total_cost_usd,
-          durationMs: message.duration_ms,
-          usage: message.usage,
-          isError: message.is_error,
-          text: message.subtype === 'success' ? undefined : message.result,
-        });
-        return;
-
-      case 'rate_limit_event':
-        // Only a subscription login reports these: how much of a usage window
-        // is used, and when it resets, for the status bar.
-        this.#emit({ kind: 'rate-limit', limit: rateLimitOf(message.rate_limit_info) });
-        return;
-
-      case 'command_lifecycle':
-        // What became of a message sent while Claude worked: queued, then
-        // started (usually read mid-reply, at Claude's next step), completed or cancelled.
-        this.#emit({ kind: 'command-state', uuid: message.command_uuid, state: message.state });
-        return;
-
-      case 'status':
-      case 'tool_progress':
-        return;
-
-      default:
-        return;
-    }
+    const { events, updates } = translate(message, {
+      busy: this.busy,
+      terminalCommands: this.terminalCommands,
+      holdExpiryMs: this.holdExpiryMs,
+      costBase: this.costBase,
+    });
+    const { contextUsed, ...fields } = updates;
+    // Only these fields: sessionId, terminalCommands, busy, backgroundTasks.
+    Object.assign(this, fields);
+    if (contextUsed) this.context = { ...this.context, used: contextUsed };
+    for (const event of events) this.#emit(event);
   }
 
   /** A reply in progress, or subagents and commands still running after it. */
@@ -828,28 +809,15 @@ class Conversation {
 
   send(text, attachments) {
     if (this.disposed) throw new Error('This conversation has been closed.');
-    this.busy = true;
     // The id lets a message still waiting in Claude Code's queue be taken back.
     const uuid = randomUUID();
-    this.#push({
-      type: 'user',
-      uuid,
-      message: { role: 'user', content: buildContent(text, attachments) },
-      parent_tool_use_id: null,
-      // Stamp provenance: this really is keyboard input from the person.
-      origin: { kind: 'human' },
-    });
-    this.#emit({ kind: 'turn-start' });
+    this.#pushUser(buildContent(text, attachments), uuid);
     return uuid;
   }
 
   /** Take a queued message back before it runs. False once it has started. */
-  async cancelQueued(uuid) {
-    try {
-      return Boolean(await this.query?.cancelAsyncMessage?.(uuid));
-    } catch {
-      return false;
-    }
+  cancelQueued(uuid) {
+    return this.#call(async (q) => Boolean(await q.cancelAsyncMessage?.(uuid)), false);
   }
 
   /** The person's answer on a sub-chat card. */
@@ -862,6 +830,10 @@ class Conversation {
     this.proposals.dismissAll();
     for (const [, pending] of this.pendingPermissions) pending.settle({ behavior: 'deny', message });
     this.pendingPermissions.clear();
+    for (const [requestId, pending] of [...this.pendingElicitations]) {
+      pending.settle({ action: 'cancel' });
+      this.#emit({ kind: 'mcp-elicitation-settled', requestId, text: 'Cancelled.' });
+    }
   }
 
   async interrupt() {
@@ -872,6 +844,20 @@ class Conversation {
       /* already stopped */
     }
     this.busy = false;
+  }
+
+  /**
+   * Stop one subagent or background command and leave the chat running. The
+   * CLI then reports the task as stopped through its own events. Returns { ok, error }.
+   */
+  async stopTask(taskId) {
+    if (typeof this.query?.stopTask !== 'function') return { ok: false, error: 'This chat cannot stop a single task.' };
+    try {
+      await this.query.stopTask(taskId);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: errText(err) };
+    }
   }
 
   /** The /context breakdown. 'summary' avoids per-category token-count calls. */
@@ -885,8 +871,21 @@ class Conversation {
       if (typeof window === 'number' && typeof used === 'number') this.context = { window, used };
       return usage;
     } catch (err) {
-      return { error: err?.message || String(err) };
+      return { error: errText(err) };
     }
+  }
+
+  /** The account this chat is signed in with (accountOf), or null when the SDK cannot say. */
+  accountInfo() {
+    return this.#call(async (q) => accountOf(await q.accountInfo()), null);
+  }
+
+  /**
+   * The plan's usage windows (planUsageOf), or null. The SDK marks this call
+   * experimental, so it is feature-detected and any failure reads as unknown.
+   */
+  planUsage() {
+    return this.#call(async (q) => planUsageOf(await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })), null);
   }
 
   /**
@@ -894,13 +893,8 @@ class Conversation {
    * what the connector popup shows. Its config can hold tokens (headers, env,
    * a key in the URL), so only the kind and a bare address leave this process.
    */
-  async mcpServerStatus() {
-    if (!this.query) return [];
-    try {
-      return ((await this.query.mcpServerStatus()) ?? []).filter((s) => s.name !== subChats.SERVER).map(connectorOf);
-    } catch {
-      return [];
-    }
+  mcpServerStatus() {
+    return this.#call(async (q) => ((await q.mcpServerStatus()) ?? []).filter((s) => s.name !== subChats.SERVER).map(connectorOf), []);
   }
 
   /** Connect one MCP server again: after a failure, or once you have signed in to it. */
@@ -910,32 +904,28 @@ class Conversation {
       await this.query.reconnectMcpServer(name);
       return { ok: true };
     } catch (err) {
-      return { ok: false, error: err?.message || String(err) };
+      return { ok: false, error: errText(err) };
+    }
+  }
+
+  /**
+   * Start an MCP server's OAuth sign-in (mcpAuthOf). Undocumented in the SDK
+   * types, so feature-detected. With no redirectUri the CLI listens on
+   * localhost for the browser's redirect itself and reconnects when done.
+   */
+  async mcpAuthenticate(name) {
+    if (!this.query) return { ok: false, error: 'This chat is not attached.' };
+    if (typeof this.query.mcpAuthenticate !== 'function') return { ok: false, unsupported: true, error: 'This Claude Code cannot start a sign-in.' };
+    try {
+      return mcpAuthOf(await this.query.mcpAuthenticate(name));
+    } catch (err) {
+      return { ok: false, error: errText(err) };
     }
   }
 
   /** Slash commands and skills this chat can run, for the composer's / list. */
-  async supportedCommands() {
-    if (!this.query) return [];
-    try {
-      return this.#usableCommands(await this.query.supportedCommands());
-    } catch {
-      return [];
-    }
-  }
-
-  /** Commands as the / list shows them, without those that need a terminal (/exit, /statusline…). */
-  #usableCommands(list) {
-    const terminal = this.terminalCommands || new Set();
-    return (list || [])
-      .filter((c) => c && typeof c.name === 'string' && !terminal.has(c.name))
-      .map((c) => ({
-        name: c.name,
-        description: c.description || '',
-        argumentHint: c.argumentHint || '',
-        aliases: Array.isArray(c.aliases) ? c.aliases : [],
-        builtin: Boolean(c.builtin),
-      }));
+  supportedCommands() {
+    return this.#call(async (q) => usableCommands(await q.supportedCommands(), this.terminalCommands), []);
   }
 
   /**
@@ -947,19 +937,12 @@ class Conversation {
    */
   compact(instructions) {
     if (this.disposed) return false;
-    this.busy = true;
     let steer = 'Keep: the current goal, decisions made and why, open tasks, file paths and names touched, '
       + 'unresolved errors. Condense: finished work to one line each. Drop: raw tool output, file contents '
       + 'and logs that can be read again.';
     const extra = typeof instructions === 'string' ? instructions.trim().slice(0, 2000) : '';
     if (extra) steer += ` Also: ${extra}`;
-    this.#push({
-      type: 'user',
-      message: { role: 'user', content: [{ type: 'text', text: `/compact ${steer}` }] },
-      parent_tool_use_id: null,
-      origin: { kind: 'human' },
-    });
-    this.#emit({ kind: 'turn-start' });
+    this.#pushUser([{ type: 'text', text: `/compact ${steer}` }]);
     return true;
   }
 
@@ -977,7 +960,7 @@ class Conversation {
       }
       return true;
     } catch (err) {
-      this.#emit({ kind: 'notice', level: 'warn', text: `Could not change model or effort: ${err?.message || err}` });
+      this.#emit({ kind: 'notice', level: 'warn', text: `Could not change model or effort: ${errText(err)}` });
       return false;
     }
   }
@@ -991,7 +974,7 @@ class Conversation {
     try {
       return await this.query.rewindFiles(userMessageId, { dryRun });
     } catch (err) {
-      return { canRewind: false, error: err?.message || String(err) };
+      return { canRewind: false, error: errText(err) };
     }
   }
 
@@ -1002,25 +985,20 @@ class Conversation {
       await this.query.toggleMcpServer(name, Boolean(enabled));
       return true;
     } catch (err) {
-      this.#emit({ kind: 'notice', level: 'warn', text: `Could not turn ${name} ${enabled ? 'on' : 'off'}: ${err?.message || err}` });
+      this.#emit({ kind: 'notice', level: 'warn', text: `Could not turn ${name} ${enabled ? 'on' : 'off'}: ${errText(err)}` });
       return false;
     }
   }
 
   /** Models this backend offers, for the picker. */
-  async supportedModels() {
-    if (!this.query) return [];
-    try {
-      return ((await this.query.supportedModels()) || []).map((m) => ({
-        value: m.value,
-        label: m.displayName || m.value,
-        resolved: m.resolvedModel || '',
-        description: m.description || '',
-        efforts: m.supportsEffort ? m.supportedEffortLevels || [] : [],
-      }));
-    } catch {
-      return [];
-    }
+  supportedModels() {
+    return this.#call(async (q) => ((await q.supportedModels()) || []).map((m) => ({
+      value: m.value,
+      label: m.displayName || m.value,
+      resolved: m.resolvedModel || '',
+      description: m.description || '',
+      efforts: m.supportsEffort ? m.supportedEffortLevels || [] : [],
+    })), []);
   }
 
   /** Returns { ok, error }: a refused mode must be reported, not silently kept in the picker. */
@@ -1031,7 +1009,7 @@ class Conversation {
       this.#settleCoveredBy(mode);
       return { ok: true };
     } catch (err) {
-      return { ok: false, error: err?.message || String(err) };
+      return { ok: false, error: errText(err) };
     }
   }
 
@@ -1071,14 +1049,15 @@ function planTextOf(input) {
 
 module.exports = {
   Conversation,
-  subagentModelFor,
-  tierOf,
   defaultModelOf,
+  readSettings,
   UNUSED_TOOLS,
   connectorOf,
-  rateLimitOf,
-  peerMessageOf,
-  peerHoldOf,
+  mcpAuthOf,
+  elicitationOf,
+  elicitationContentOf,
+  accountOf,
+  planUsageOf,
   dialogExpiryMs,
   DEFAULT_HOLD_MS,
 };

@@ -167,6 +167,47 @@ function childrenOf(pid, sinceMs, { run = execFile } = {}) {
   });
 }
 
+/** Whether file names that differ only in letter case name one file: the default on macOS (APFS) and Windows (NTFS). */
+const foldsCase = (platform = PLATFORM) => platform === 'darwin' || platform === 'win32';
+
+/**
+ * The real path of `p`, links followed, or of its nearest folder that exists
+ * joined with the rest. A path that exists but cannot be resolved stays as given.
+ */
+function realPath(p, { realpath = fs.realpathSync.native } = {}) {
+  let at = path.resolve(p);
+  const rest = [];
+  for (;;) {
+    try {
+      return path.join(realpath(at), ...rest);
+    } catch {
+      if (fs.existsSync(at)) return path.join(at, ...rest);
+      const up = path.dirname(at);
+      if (up === at) return path.join(at, ...rest);
+      rest.unshift(path.basename(at));
+      at = up;
+    }
+  }
+}
+
+/** A path as a key two names for one file share: real, and case-folded where the OS ignores case. */
+function pathKey(p, { platform = PLATFORM, realpath } = {}) {
+  const real = realPath(p, { realpath });
+  return foldsCase(platform) ? real.normalize('NFC').toLowerCase() : real;
+}
+
+/** Whether two paths name the same file or folder (`~/.Claude` and `~/.claude` on macOS, say). */
+function samePath(a, b, options) {
+  return pathKey(a, options) === pathKey(b, options);
+}
+
+/** Whether `target` is `root` or inside it, by the same rules as samePath. */
+function isInside(target, root, options) {
+  const t = pathKey(target, options);
+  const r = pathKey(root, options);
+  return t === r || t.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
+}
+
 /** Single-quoted for a POSIX shell, so nothing in it is expanded or run. */
 const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
@@ -227,6 +268,44 @@ function gitBashPath({ env = process.env, exists = fs.existsSync, run = execFile
   return null;
 }
 
+/**
+ * Something Claude Code cannot run without on this computer, as
+ * { reason, remedy }, or null. On Windows it needs Git Bash for its shell
+ * tool; a Git Bash found outside the standard place is put in `env` for it.
+ */
+function setupProblem({ platform = PLATFORM, env = process.env, findGitBash = gitBashPath } = {}) {
+  if (platform !== 'win32') return null;
+  const bash = findGitBash({ env });
+  if (bash) {
+    // Claude Code finds a standard install itself; this covers the rest.
+    env.CLAUDE_CODE_GIT_BASH_PATH ||= bash;
+    return null;
+  }
+  return {
+    reason: 'Claude Code needs Git for Windows, and it was not found.',
+    remedy: 'Install Git for Windows from git-scm.com, or set CLAUDE_CODE_GIT_BASH_PATH to its bash.exe, then restart the app.',
+  };
+}
+
+/**
+ * The `claude` to run for a sign-in. Windows has no `claude` on PATH unless
+ * the CLI was installed separately; the copy bundled with the app, from
+ * `bundled()`, does the same sign-in.
+ */
+function signInExe({ platform = PLATFORM, bundled = () => null } = {}) {
+  return platform === 'win32' ? bundled() || 'claude' : 'claude';
+}
+
+/** A generic password from the login Keychain by its item (service) name, or ''. macOS only. */
+function keychainPassword(service, { platform = PLATFORM, run = execFileSync } = {}) {
+  if (!service || platform !== 'darwin') return '';
+  try {
+    return String(run('security', ['find-generic-password', '-s', service, '-w'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })).trim();
+  } catch {
+    return '';
+  }
+}
+
 module.exports = {
   PLATFORM,
   appDataRoot,
@@ -241,7 +320,15 @@ module.exports = {
   parseChildren,
   childrenOf,
   childrenOfSync,
+  foldsCase,
+  realPath,
+  pathKey,
+  samePath,
+  isInside,
   shQuote,
   openSignInTerminal,
   gitBashPath,
+  setupProblem,
+  signInExe,
+  keychainPassword,
 };
