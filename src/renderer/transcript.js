@@ -92,8 +92,12 @@ function sealStream(laneKey) {
   lane.stream = null;
 }
 
-/** Collapsible card shell shared by tool calls, thinking blocks and subsessions. */
-function makeCard(name, subtitle, { collapsed = true, status = '' } = {}) {
+/**
+ * Collapsible card shell shared by tool calls, thinking blocks and subsessions.
+ * The head is a button, so a control of its own (a subagent's Stop) cannot sit
+ * in it: `actions` adds a slot beside the head for those, as `card.actions`.
+ */
+function makeCard(name, subtitle, { collapsed = true, status = '', actions = false } = {}) {
   const root = node('div', 'card');
   const head = node('button', 'card-head');
   const icon = node('span', 'card-icon', collapsed ? '▸' : '▾');
@@ -108,7 +112,7 @@ function makeCard(name, subtitle, { collapsed = true, status = '' } = {}) {
   const body = node('div', 'card-body');
   body.hidden = collapsed;
 
-  const card = { root, head, body, statusEl, sub, icon, onExpand: null };
+  const card = { root, head, body, statusEl, sub, icon, actions: null, onExpand: null };
   head.addEventListener('click', async () => {
     body.hidden = !body.hidden;
     icon.textContent = body.hidden ? '▸' : '▾';
@@ -118,7 +122,13 @@ function makeCard(name, subtitle, { collapsed = true, status = '' } = {}) {
     }
   });
 
-  root.append(head, body);
+  root.append(head);
+  if (actions) {
+    root.classList.add('has-actions');
+    card.actions = node('div', 'card-actions');
+    root.append(card.actions);
+  }
+  root.append(body);
   return card;
 }
 
@@ -136,13 +146,16 @@ function stepsFor(laneKey) {
   const root = node('div', 'steps');
   const head = node('button', 'steps-head');
   const summary = node('span', 'steps-summary');
+  // "· 2 of 4 agents running", while the group is folded.
+  const tally = node('span', 'agent-tally');
+  tally.hidden = true;
   const caret = node('span', 'steps-caret');
   caret.innerHTML = CARET_SVG;
-  head.append(summary, caret);
+  head.append(summary, tally, caret);
   const body = node('div', 'steps-body');
   root.append(head, body);
 
-  const steps = { root, head, body, summary, items: [] };
+  const steps = { root, head, body, summary, tally, items: [] };
   const setOpen = (open) => {
     root.classList.toggle('open', open);
     body.hidden = !open;

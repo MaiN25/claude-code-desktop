@@ -239,23 +239,39 @@ button.task-row:hover { background: var(--panel-2); }
 .task-row.stopped .glyph, .task-row.failed .glyph { color: var(--warn); }
 .flash { outline: 2px solid var(--accent); outline-offset: 2px; transition: outline-color 1s; }
 
-/* A subagent's card: In progress, then Finished with its findings. */
-.task-card { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 8px 12px; background: var(--panel); }
-.task-card > summary { cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 13px; list-style: none; }
-.task-card > summary::-webkit-details-marker { display: none; }
-.task-name { flex: 1; font-weight: 500; }
-.task-pill { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--panel-2); color: var(--muted); }
-.task-card.running .task-pill { color: var(--accent); }
-.task-card.running .task-pill::before { content: '◌ '; }
-.task-card.done { border-left-color: var(--ok); }
-.task-card.done .task-pill { color: var(--ok); }
-.task-card.done .task-pill::before { content: '✓ '; }
-.task-card.stopped, .task-card.failed { border-left-color: var(--warn); }
-.task-card.stopped .task-pill, .task-card.failed .task-pill { color: var(--warn); }
-.task-body { margin-top: 6px; max-height: 420px; overflow: auto; font-size: 13px; }
-.task-note { display: block; background: none; border: 0; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; padding: 2px 0; text-align: left; }
-.task-note:hover { color: var(--text); text-decoration: underline; }
-.task-note.stopped, .task-note.failed { color: var(--warn); }
+/* A subagent is one row among the steps: a status pill, Stop beside the head
+   (the head is a button and cannot hold one), and its findings when opened. */
+.card.has-actions { display: flex; flex-wrap: wrap; align-items: center; }
+.card.has-actions > .card-head { flex: 1; min-width: 0; width: auto; }
+.card.has-actions > .card-body { flex: 0 0 100%; min-width: 0; }
+.card-actions { display: flex; align-items: center; gap: 6px; padding-right: 11px; }
+.card-actions[hidden] { display: none; }
+.agent-pill { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; padding: 0 7px; border-radius: 999px; background: var(--panel-2); color: var(--muted); line-height: 1.6; }
+.agent-row.running .agent-pill { color: var(--accent); }
+.agent-row.running .agent-pill svg { animation: connector-spin 1.6s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .agent-row.running .agent-pill svg { animation-duration: 4s; } }
+.agent-row.done .agent-pill { color: var(--ok); }
+.agent-row.failed .agent-pill, .agent-row.stopped .agent-pill { color: var(--warn); }
+.agent-findings { font-size: 13px; max-height: 420px; overflow: auto; }
+.agent-transcript { margin-top: 8px; }
+.agent-transcript summary { font-size: 11px; color: var(--faint); cursor: pointer; }
+/* "· 2 of 4 agents running" on a folded group head and the "Worked" head. */
+.agent-tally { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-tally::before { content: "· "; }
+.steps.open > .steps-head > .agent-tally { display: none; }
+.steps:not(.open) > .steps-head:has(> .agent-tally:not([hidden])) > .steps-summary,
+.work-head:has(> .agent-tally:not([hidden])) > .work-detail { flex: 0 1 auto; }
+/* "N agents finished · show" at the end of the chat: goes to their rows. */
+.agents-line { display: flex; align-items: center; gap: 6px; background: none; border: 0; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; padding: 2px 0; text-align: left; }
+.agents-line svg { color: var(--ok); flex: 0 0 auto; }
+.agents-line-show { color: var(--accent); }
+.agents-line:hover .agents-line-show { text-decoration: underline; }
+.agents-line.warn svg { color: var(--warn); }
+/* Older history: a report whose call has no row. */
+.findings-card { border: 1px solid var(--border-soft); border-left: 3px solid var(--ok); border-radius: var(--radius); padding: 7px 11px; background: var(--panel); }
+.findings-card.stopped, .findings-card.failed { border-left-color: var(--warn); }
+.findings-card > summary { cursor: pointer; font-size: 13px; }
+.findings-body { margin-top: 6px; max-height: 420px; overflow: auto; font-size: 13px; }
 .task-done-toggle { margin: 4px 0 0 4px; font-size: 12px; }
 
 /* keyboard shortcuts sheet */
