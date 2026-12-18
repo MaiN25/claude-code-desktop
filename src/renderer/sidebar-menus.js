@@ -27,20 +27,25 @@ async function copyFolderPath(path) {
   }
 }
 
-/** Start a new chat with `dir` as its working folder (same path as the folder picker), composer focused. */
-async function newChatIn(dir) {
-  await newChat({ keepFolder: true });
+/**
+ * Start a new chat with `dir` as its working folder (same path as the folder
+ * picker). The chat switch is made before any await, as in openSession;
+ * newChat focuses the composer. `groupId` files the chat once it has an id.
+ */
+async function newChatIn(dir, { groupId = null } = {}) {
+  const started = newChat({ keepFolder: true });
+  state.newChatGroupId = groupId;
+  let folder = null;
   if (dir && dir !== state.cwd) {
-    await setCwd(dir);
+    folder = setCwd(dir);
     bridge.setPrefs({ lastCwd: dir });
   }
-  dom.input.focus();
+  await Promise.all([started, folder]);
 }
 
-/** New chat in a group: folder of its latest chat (else the current one); filed once the chat has an id. */
-async function newChatInGroup(group) {
-  await newChatIn(Groups.newChatFolder(group, state.sessionsByKey));
-  state.newChatGroupId = group.id;
+/** New chat in a group: folder of its latest chat (else the current one). */
+function newChatInGroup(group) {
+  return newChatIn(Groups.newChatFolder(state.groups, group, state.sessionsByKey), { groupId: group.id });
 }
 
 function projectMenuItems(project) {
@@ -51,8 +56,8 @@ function projectMenuItems(project) {
     },
     { label: 'New group…', action: () => createGroup() },
   ];
-  if (project.id !== '(no folder)') items.unshift({ label: 'New chat in this folder', action: () => newChatIn(project.id) });
-  if (project.id !== '(no folder)') items.push({ label: 'Copy folder path', action: () => copyFolderPath(project.id) });
+  if (project.id !== Groups.NO_FOLDER) items.unshift({ label: 'New chat in this folder', action: () => newChatIn(project.id) });
+  if (project.id !== Groups.NO_FOLDER) items.push({ label: 'Copy folder path', action: () => copyFolderPath(project.id) });
   const targets = groupTargets();
   if (targets.length) {
     items.push('sep', { heading: 'Move these chats to' });

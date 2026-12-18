@@ -210,6 +210,11 @@ function bufferEvent(view, event) {
       linkSubChat(sessionKey(currentProfileId(s), event.sessionId), s.subChatParent);
       s.subChatParent = null;
     }
+    if (!s.activeSessionId && s.newChatGroupId) {
+      const group = groupById(s.newChatGroupId);
+      if (group) addToGroup(group, sessionKey(currentProfileId(s), event.sessionId));
+      s.newChatGroupId = null;
+    }
     s.activeSessionId = event.sessionId;
   }
   // Kept now so an idle chat's countdown knows; the replay sets the same list again.

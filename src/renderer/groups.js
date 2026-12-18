@@ -251,14 +251,14 @@
     return { groups, added, toppedUp };
   }
 
-  /** The working folder for a new chat in a group: its most recent chat's, else null. */
-  function newChatFolder(group, byKey) {
+  /** The working folder for a new chat in a group: its most recent chat's (subgroups included), as its project root, else null. */
+  function newChatFolder(groups, group, byKey) {
     let best = null;
-    for (const key of group.sessions) {
+    for (const key of subtreeKeys(groups, group)) {
       const s = byKey.get(key);
       if (s && s.cwd && (!best || s.lastModified > best.lastModified)) best = s;
     }
-    return best ? best.cwd : null;
+    return best ? Paths.projectRootOf(best.cwd) || best.cwd : null;
   }
 
   return { newChatFolder, byId, childGroups, inSubtree, groupPath, subtreeKeys, groupTargets, normalizeGroups, NO_FOLDER, projectRows, isClaimed, mergeDesktopGroups };

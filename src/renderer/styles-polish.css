@@ -210,6 +210,7 @@
 #statusline .status-key { color: color-mix(in srgb, var(--faint) 70%, transparent); }
 #sl-cwd { font-family: var(--mono); font-size: 11px; cursor: pointer; }
 #sl-cwd:hover { color: var(--text); }
+#sl-cwd:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* The permission mode sits with the model under the composer, where the
    desktop app keeps it, rather than crowding the title bar. */
