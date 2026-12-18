@@ -92,3 +92,37 @@ test('a permission asked with an aborted signal is denied at once', async () => 
   assert.equal(events.length, 0);
   assert.equal(cards.permissions.size, 0);
 });
+
+test('agents, skills, output styles and always-ask go through the SDK controls', async () => {
+  const calls = [];
+  const c = chat({
+    supportedAgents: async () => [{ name: 'Explore', description: 'Finds code', model: 'haiku' }],
+    supportedCommands: async () => [{ name: 'compact', builtin: true, description: '' }, { name: 'mine', description: 'My skill' }],
+    reloadSkills: async () => ({ skills: [{ name: 'mine', description: 'My skill' }, { name: 'help', builtin: true }] }),
+    reloadOutputStyles: async () => ({ available_output_styles: ['default', 'Explanatory'] }),
+    initializationResult: async () => ({ output_style: 'default', available_output_styles: ['default', 'Explanatory'] }),
+    applyFlagSettings: async (s) => calls.push(['flag', s]),
+    setMcpPermissionModeOverride: async (n, m) => (calls.push(['ask', n, m]), { warning: 'unknown server' }),
+    mcpServerStatus: async () => [{ name: 'a', status: 'connected' }],
+  });
+  assert.deepEqual(await c.agentsAndSkills(), {
+    ok: true,
+    agents: [{ name: 'Explore', description: 'Finds code', model: 'haiku' }],
+    skills: [{ name: 'mine', description: 'My skill' }],
+  });
+  assert.deepEqual(await c.reloadSkillsAndStyles(), { ok: true, skills: [{ name: 'mine', description: 'My skill' }], outputStyles: ['default', 'Explanatory'] });
+  assert.deepEqual(await c.outputStyles(), { ok: true, current: 'default', available: ['default', 'Explanatory'] });
+  // A name the chat does not list never reaches the SDK.
+  assert.deepEqual(await c.setOutputStyle('Bogus'), { ok: false, error: 'Unknown output style.' });
+  assert.deepEqual(await c.setOutputStyle('Explanatory'), { ok: true, applied: 'now' });
+  assert.equal((await c.outputStyles()).current, 'Explanatory');
+  assert.deepEqual(await c.setMcpAlwaysAsk('a', true), { ok: true, warning: 'unknown server' });
+  assert.equal((await c.mcpServerStatus())[0].alwaysAsk, true);
+  await c.setMcpAlwaysAsk('a', false);
+  assert.equal((await c.setMcpAlwaysAsk('', true)).ok, false);
+  assert.deepEqual(calls, [['flag', { outputStyle: 'Explanatory' }], ['ask', 'a', 'default'], ['ask', 'a', null]]);
+  const none = chat();
+  for (const r of [await none.agentsAndSkills(), await none.setOutputStyle('x'), await none.setMcpAlwaysAsk('a', true)]) {
+    assert.deepEqual(r, { ok: false, error: 'This chat is not attached.' });
+  }
+});

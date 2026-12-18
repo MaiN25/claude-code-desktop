@@ -198,3 +198,25 @@ test('chat handlers refuse ids, modes and decisions the renderer should not send
     assert.doesNotMatch(r.error, /Unknown provider/, channel);
   }
 });
+
+test('always-ask and output-style channels check their input before the chat sees it', async () => {
+  const seen = [];
+  conversations.set('c3', {
+    setMcpAlwaysAsk: (name, ask) => (seen.push(['ask', name, ask]), { ok: true }),
+    setOutputStyle: (name) => (seen.push(['style', name]), { ok: true, applied: 'now' }),
+  });
+  try {
+    for (const payload of [{}, { name: 7, ask: true }, { name: 'a', ask: 'yes' }, { name: 'a' }]) {
+      assert.equal((await call('conv:mcp-always-ask', { conversationId: 'c3', ...payload })).ok, false);
+    }
+    assert.equal((await call('conv:output-style', { conversationId: 'c3', name: '' })).ok, false);
+    assert.equal((await call('conv:output-style', { conversationId: 'c3', name: 'x'.repeat(300) })).ok, false);
+    assert.equal((await call('conv:output-style', { conversationId: 'c3', name: { a: 1 } })).ok, false);
+    assert.deepEqual(seen, []);
+    assert.deepEqual(await call('conv:mcp-always-ask', { conversationId: 'c3', name: 'a', ask: true }), { ok: true });
+    assert.deepEqual(await call('conv:output-style', { conversationId: 'c3', name: 'Explanatory' }), { ok: true, applied: 'now' });
+    assert.deepEqual(seen, [['ask', 'a', true], ['style', 'Explanatory']]);
+  } finally {
+    conversations.delete('c3');
+  }
+});
