@@ -2,7 +2,7 @@
 /*
  * Sidebar menus: the `⋯` (and right-click) menus of chat, folder and group
  * rows, and the actions only those menus start (summarize, rename, delete a
- * chat, Generate artifact). The rows themselves are drawn in sidebar-rows.js;
+ * chat, Make a shareable page). The rows themselves are drawn in sidebar-rows.js;
  * keeping the menus here keeps each row's markup short.
  */
 
@@ -136,19 +136,19 @@ function sessionMenuItems(session) {
   ];
 }
 
-/* ------------------------------ Generate artifact ------------------------------ */
+/* ------------------------------ Make a shareable page ------------------------------ */
 
 const ARTIFACT_TOOLS = ['Artifact', 'ArtifactComments', 'ArtifactData'];
 
 /**
- * "Generate artifact": the Artifact tools are off in every chat by default
+ * "Make a shareable page": the Artifact tools are off in every chat by default
  * (their definitions alone are 12k+ tokens a request). This turns them on for
  * this chat only, restarting its Claude Code process once so they load, then
  * asks Claude to make the page. The chat keeps them from then on.
  */
 async function generateArtifact(session) {
   const key = sessionKey(session);
-  const what = await askName('Generate artifact', 'A shareable page that summarises this chat', 'Generate');
+  const what = await askName('Make a shareable page', 'A shareable page that summarises this chat', 'Generate');
   if (!what) return;
   const current = state.conversationId && chatKey() === key;
   if (current && state.busy) return addNotice('Wait for the current reply to finish, then try again.');

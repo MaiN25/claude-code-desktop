@@ -142,7 +142,7 @@ framework. Each file adds functions to the shared page scope, and only
 | `sidebar.js` | The chat list: Recent, folder and Groups views, Pinned, search inside chats, collapse and Archived toggles. |
 | `sidebar-rows.js` | What every view draws with: chat rows and their branches, Show more, the `⋯` button, drop targets. |
 | `sidebar-groups.js` | Groups (create, rename, move, delete, file a chat), the Claude Desktop group import, the Groups view. |
-| `sidebar-menus.js` | Chat, folder and group menus and the actions only they start (summarize, rename, delete, Generate artifact). |
+| `sidebar-menus.js` | Chat, folder and group menus and the actions only they start (summarize, rename, delete, Make a shareable page). |
 | `sidebar-tidy.js` | Archive, the stale-chat rules, the Tidy up sheet, `markDone`. |
 | `sidebar-resize.js` | Pane widths and the resizers between panes. |
 | `providers.js` | The Providers sheet and list, provider switch, working folder. |

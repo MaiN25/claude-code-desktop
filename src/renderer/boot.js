@@ -209,7 +209,7 @@ function loadChatState(boot) {
   state.chatModels = boot.chatModels || {};
   state.chatTools = boot.chatTools || {};
   loadSelectSettings(boot);
-  state.permissionMode = boot.permissionMode || 'default';
+  state.permissionMode = boot.permissionMode;
   dom.permissionMode.value = state.permissionMode;
   renderStatusLine();
   state.desktopArchiveSeen = new Set(boot.desktopArchiveSeen || []);
