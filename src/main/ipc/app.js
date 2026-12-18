@@ -25,6 +25,8 @@ function register({ window }) {
   handle('app:bootstrap', () => {
     // A reload while the shortcuts sheet was recording must not leave the menu off.
     menu.setMenuState({ recording: false });
+    // A reload starts with no waiting chats; the old count would linger.
+    platform.setWaitingBadge(window(), 0, { app });
     const prefs = loadPrefs();
     return {
       ok: true,

@@ -46,6 +46,7 @@ adoptShellPath();
 
 const APP_ICON = path.join(__dirname, '..', '..', 'assets', 'claude-icon.png');
 
+const { setWaitingBadge } = require('./platform');
 const procs = require('./procs');
 const toolStore = require('./tool-store');
 const watch = require('./watch');
@@ -150,6 +151,7 @@ function createWindow() {
   mainWindow.on('closed', () => {
     stopConfirmed = false;
     mainWindow = null;
+    setWaitingBadge(null, 0, { app }); // the Dock keeps a badge after its window is gone
   });
 }
 

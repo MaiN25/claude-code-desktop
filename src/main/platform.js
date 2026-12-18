@@ -325,10 +325,16 @@ function circleBitmap(size, [r, g, b]) {
 }
 
 let overlayIcon = null;
+let badgeFailed = false;
 
 /** The Windows taskbar overlay dot (the app's accent colour), made once. */
 function waitingOverlayIcon(nativeImage) {
-  if (!overlayIcon) overlayIcon = nativeImage.createFromBitmap(circleBitmap(16, [0xc9, 0x64, 0x42]), { width: 16, height: 16 });
+  if (!overlayIcon) {
+    const accent = [0xc9, 0x64, 0x42];
+    overlayIcon = nativeImage.createFromBitmap(circleBitmap(16, accent), { width: 16, height: 16 });
+    // High-DPI taskbars use the 32px version.
+    overlayIcon.addRepresentation?.({ scaleFactor: 2, width: 32, height: 32, buffer: circleBitmap(32, accent) });
+  }
   return overlayIcon;
 }
 
@@ -350,8 +356,10 @@ function setWaitingBadge(win, count, { platform = PLATFORM, app, nativeImage } =
     } else {
       app?.setBadgeCount?.(n);
     }
-  } catch {
-    /* a badge is never worth an error */
+  } catch (err) {
+    // A badge is never worth an error; say so once so a broken one is findable.
+    if (!badgeFailed) console.warn('[badge]', err.message);
+    badgeFailed = true;
   }
 }
 
