@@ -23,7 +23,7 @@ const SELECT_SETTINGS = [
     custom: (v) => `${formatTokens(v)} tokens`,
     then: () => maybeNudgeCompact(),
   },
-  { el: dom.subagentSelect, key: 'subagentModel', inState: true, load: (v) => v || 'auto' },
+  { el: dom.subagentSelect, key: 'subagentModel', inState: true, load: (v) => (['haiku', 'sonnet', 'opus'].includes(v) ? v : 'inherit') },
   { el: dom.autoReviewSelect, key: 'autoReview', inState: true, load: (v) => v || 'turn' },
   { el: dom.topicCheckSelect, key: 'topicCheck', inState: true, load: (v) => v || 'on' },
   {

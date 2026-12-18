@@ -34,7 +34,7 @@ class Conversation {
    * @param {string} [opts.resume]   session id to resume
    * @param {(event:object)=>void} opts.emit  sink for normalized UI events
    * @param {number|null} [opts.compactAt]   auto-compact window in tokens; unset keeps Claude Code's
-   * @param {string} [opts.subagentModel]   'sonnet' | 'haiku' | 'inherit'
+   * @param {string} [opts.subagentModel]   'inherit' | 'haiku' | 'sonnet' | 'opus'
    * @param {string[]} [opts.mcpOff]        connectors to switch off before the first turn
    * @param {string[]} [opts.allowTools]    tools from UNUSED_TOOLS this chat turned on, e.g. Artifact
    */
@@ -78,7 +78,7 @@ class Conversation {
     this.chatModel = this.model || defaultModelOf(env, userSettings);
     applyChatEnv(env, {
       compactAt: this.compactAt,
-      subagentModel: subagentModelFor(this.profileId, this.chatModel, this.subagentModel),
+      subagentModel: subagentModelFor(this.profileId, this.subagentModel),
     });
 
     const sdk = await loadSdk();

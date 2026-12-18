@@ -115,7 +115,7 @@ that first. This table is the map.
 | `reply-cap.js` | The token budget for one MCP reply, from how much room the chat has left. |
 | `compress.js` | Shrinks a large reply by its type (JSON, log, search results, line table) instead of cutting it at a character count. |
 | `tool-store.js` | Keeps the full copy of any reply that lost content, in the cache folder. Claude can read it back without a permission card. |
-| `subagent-tier.js` | Picks Haiku or Sonnet for a sub-agent from its task, never above the chat's own model. |
+| `subagent-tier.js` | Maps the *Subagent model* setting (same as chat, or a fixed Haiku/Sonnet/Opus) to a model name for sub-agents that name none. |
 | `subagents.js` | Helper queries with no MCP, no `CLAUDE.md`, few or no tools, a cheap model and no saved session: chat titles, diff review, search ranking, new-topic check. |
 | `review.js` | File excerpts for a diff review, and a cache so the same diff is never reviewed twice. |
 | `task-notes.js` | Parses a background sub-agent's completion note into a card. |
@@ -205,8 +205,8 @@ That is the rule that keeps the renderer testable without a browser.
 7. **Hooks** (`chatHooks` in `chat-options.js`) run inside the CLI's loop:
    - `PostToolUse` on `mcp__*`: compress a large reply (`reply-cap.js`,
      `compress.js`, `tool-store.js`).
-   - `PreToolUse` on `Agent`/`Task`: make sub-agents wait, and pick their
-     model under the *auto* setting (`subagent-tier.js`).
+   - `PreToolUse` on `Agent`/`Task`: make sub-agents wait. Their model
+     comes from the *Subagent model* setting (`subagent-tier.js`) or the call itself.
    - `SubagentStart`: add a short brief asking for a compact report.
 8. **Turn end.** The renderer adds the turn's cost footer and updates
    the sidebar row, spend and context use. A message you queued during the

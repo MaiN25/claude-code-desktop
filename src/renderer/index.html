@@ -99,10 +99,11 @@
               <select id="permission-mode" class="meta-select" title="How tool permissions are handled">
                 <option value="default" title="Every edit and command asks first">Ask each time</option>
                 <option value="acceptEdits" title="File edits go ahead without asking; commands and connectors still ask">Accept edits, ask for the rest</option>
-                <option value="auto" title="Claude Code approves edits, commands and connector calls it judges safe, and asks about the rest">Auto: Claude Code decides</option>
-                <option value="plan" title="Claude plans and reads but changes nothing until you approve the plan">Plan mode</option>
-                <option value="bypassPermissions" title="Nothing asks. Use only in a folder you can afford to lose">Bypass (no prompts)</option>
-              </select>
+                <option value="inherit">Same as chat</option>
+                  <option value="haiku">Haiku</option>
+                  <option value="sonnet">Sonnet</option>
+                  <option value="opus">Opus</option>
+                </select>
               <button id="permission-rules" class="link-btn meta-link" type="button" title="See and change permission rules (allow, ask, deny)">Rules…</button>
             </div>
           </footer>
@@ -209,7 +210,7 @@
                   <option value="">Claude Code setting</option>
                 </select>
               </label>
-              <label class="cost-row" title="Model for subagents Claude starts, when their definition names none. A chat already on that model or cheaper keeps its own.">
+              <label class="cost-row" title="Model for subagents Claude starts that name none of their own. A subagent that names a model keeps it.">
                 <span class="spend-label">Subagent model</span>
                 <select id="subagent-select" class="meta-select">
                   <option value="auto" title="Haiku for lookups and searches, Sonnet for anything that needs judgement">Picked per task</option>

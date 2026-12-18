@@ -36,7 +36,8 @@ const savePrefs = (patch) => store.update((all) => ({ ...all, ...patch }));
 function costPrefs(prefs) {
   return {
     compactAt: 'compactAt' in prefs ? prefs.compactAt : 200_000,
-    subagentModel: prefs.subagentModel || 'auto',
+    // 'inherit' | 'haiku' | 'sonnet' | 'opus'; 'auto' (the old per-task router) and unknown values read as 'inherit'.
+    subagentModel: ['haiku', 'sonnet', 'opus'].includes(prefs.subagentModel) ? prefs.subagentModel : 'inherit',
     advancedTools: Boolean(prefs.advancedTools),
     autoReview: prefs.autoReview || 'turn',
     // 'on' | 'push' (also after a push) | 'off'; older prefs stored true/false.

@@ -14,7 +14,6 @@ const { replyBudget, capReply, DEFAULT_WINDOW } = require('./reply-cap');
 const toolStore = require('./tool-store');
 const procs = require('./procs');
 const { claudeBinary } = require('./cli-binary');
-const { pickTier } = require('./subagent-tier');
 const { readJson } = require('./json-file');
 const subChats = require('./sub-chats');
 
@@ -147,19 +146,12 @@ function capMcpReply(input, chat, emit) {
  * so Claude ended its turn with an answer before their findings came back,
  * and each one woke the chat again as it finished. Made to wait, several
  * started together still run side by side and the answer comes after all.
- * Under 'auto' it also names the model the task needs.
+ * A model the call names is left as it is.
  */
-function pickSubagentModel(input, chat, emit) {
+function waitForSubagent(input, chat) {
   const tool = input?.tool_input || {};
-  const updated = { ...tool };
-  if (chat.subagentsWait && tool.run_in_background !== false) updated.run_in_background = false;
-  const pick = chat.subagentModel === 'auto' ? pickTier(tool, chat.model || chat.chatModel) : null;
-  if (pick) {
-    updated.model = pick.tier;
-    emit({ kind: 'notice', level: 'info', text: `Subagent "${tool.description || 'task'}" runs on ${pick.tier[0].toUpperCase()}${pick.tier.slice(1)}: ${pick.why}.` });
-  }
-  if (updated.run_in_background === tool.run_in_background && updated.model === tool.model) return { continue: true };
-  return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: updated } };
+  if (!chat.subagentsWait || tool.run_in_background === false) return { continue: true };
+  return { continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...tool, run_in_background: false } } };
 }
 
 /**
@@ -169,7 +161,7 @@ function pickSubagentModel(input, chat, emit) {
 function chatHooks(chat, emit) {
   return {
     PostToolUse: [{ matcher: '^mcp__', hooks: [async (input) => capMcpReply(input, chat, emit)] }],
-    PreToolUse: [{ matcher: '^(Task|Agent)$', hooks: [async (input) => pickSubagentModel(input, chat, emit)] }],
+    PreToolUse: [{ matcher: '^(Task|Agent)$', hooks: [async (input) => waitForSubagent(input, chat)] }],
     SubagentStart: [{
       hooks: [async () => ({
         continue: true,
@@ -248,5 +240,6 @@ module.exports = {
   defaultModelOf,
   dialogExpiryMs,
   applyChatEnv,
+  chatHooks,
   queryOptions,
 };

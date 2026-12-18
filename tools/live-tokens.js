@@ -84,7 +84,7 @@ const envVar = (envText, name) => (new RegExp(`(?:^|\\s)${name}=(\\S+)`).exec(en
     check('Compacts at 200k, set from the app', usage?.autocompactSource === 'env' && usage?.autoCompactThreshold < 200000, `${usage?.autocompactSource}, threshold ${usage?.autoCompactThreshold}`);
     const env = envOf(c.pid);
     check('Env: MCP output cap and compact window reach Claude Code', envVar(env, 'MAX_MCP_OUTPUT_TOKENS') === '500000' && envVar(env, 'CLAUDE_CODE_AUTO_COMPACT_WINDOW') === '200000', `MAX_MCP_OUTPUT_TOKENS=${envVar(env, 'MAX_MCP_OUTPUT_TOKENS')}, WINDOW=${envVar(env, 'CLAUDE_CODE_AUTO_COMPACT_WINDOW')}`);
-    check('Haiku chat: subagents keep the chat model', envVar(env, 'CLAUDE_CODE_SUBAGENT_MODEL') === null, `CLAUDE_CODE_SUBAGENT_MODEL=${envVar(env, 'CLAUDE_CODE_SUBAGENT_MODEL')}`);
+    check('Haiku chat on a fixed Sonnet setting: subagents run on Sonnet', envVar(env, 'CLAUDE_CODE_SUBAGENT_MODEL') === 'sonnet', `CLAUDE_CODE_SUBAGENT_MODEL=${envVar(env, 'CLAUDE_CODE_SUBAGENT_MODEL')}`);
 
     // 2. Big JSON reply: compressed, full copy saved, read back with no permission card.
     let t = await c.turn('Call the big_json tool of the ccdtest server exactly once. Its reply will be compressed and will name a saved file with the full reply. Use Grep on that saved file to find the summary of ticket PROJ-1777, then reply with only that summary text.');
@@ -140,7 +140,7 @@ const envVar = (envText, name) => (new RegExp(`(?:^|\\s)${name}=(\\S+)`).exec(en
     await o.start();
     await o.getContextUsage('summary');
     const oenv = envOf(o.pid);
-    check('Opus chat: subagents run on Sonnet', envVar(oenv, 'CLAUDE_CODE_SUBAGENT_MODEL') === 'sonnet', `CLAUDE_CODE_SUBAGENT_MODEL=${envVar(oenv, 'CLAUDE_CODE_SUBAGENT_MODEL')}`);
+    check('Opus chat on a fixed Sonnet setting: subagents run on Sonnet', envVar(oenv, 'CLAUDE_CODE_SUBAGENT_MODEL') === 'sonnet', `CLAUDE_CODE_SUBAGENT_MODEL=${envVar(oenv, 'CLAUDE_CODE_SUBAGENT_MODEL')}`);
     o.dispose();
 
     // 7. Sub-chat: Claude proposes, the card's Start comes back, Claude leaves the work alone.

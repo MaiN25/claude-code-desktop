@@ -106,7 +106,7 @@ const state = {
   chatTools: {},
   /** Auto-compact window in tokens (null: Claude Code's own) and the subagent tier. */
   compactAt: 200000,
-  subagentModel: 'auto',
+  subagentModel: 'inherit',
   /** 'turn': review each turn's file changes when it ends; 'off': only on request. */
   autoReview: 'turn',
   /** Offer a new chat when a message in a long chat starts a new task. */

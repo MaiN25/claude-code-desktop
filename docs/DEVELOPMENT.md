@@ -58,7 +58,7 @@ What is covered:
 
 - Every pure main module: compression, reply cap, archive, chats, links,
   sessions parsing, worktrees, procs, platform, profiles, review, sub-agent
-  tiering, task notes, spend records.
+  model setting, task notes, spend records.
 - The DOM-free renderer modules: `markdown.js`, `groups.js`, `steps.js`,
   `paths.js`, `diff.js`, `spend.js`.
 
