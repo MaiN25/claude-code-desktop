@@ -28,6 +28,55 @@ function initialManageTarget(targets, targetId) {
   return chats && !chats.isDefault && !manageIsLive(chats) ? chats : targets[0];
 }
 
+/** The provider dropdown. */
+function manageTargetPicker(targets) {
+  const pick = node('select', 'input');
+  for (const t of targets) {
+    const o = node('option');
+    o.value = t.id;
+    o.textContent = t.isDefault && t.id !== '~' ? `${t.label} (uses ~/.claude)` : t.label;
+    pick.appendChild(o);
+  }
+  return pick;
+}
+
+/** The Connectors / Plugins buttons; `onPick(id)` runs on a click. */
+function manageTabBar(onPick) {
+  const tabs = node('div', 'segmented');
+  const tabBtn = (id, label) => {
+    const b = node('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.addEventListener('click', () => onPick(id));
+    b.dataset.tab = id;
+    return b;
+  };
+  tabs.append(tabBtn('servers', 'Connectors'), tabBtn('plugins', 'Plugins'));
+  return tabs;
+}
+
+/** The line under the picker: where the provider's setup lives and which folder local scope uses. */
+function manageNoteText(target, cwd) {
+  const bits = [];
+  if (target.isDefault && target.id !== '~') bits.push(`${target.label} uses ~/.claude, so this is your own setup.`);
+  if (manageIsLive(target)) {
+    const parts = [target.live.mcp && 'connectors', target.live.plugins && 'plugins'].filter(Boolean).join(' and ');
+    bits.push(`${target.label} loads ${parts} live from ~/.claude: manage those there. What you add here applies to this provider only.`);
+  }
+  if (cwd) bits.push(`Folder for local and project scope: ${tilde(cwd)}.`);
+  return bits.join(' ');
+}
+
+/** Say how a change went (`result` from main), with notes from chats that could not take it. */
+function manageReport(say, result, done) {
+  if (!result.ok) return say(result.remedy ? `${result.error} ${result.remedy}` : result.error, true);
+  const bits = [done];
+  if (result.refreshed) bits.push(`Updated ${plural(result.refreshed, 'open chat')}.`);
+  for (const n of result.notes || []) bits.push(n);
+  say(bits.join(' '));
+  refreshConnectors();
+}
+
 /** Open the sheet, on `targetId` or the open chat's provider. */
 async function openManageConfig(targetId) {
   const data = await bridge.configTargets();
@@ -42,26 +91,11 @@ async function openManageConfig(targetId) {
   sub.textContent = 'Changes are made by Claude Code itself and kept in its config. Chats that are open pick them up where they can.';
 
   const top = node('div', 'manage-top');
-  const pick = node('select', 'input');
-  for (const t of targets) {
-    const o = node('option');
-    o.value = t.id;
-    o.textContent = t.isDefault && t.id !== '~' ? `${t.label} (uses ~/.claude)` : t.label;
-    pick.appendChild(o);
-  }
-  const tabs = node('div', 'segmented');
-  const tabBtn = (id, label) => {
-    const b = node('button');
-    b.type = 'button';
-    b.textContent = label;
-    b.addEventListener('click', () => {
-      tab = id;
-      draw();
-    });
-    b.dataset.tab = id;
-    return b;
-  };
-  tabs.append(tabBtn('servers', 'Connectors'), tabBtn('plugins', 'Plugins'));
+  const pick = manageTargetPicker(targets);
+  const tabs = manageTabBar((id) => {
+    tab = id;
+    draw();
+  });
   top.append(pick, tabs);
   const note = node('div', 'manage-note small');
   const body = node('div', 'manage-body');
@@ -80,14 +114,7 @@ async function openManageConfig(targetId) {
     say,
     ask: (payload) => ({ profileId: ctx.target.id, cwd, ...payload }),
     /** Say how a change went, with notes from chats that could not take it. */
-    report: (result, done) => {
-      if (!result.ok) return say(result.remedy ? `${result.error} ${result.remedy}` : result.error, true);
-      const bits = [done];
-      if (result.refreshed) bits.push(`Updated ${plural(result.refreshed, 'open chat')}.`);
-      for (const n of result.notes || []) bits.push(n);
-      say(bits.join(' '));
-      refreshConnectors();
-    },
+    report: (result, done) => manageReport(say, result, done),
   };
   pick.value = ctx.target.id;
   pick.addEventListener('change', () => {
@@ -96,26 +123,16 @@ async function openManageConfig(targetId) {
   });
 
   function drawNote() {
-    note.innerHTML = '';
-    const target = ctx.target;
-    const bits = [];
-    if (target.isDefault && target.id !== '~') bits.push(`${target.label} uses ~/.claude, so this is your own setup.`);
-    if (manageIsLive(target)) {
-      const parts = [target.live.mcp && 'connectors', target.live.plugins && 'plugins'].filter(Boolean).join(' and ');
-      bits.push(`${target.label} loads ${parts} live from ~/.claude: manage those there. What you add here applies to this provider only.`);
-    }
-    if (cwd) bits.push(`Folder for local and project scope: ${tilde(cwd)}.`);
-    note.textContent = bits.join(' ');
-    if (manageIsLive(target)) {
-      const go = node('button', 'link-btn');
-      go.textContent = 'Manage ~/.claude';
-      go.addEventListener('click', () => {
-        ctx.target = targets[0];
-        pick.value = ctx.target.id;
-        draw();
-      });
-      note.append(' ', go);
-    }
+    note.textContent = manageNoteText(ctx.target, cwd);
+    if (!manageIsLive(ctx.target)) return;
+    const go = node('button', 'link-btn');
+    go.textContent = 'Manage ~/.claude';
+    go.addEventListener('click', () => {
+      ctx.target = targets[0];
+      pick.value = ctx.target.id;
+      draw();
+    });
+    note.append(' ', go);
   }
 
   function draw() {
