@@ -136,7 +136,7 @@ framework. Each file adds functions to the shared page scope, and only
 | `transcript-turns.js` | Turn groups folding into the "Worked" row, the turn footer, fold/unfold all, rendering stored turns. |
 | `transcript-branch.js` | Queued messages; Edit, Rewind and Branch from here. |
 | `transcript-tools.js` | Tool use and result cards, the diff view, reviews. |
-| `transcript-agents.js` | Sub-agent lanes (subsessions, orphan cards) and sub-agent task cards: not-final marker, stop, outcome. |
+| `transcript-agents.js` | Sub-agent lanes (subsessions, orphan cards) and sub-agent rows. A subagent the main chat starts is its Agent call's card among the steps, in launch order: a status pill, Stop in the card's actions slot (`makeCard({ actions: true })`), findings first when opened, its transcript behind its own toggle. Folded group heads and the "Worked" head carry a tally (`Steps.agentTally`). A report that lands after its row's group closed adds to one "N agents finished · show" line at the end of the chat, decided by event order only so live, parked-chat replay and saved history match; a report with no row (after compaction) gets a findings card. Also the not-final marker. |
 | `transcript-cards.js` | Question, plan and permission cards, notices and known-error banners, nudges, compaction cards. |
 | `transcript-connectors.js` | Connector requests (elicitation) and held peer messages. |
 | `dialogs.js` | Prompt and confirm dialogs (Electron has no `window.prompt`), floating menus, and `openSheet`, the titled sheet every full-window dialog is built on. |

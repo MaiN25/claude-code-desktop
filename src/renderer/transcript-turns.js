@@ -64,8 +64,8 @@ function finishTurnGroup(laneKey, durationMs) {
 
 /**
  * The rows of a finished turn that fold away: everything after its anchor up
- * to the answer, less the outline, task cards, footers, open permission cards
- * and your own messages.
+ * to the answer, less the outline, "N agents finished" lines and findings
+ * cards, footers, open permission cards and your own messages.
  */
 function turnWorkToFold(lane) {
   const work = [];
@@ -95,8 +95,11 @@ function foldTurnWork(fold, items, durationMs) {
   label.textContent = took ? `Worked for ${took}` : 'Worked';
   const detail = node('span', 'work-detail');
   detail.textContent = tools ? summarizeSteps(items) : `${fold.length} steps`;
+  // "· 4 agents done": its subagents, kept current as late ones finish.
+  const tally = node('span', 'agent-tally');
+  tally.hidden = true;
   const caret = node('span', 'steps-caret', CARET_SVG);
-  head.append(label, detail, caret);
+  head.append(label, detail, tally, caret);
   const body = node('div', 'work-body');
   body.hidden = true;
   head.setAttribute('aria-expanded', 'false');
@@ -109,6 +112,7 @@ function foldTurnWork(fold, items, durationMs) {
   body.append(...fold);
   box.append(head, body);
   turn.appendChild(box);
+  showAgentTally(tally, box);
 }
 
 /** Fold or unfold every step group, turn and card in the transcript. */

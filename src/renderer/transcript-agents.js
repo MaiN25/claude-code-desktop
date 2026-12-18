@@ -1,8 +1,9 @@
 'use strict';
 /*
  * Subagents: a subsession nested in the card of the call that spawned it,
- * loaded when opened, and a task card in view per subagent with its Stop
- * button, its outcome and its findings. Split from transcript.js.
+ * loaded when opened. A subagent the main chat starts is one row among the
+ * steps, in launch order: its status, its Stop button, then its findings and
+ * its transcript when opened. Split from transcript.js.
  */
 
 /* ---------------------------- subsessions ---------------------------- */
@@ -47,10 +48,19 @@ function hostSubsession(key, card, { badge, laneKey = MAIN_LANE, agentId = null 
   tag.textContent = badge;
   card.head.insertBefore(tag, card.statusEl);
   const laneContainer = node('div', 'lane');
-  card.body.appendChild(laneContainer);
   const host = { card, laneKey, laneContainer, agentId: agentId || null, loaded: false };
   state.subsessions.set(key, host);
-  card.onExpand = () => loadSubsession(key);
+  if (card.transcript) {
+    // An agent row: findings first, the transcript behind its own toggle.
+    card.transcript.hidden = false;
+    card.transcript.appendChild(laneContainer);
+    card.transcript.addEventListener('toggle', () => {
+      if (card.transcript.open) loadSubsession(key);
+    });
+  } else {
+    card.body.appendChild(laneContainer);
+    card.onExpand = () => loadSubsession(key);
+  }
   return host;
 }
 
@@ -153,11 +163,13 @@ const notFinalText = (n) => `Not final: ${n} subagent${n === 1 ? ' is' : 's are'
 /**
  * An answer written while subagents still work in the background reads as
  * final when it is not. Say so under it, and say again when they are done.
+ * One such line: a later turn's moves it down rather than adding another.
  */
 function markIfNotFinal() {
   const n = runningAgents().length;
   if (!n || state.replaying) return;
-  const card = node('div', 'notice warn');
+  if (state.notFinalMarker?.isConnected) state.notFinalMarker.closest('.turn')?.remove();
+  const card = node('div', 'notice warn agents-pending');
   card.textContent = notFinalText(n);
   appendTurn(MAIN_LANE, card);
   state.notFinalMarker = card;
@@ -172,49 +184,72 @@ function updateNotFinalMarker() {
     return;
   }
   card.classList.remove('warn');
-  card.textContent = 'All subagents have reported back; their findings are in the replies below.';
+  card.textContent = 'All subagents have reported back.';
   state.notFinalMarker = null;
 }
 
+const AGENT_STATUSES = ['running', 'done', 'failed', 'stopped'];
+const AGENT_ICONS = { running: 'refresh', done: 'check', failed: 'alert', stopped: 'stop' };
+
 /**
- * One card per subagent, in view (not folded into the steps): its name and
- * "In progress" when it launches, flipped to Finished, Stopped or Failed when
- * it reports, with its findings inside.
+ * Fill an Agent call's card as its row: findings first (what it was asked,
+ * until it reports), its transcript behind its own toggle once known, and
+ * the raw input folded away. The pill and Stop come with `trackTask`.
  */
-function addTaskCard(toolId, input) {
-  sealStream(MAIN_LANE);
-  const box = node('details', 'task-card running');
-  box.dataset.toolId = toolId;
-  const head = node('summary');
-  const name = node('span', 'task-name');
-  name.textContent = input?.description || 'Subagent';
-  const pill = node('span', 'task-pill');
-  pill.textContent = 'In progress';
-  head.append(name, pill);
-  let stop = null;
-  let stopError = null;
-  // Replayed history has no live task to stop.
-  if (!state.replaying) {
-    stopError = node('span', 'task-stop-error');
-    stopError.hidden = true;
-    stop = node('button', 'task-stop');
-    stop.type = 'button';
-    stop.textContent = 'Stop';
-    stop.title = 'Stop this subagent; the chat keeps going';
-    stop.addEventListener('click', (e) => {
-      // Inside <summary>: do not fold the card.
-      e.preventDefault();
-      e.stopPropagation();
-      stopSubagent(toolId);
-    });
-    head.append(stopError, stop);
-  }
-  const body = node('div', 'task-body md');
+function fillAgentRow(card, name, input) {
+  card.root.classList.add('agent-row');
+  card.statusEl.classList.add('agent-pill');
+  const findings = node('div', 'agent-findings md');
   const prompt = String(input?.prompt || '');
-  body.innerHTML = `<p class="muted">Working on: ${escapeHtml(prompt.slice(0, 300))}${prompt.length > 300 ? '…' : ''}</p>`;
-  box.append(head, body);
-  appendTurn(MAIN_LANE, box).classList.add('task-card-row');
-  state.taskCards.set(toolId, { box, pill, body, name: name.textContent, stop, stopError });
+  findings.innerHTML = `<p class="muted">Working on: ${escapeHtml(prompt.slice(0, 300))}${prompt.length > 300 ? '…' : ''}</p>`;
+  // Hosted by hostSubsession when the subagent is known; fetched when opened.
+  const transcript = node('details', 'agent-transcript');
+  transcript.hidden = true;
+  const sum = node('summary');
+  sum.textContent = 'Subagent transcript';
+  transcript.appendChild(sum);
+  const raw = node('details', 'raw-input');
+  const rawSum = node('summary');
+  rawSum.textContent = `${name} input`;
+  raw.append(rawSum, toolInputPre(input));
+  card.body.append(findings, transcript, raw);
+  card.findings = findings;
+  card.transcript = transcript;
+}
+
+/** A subagent's row as the one place it shows: its pill, its Stop, its findings. */
+function addAgentRow(toolId, card, input) {
+  state.taskCards.set(toolId, { card, box: card.root, pill: card.statusEl, body: card.findings, name: input?.description || 'Subagent' });
+  showAgentStatus(toolId, 'running');
+}
+
+/** The row's pill, classes, Stop and the tallies of the groups it sits in. */
+function showAgentStatus(toolId, status) {
+  const entry = state.taskCards.get(toolId);
+  if (!entry) return;
+  const { card } = entry;
+  card.root.classList.remove(...AGENT_STATUSES);
+  card.root.classList.add(status);
+  card.root.dataset.status = status;
+  card.statusEl.textContent = '';
+  card.statusEl.append(icon(AGENT_ICONS[status] || 'check', { size: 12 }), document.createTextNode(status));
+  showTaskStop(toolId);
+  refreshAgentTallies(card.root);
+}
+
+/** "2 of 4 agents running" on the folded heads around a row. */
+function refreshAgentTallies(el) {
+  for (let box = el.parentElement; box; box = box.parentElement) {
+    if (box.classList.contains('steps')) showAgentTally(box.querySelector(':scope > .steps-head > .agent-tally'), box);
+    else if (box.classList.contains('work')) showAgentTally(box.querySelector(':scope > .work-head > .agent-tally'), box);
+  }
+}
+
+function showAgentTally(span, box) {
+  if (!span) return;
+  const text = agentTally([...box.querySelectorAll('.agent-row')].map((r) => r.dataset.status));
+  span.textContent = text;
+  span.hidden = !text;
 }
 
 /** The CLI's task id for a subagent call: from its task_started frame, else the one live task by that name. */
@@ -224,20 +259,26 @@ function subagentTaskId(task) {
   return live.length === 1 ? live[0].taskId : null;
 }
 
-/** The card's Stop button and error, from the task's stopping state. */
+/** The row's Stop button and error, from the task's stopping state. Only a live, running one has them. */
 function showTaskStop(toolId) {
-  const card = state.taskCards.get(toolId);
+  const box = state.taskCards.get(toolId)?.card.actions;
   const task = state.tasks.get(toolId);
-  if (!card?.stop || !task) return;
-  card.stop.disabled = Boolean(task.stopping);
-  card.stop.textContent = task.stopping ? 'Stopping…' : 'Stop';
-  card.stopError.textContent = task.stopError || '';
-  card.stopError.hidden = !task.stopError;
+  if (!box) return;
+  box.innerHTML = '';
+  box.hidden = !(task?.live && task.status === 'running');
+  if (box.hidden) return;
+  if (task.stopError) {
+    const err = node('span', 'task-stop-error');
+    err.textContent = 'Could not stop it';
+    err.title = task.stopError;
+    box.appendChild(err);
+  }
+  box.appendChild(stopButton({ stopping: task.stopping, error: task.stopError, onStop: () => stopSubagent(toolId) }));
 }
 
 /**
  * Stop one subagent and leave the chat running. It reads Stopping… until the
- * task's own events settle it as stopped; a failure shows on its card and row.
+ * task's own events settle it as stopped; a failure shows on its row.
  */
 async function stopSubagent(toolId) {
   const task = state.tasks.get(toolId);
@@ -266,64 +307,103 @@ async function stopSubagent(toolId) {
   renderBackgroundTasks();
 }
 
-const TASK_LABELS = { done: 'Finished', stopped: 'Stopped', failed: 'Failed', running: 'In progress' };
-
-/** Flip a subagent's card to its outcome, with its findings. */
+/** Flip a subagent's row to its outcome, with its findings. Null when it has no row. */
 function settleTaskCard(toolId, status, result) {
-  const card = state.taskCards.get(toolId);
-  if (!card) return null;
-  card.box.className = `task-card ${status}`;
-  card.pill.textContent = TASK_LABELS[status] || status;
-  if (status !== 'running') {
-    card.stop?.remove();
-    card.stopError?.remove();
-  }
-  if (result) {
-    card.body.innerHTML = renderMarkdown(result);
-    card.box.open = true;
-  } else if (status !== 'done') {
-    card.body.innerHTML = '<p>It returned no findings. Ask Claude to run it again if you need them.</p>';
-    card.box.open = true;
-  }
-  return card;
+  const entry = state.taskCards.get(toolId);
+  if (!entry) return null;
+  showAgentStatus(toolId, status);
+  if (result) entry.body.innerHTML = renderMarkdown(result);
+  else if (status !== 'done') entry.body.innerHTML = '<p>It returned no findings. Ask Claude to run it again if you need them.</p>';
+  return entry;
 }
 
-/** The card for a notice that names an agent but not its call. */
-const taskCardByName = (name) => [...state.taskCards.entries()].find(([, c]) => c.name === name)?.[0] || null;
+/** The row for a notice that names an agent but not its call: a running one first. */
+function taskCardByName(name) {
+  const named = [...state.taskCards.entries()].filter(([, c]) => c.name === name);
+  return (named.find(([id]) => state.tasks.get(id)?.status === 'running') || named[0])?.[0] || null;
+}
+
+/** True when a row sits in the step group still being added to, where it is in view anyway. */
+function inOpenGroup(el) {
+  const steps = state.lanes.get(MAIN_LANE)?.steps;
+  return Boolean(steps?.body.contains(el));
+}
 
 /**
- * A background subagent's report arrives later, as a message Claude Code
- * adds to the chat. Its card flips in place; a one-line note here says so
- * and goes to it, since the card may be far above.
+ * A subagent finished after its group closed, maybe far above. Its row
+ * changed in place; one line at the end of the chat says so and goes there.
+ * A line that is still the last thing is counted up rather than repeated.
+ * Only the order of events decides, so live, a parked chat's replay and
+ * saved history all draw the same lines.
+ */
+function noteAgentFinished(toolId) {
+  let line = lastAgentsLine();
+  if (!line) {
+    line = node('button', 'agents-line');
+    line.type = 'button';
+    line.dataset.ids = '';
+    line.addEventListener('click', () => revealTasks(line.dataset.ids.split(' ').filter(Boolean)));
+    appendTurn(MAIN_LANE, line).classList.add('task-card-row');
+  }
+  const ids = line.dataset.ids.split(' ').filter(Boolean);
+  if (!ids.includes(toolId)) ids.push(toolId);
+  line.dataset.ids = ids.join(' ');
+  const statuses = ids.map((id) => state.tasks.get(id)?.status);
+  line.classList.toggle('warn', statuses.some((s) => s === 'failed' || s === 'stopped'));
+  const text = node('span', 'agents-line-text');
+  text.textContent = `${ids.length} agent${ids.length === 1 ? '' : 's'} finished`;
+  const show = node('span', 'agents-line-show');
+  show.textContent = 'show';
+  line.replaceChildren(icon('check', { size: 13 }), text, document.createTextNode(' · '), show);
+}
+
+/**
+ * The chat's last "N agents finished" line, if nothing has come after it.
+ * Turn footers, review cards and the not-final notice are drawn only live,
+ * so they are looked past: saved history must count the same.
+ */
+function lastAgentsLine() {
+  for (let n = dom.messages.lastElementChild; n; n = n.previousElementSibling) {
+    if (!n.classList.contains('turn')) continue;
+    const child = n.firstElementChild;
+    if (child?.classList.contains('agents-line')) return child;
+    if (child?.matches('.turn-foot, .auto-review, .agents-pending')) continue;
+    return null;
+  }
+  return null;
+}
+
+/**
+ * A background subagent's report, which arrives later as a message Claude
+ * Code adds to the chat. Its row flips in place; a report whose call has no
+ * row (not on screen, as after compaction) shows its findings here instead.
  */
 function addTaskResult({ toolId, status, summary, result }) {
   const named = /"([^"]+)"/.exec(summary || '')?.[1];
   const id = (toolId && state.taskCards.has(toolId) && toolId) || (named && taskCardByName(named)) || toolId;
   const outcome = result || status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped';
-  const card = settleTaskCard(id, outcome, result);
   finishTask(id, outcome, { description: named });
-  const old = id ? state.toolIndex.get(id)?.card : null;
-  if (old) old.statusEl.textContent = TASK_LABELS[outcome].toLowerCase();
-  const note = node('button', `task-note ${outcome}`);
-  note.textContent = `${card?.name || named || 'A subagent'}: ${TASK_LABELS[outcome].toLowerCase()}${result ? '. Findings are in its card' : ', with no findings'} ↑`;
-  note.addEventListener('click', () => revealTask(id));
-  appendTurn(MAIN_LANE, note).classList.add('task-card-row');
-  // No card at all (older history): show the findings right here.
-  if (!card && result) {
-    const box = node('details', 'task-card done');
-    box.open = true;
-    const head = node('summary');
-    head.textContent = `Findings: ${named || summary || 'a subagent'}`;
-    const body = node('div', 'task-body md');
-    body.innerHTML = renderMarkdown(result);
-    box.append(head, body);
-    appendTurn(MAIN_LANE, box).classList.add('task-card-row');
-  }
+  const entry = settleTaskCard(id, outcome, result);
+  if (!entry) addFindingsCard(named || summary || 'a subagent', outcome, result);
+  else if (!inOpenGroup(entry.card.root)) noteAgentFinished(id);
   updateNotFinalMarker();
 }
 
-/** A subagent call starts: list it as running. */
-function trackTask(toolId, input) {
+/** Older history: a report whose call has no row, shown where it arrives. */
+function addFindingsCard(name, outcome, result) {
+  sealStream(MAIN_LANE);
+  const box = node('details', `findings-card ${outcome}`);
+  box.open = true;
+  const head = node('summary');
+  head.textContent = `Findings: ${name}`;
+  const body = node('div', 'findings-body md');
+  body.innerHTML = result ? renderMarkdown(result) : `<p>It ${outcome === 'done' ? 'finished' : outcome}, with no findings.</p>`;
+  box.append(head, body);
+  appendTurn(MAIN_LANE, box).classList.add('task-card-row');
+}
+
+/** A subagent call starts: list it as running, its card now its row. */
+function trackTask(toolId, input, card) {
   if (!toolId) return;
   state.tasks.set(toolId, {
     toolId,
@@ -334,7 +414,7 @@ function trackTask(toolId, input) {
     // Live: timed since now. Replayed history has no start time worth showing.
     live: !state.replaying,
   });
-  addTaskCard(toolId, input);
+  if (card) addAgentRow(toolId, card, input);
   renderBackgroundTasks();
 }
 
@@ -350,17 +430,26 @@ function finishTask(toolId, status, { description } = {}) {
   renderBackgroundTasks();
 }
 
-/** Scroll to a subagent's findings, or its card, and open them. */
+/** Go to a subagent's row: open the folds around it, open it, and flash it. */
 function revealTask(toolId) {
-  const findings = state.taskCards.get(toolId)?.box || null;
-  const target = findings || state.toolIndex.get(toolId)?.card?.root;
-  if (!target) return;
-  // Open any folded "Worked" box it sits in, then the card itself.
-  for (let el = target.parentElement; el; el = el.parentElement) {
-    if (el.classList?.contains('work-body') || el.classList?.contains('steps-body')) el.hidden = false;
+  revealTasks([toolId]);
+}
+
+function revealTasks(ids) {
+  const cards = ids.map((id) => state.taskCards.get(id)?.card || state.toolIndex.get(id)?.card).filter((c) => c?.root.isConnected);
+  if (!cards.length) return;
+  for (const card of cards) {
+    // Open any folded "Worked" box or step group it sits in, then the row itself.
+    for (let el = card.root.parentElement; el; el = el.parentElement) {
+      if (!el.classList?.contains('work-body') && !el.classList?.contains('steps-body')) continue;
+      el.hidden = false;
+      el.parentElement.classList.add('open');
+      el.parentElement.querySelector(':scope > .work-head, :scope > .steps-head')?.setAttribute('aria-expanded', 'true');
+    }
+    card.body.hidden = false;
+    card.icon.textContent = '▾';
+    card.root.classList.add('flash');
+    setTimeout(() => card.root.classList.remove('flash'), 1500);
   }
-  if (findings) findings.open = true;
-  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  target.classList.add('flash');
-  setTimeout(() => target.classList.remove('flash'), 1500);
+  cards[0].root.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }

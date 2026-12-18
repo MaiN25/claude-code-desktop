@@ -11,7 +11,8 @@ const isPush = (name, input) => (name === 'Bash' && /\bgit\s+push\b/.test(String
 function addToolUse(toolId, name, input, laneKey) {
   const main = (laneKey || MAIN_LANE) === MAIN_LANE;
   if (!state.replaying && main && isPush(name, input)) state.pendingPush = toolId;
-  if (isSubagentTool(name) && main) trackTask(toolId, input);
+  // A subagent the main chat starts is one row among the steps: no other card.
+  const agent = isSubagentTool(name) && main && Boolean(toolId);
   sealStream(laneKey);
   const lane = laneFor(laneKey);
   // The row reads as a verb — "Ran", "Read", "Reply in thread" — with the
@@ -20,8 +21,10 @@ function addToolUse(toolId, name, input, laneKey) {
   // File edits open on their diff: red and green lines are what you want to
   // check, not two JSON strings. Everything else keeps its raw input.
   const edits = Diff.editsOf(name, input);
-  const card = makeCard(toolVerb(name), summarizeTool(name, input), { status: 'running…', collapsed: !edits });
-  if (edits) {
+  const card = makeCard(toolVerb(name), summarizeTool(name, input), { status: 'running…', collapsed: !edits, actions: agent });
+  if (agent) {
+    fillAgentRow(card, name, input);
+  } else if (edits) {
     fillEditCard(card, name, input, edits);
   } else {
     const inputLabel = node('div', 'label');
@@ -32,6 +35,7 @@ function addToolUse(toolId, name, input, laneKey) {
   addStep(laneKey, card.root, name, input);
   lane.toolCards.set(toolId, card);
   state.toolIndex.set(toolId, { card, laneKey: lane.key });
+  if (agent) trackTask(toolId, input, card);
 
   // Writes are the session's outputs.
   if (/^(Write|Edit|NotebookEdit)$/.test(name)) {
@@ -226,13 +230,17 @@ function addToolResult(toolId, text, isError, laneKey) {
   }
 
   // A subagent run in the background answers "launched" first; its findings come later.
-  if (state.tasks.has(toolId)) {
+  if (state.taskCards.has(toolId)) {
     if (/Async agent launched|running in the background/i.test(body)) {
-      card.statusEl.textContent = 'running in the background';
+      card.statusEl.title = 'Running in the background';
       return;
     }
-    finishTask(toolId, isError ? 'failed' : 'done');
-    settleTaskCard(toolId, isError ? 'failed' : 'done', body);
+    const outcome = isError ? 'failed' : 'done';
+    finishTask(toolId, outcome);
+    const entry = settleTaskCard(toolId, outcome, body);
+    if (!inOpenGroup(entry.card.root)) noteAgentFinished(toolId);
+    autoScroll();
+    return;
   }
   card.statusEl.textContent = isError ? 'error' : 'done';
   card.statusEl.classList.add(isError ? 'bad' : 'ok');
