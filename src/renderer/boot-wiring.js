@@ -52,6 +52,13 @@ const SELECT_SETTINGS = [
   },
   { el: dom.subagentUseSelect, key: 'subagentUse' },
   {
+    el: document.getElementById('auto-titles-select'),
+    key: 'autoTitles',
+    load: (v) => v !== false,
+    write: (v) => (v ? 'on' : 'off'),
+    read: (s) => s === 'on',
+  },
+  {
     el: document.getElementById('keep-idle-select'),
     key: 'keepIdle',
     inState: true,

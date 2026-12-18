@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import zlib from 'node:zlib';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { makeScratch, finishRun, finishOnSignal } from './smoke-cleanup.mjs';
 
@@ -215,6 +216,44 @@ try {
     const foot = await ev('return document.querySelector("#messages .turn-foot")?.textContent || ""');
     if (!foot.includes('$')) throw new Error('no cost footer');
     return foot.trim();
+  });
+
+  await step('A new chat gets a title after its first reply, the sidebar shows it, and its Claude Code session has the same name', async () => {
+    const key = await ev('return (state.activeProfileId || state.profileId) + ":" + state.activeSessionId');
+    const sessionId = key.slice(key.indexOf(':') + 1);
+    const control = await ev(`return document.getElementById('auto-titles-select')?.value || null`);
+    if (control !== 'on') throw new Error(`Automatic chat names control shows ${control}`);
+    // The sidebar row, once the automatic name lands (written after the turn ends).
+    const rowTitle = () => ev(`return document.querySelector('#sidebar .session-item[data-session-key="${key}"] .session-title')?.textContent || null`);
+    const sidebar = await until(`(() => { const s = state.sessionsByKey.get(${JSON.stringify(key)}); return s && s.titleSource !== 'prompt' && s.title; })()`, { timeout: 60_000 });
+    // The CLI's live-session record, read only: <config>/sessions/<pid>.json for one of the app's own CLI processes.
+    const config = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+    const liveRecord = () => {
+      const pids = JSON.parse(fs.existsSync(path.join(dataDir, 'children.json')) ? fs.readFileSync(path.join(dataDir, 'children.json'), 'utf8') : '[]').map((c) => c.pid);
+      for (const pid of pids) {
+        try {
+          const rec = JSON.parse(fs.readFileSync(path.join(config, 'sessions', `${pid}.json`), 'utf8'));
+          if (rec.sessionId === sessionId) return rec;
+        } catch {}
+      }
+      return null;
+    };
+    let rec = liveRecord();
+    for (let i = 0; i < 20 && rec?.name !== sidebar; i += 1) {
+      await sleep(250);
+      rec = liveRecord();
+    }
+    if (!rec) throw new Error('no live-session record for the chat\'s CLI');
+    if (rec.name !== sidebar) throw new Error(`sidebar "${sidebar}", Claude Code "${rec.name}" (${rec.nameSource})`);
+    // Claude Code may title the session itself a little later: ours must stay.
+    await sleep(5000);
+    rec = liveRecord();
+    const row = await rowTitle();
+    const now = await ev(`return state.sessionsByKey.get(${JSON.stringify(key)})?.title`);
+    if (rec?.name !== sidebar || now !== sidebar || (row && row !== sidebar)) {
+      throw new Error(`after 5 s: sidebar "${now}", row "${row}", Claude Code "${rec?.name}" (${rec?.nameSource}), named "${sidebar}"`);
+    }
+    return `"${sidebar}" in the sidebar and in Claude Code (${rec.nameSource}), still after 5 s`;
   });
 
   await step('A file edit asks for permission, shows a diff, folds the turn', async () => {

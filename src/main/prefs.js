@@ -58,6 +58,8 @@ const PREF_SCHEMA = {
   // null leaves the model and effort to Claude Code's own settings.json.
   model: { default: null, check: isStringOrNull, legacy: (v) => v || null },
   effort: { default: null, check: isStringOrNull },
+  // Name chats automatically after their first reply (chat-names.js); on unless turned off.
+  autoTitles: { default: true, check: isBoolean },
   // null keeps Claude Code's own window, which a settings.json may have raised to 1M tokens.
   compactAt: { default: 200_000, check: isNumberOrNull, cost: true },
   // 'auto' (the old per-task router) and unknown values read as 'inherit'.

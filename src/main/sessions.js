@@ -180,6 +180,12 @@ function rename(profileId, sessionId, title) {
   return withProfile(profileId, ({ renameSession }) => renameSession(sessionId, title));
 }
 
+/** The title someone gave this chat (the transcript's custom title), or null. */
+async function customTitle(profileId, sessionId) {
+  const info = await withProfile(profileId, ({ getSessionInfo }) => getSessionInfo(sessionId));
+  return info?.customTitle || null;
+}
+
 function remove(profileId, sessionId) {
   return withProfile(profileId, ({ deleteSession }) => deleteSession(sessionId));
 }
@@ -243,6 +249,7 @@ module.exports = {
   subagentIndex,
   subagentTranscript,
   rename,
+  customTitle,
   remove,
   setArchived,
   migrateArchived,
