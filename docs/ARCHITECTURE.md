@@ -76,7 +76,7 @@ that first. This table is the map.
 | `sdk.js` | Loads the ESM-only Agent SDK once (`loadSdk`), and `serial()`, the one-at-a-time queue history calls and helper sub-agents each use. |
 | `sub-chats.js` | The in-process MCP tool `propose_sub_chat` and its prompt line. The call waits until the person picks Start or Keep here on the card, then tells Claude which. |
 | `cli-binary.js` | Finds the CLI binary in `app.asar.unpacked`. Left to itself, the SDK picks the copy inside the archive, which cannot run. |
-| `procs.js` | Starts each CLI as a tracked process (its own process group on macOS/Linux) and stops it with all its children. Records pids in `children.json`, so the next launch can clean up after a crash. |
+| `procs.js` | Starts each CLI as a tracked process (its own process group on macOS/Linux) and stops it with all its children. Records pids in `children.json`, each with the app process that owns it, so the next launch can clean up after a crash without touching the live chats of another running copy of the app (the installed one and `npm start` share that file). |
 | `platform.js` | Everything that differs per OS: data folders (`dataDir()`, the one every module uses: `CCD_DATA_DIR`, else Electron's userData), folder size, process lookup and stopping (`taskkill` on Windows), the sign-in terminal, Git Bash. Each function takes the platform as an option, so tests run every branch. |
 | `json-file.js` | `readJson` with a fallback, and `writeJson` through a temp file and a rename, for every JSON file the app keeps. |
 

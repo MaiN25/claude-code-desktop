@@ -9,6 +9,11 @@
  * stopped by signalling the whole group (SIGTERM, then SIGKILL after a grace
  * period), and recorded in a file so a later launch can clean up what a crash
  * left behind.
+ *
+ * Several copies of the app can run at once (the installed one and `npm
+ * start`) and share that file, so each record names the app process that owns
+ * it. A launch sweeps only records whose owner is gone: never the live chats
+ * of another running copy.
  */
 
 const { spawn } = require('node:child_process');
@@ -23,10 +28,26 @@ const live = new Map();
 
 const REGISTRY = () => path.join(platform.dataDir(), 'children.json');
 
-/** Write the registry atomically: a torn file would lose track of processes. */
+/** This app process, as recorded with each of its CLIs. The command tells it from a reused pid. */
+let self = null;
+const owner = () => (self ||= { owner: process.pid, ownerCommand: platform.processCommand(process.pid) });
+
+/** Whether `record` belongs to another app process that is still running. */
+function ownedByOtherLiveApp(record) {
+  if (!record.owner || record.owner === process.pid || !alive(record.owner)) return false;
+  return platform.sameProcess(record.ownerCommand, platform.processCommand(record.owner));
+}
+
+/**
+ * Write the registry atomically: a torn file would lose track of processes.
+ * Records of another running copy of the app stay in it; two copies writing at
+ * the very same moment can still lose one write, which only costs that copy
+ * its crash cleanup.
+ */
 function persist() {
   try {
-    writeJson(REGISTRY(), [...live.entries()].map(([pid, info]) => ({ pid, ...info })));
+    const others = (readJson(REGISTRY(), []) || []).filter((r) => r && typeof r === 'object' && ownedByOtherLiveApp(r));
+    writeJson(REGISTRY(), [...others, ...[...live.entries()].map(([pid, info]) => ({ pid, ...owner(), ...info }))]);
   } catch (err) {
     console.error('[procs] registry write failed:', err.message);
   }
@@ -173,14 +194,18 @@ function killAllNow() {
 /**
  * Clean up after a crash or force-quit: any recorded process still alive,
  * whose command line is still the one recorded (a reused pid is left alone),
- * is stopped with its group. Returns how many were stopped.
+ * is stopped with its group. A record whose owning app process is still
+ * running is another copy's live chat and is left alone. Returns how many were
+ * stopped.
  */
 function sweepOrphans() {
   const records = readJson(REGISTRY(), null);
   if (records === null) return 0;
   let stopped = 0;
-  for (const { pid, command, startedAt } of Array.isArray(records) ? records : []) {
+  for (const record of Array.isArray(records) ? records : []) {
+    const { pid, command, startedAt } = record || {};
     if (!pid) continue;
+    if (ownedByOtherLiveApp(record)) continue;
     if (!alive(pid)) {
       // Elsewhere a dead leader's group went with it or was reparented and is
       // out of reach; on Windows its children can still be found by parent.
