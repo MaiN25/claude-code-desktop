@@ -35,6 +35,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { dataDir } = require('./platform');
+const { readJson, writeJson, writeText } = require('./json-file');
 
 /** The three rule lists, in the order Claude Code applies them: deny wins over ask, ask over allow. */
 const LISTS = ['allow', 'ask', 'deny'];

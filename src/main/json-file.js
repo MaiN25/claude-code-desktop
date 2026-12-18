@@ -55,7 +55,7 @@ function readJson(file, fallback = null, { moveAsideIfBroken = false, log = cons
  */
 function writeText(file, text, { mode } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  const tmp = `${file}.tmp`;
   try {
     fs.writeFileSync(tmp, text, mode === undefined ? undefined : { mode });
     // writeFileSync sets the mode only when it creates the file; a temp file
