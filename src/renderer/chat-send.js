@@ -130,6 +130,11 @@ async function sendNow(text, epoch = chatEpoch) {
   // leaves the text in the box instead of a bubble that went nowhere.
   if (!result.ok) return showBanner(result.error, result.remedy);
   if (state.archived.has(chatKey())) unarchiveLocally(chatKey());
+  if (!state.firstSent && !state.sessionsByKey.has(chatKey())) {
+    // A new chat: its row shows now, not when the SDK writes its file.
+    state.firstSent = { text, at: Date.now() };
+    renderSessions();
+  }
   addUserMessage(text || `(${state.attachments.length} attachment(s))`, MAIN_LANE);
   if (queued) {
     state.queuedCount += 1;

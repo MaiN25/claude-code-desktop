@@ -233,3 +233,17 @@ test('mergeDesktopGroups folds same-named siblings into the one made here', () =
   assert.strictEqual(child.parentId, 'a');
   assert.strictEqual(toppedUp, 1);
 });
+
+test('newChatFolder is the project root of the latest chat in the group or its subgroups, else null', () => {
+  const byKey = new Map([
+    ['p:1', { cwd: '/a', lastModified: 1 }],
+    ['p:2', { cwd: '/b/.claude/worktrees/agent-x', lastModified: 5 }],
+    ['p:3', { cwd: null, lastModified: 9 }],
+    ['p:4', { cwd: '/sub', lastModified: 7 }],
+  ]);
+  const groups = [g('x', 'X', null, ['p:1', 'p:2', 'p:3', 'p:gone']), g('y', 'Y', 'x', ['p:4']), g('e', 'E')];
+  assert.strictEqual(G.newChatFolder(groups, groups[0], byKey), '/sub');
+  assert.strictEqual(G.newChatFolder(groups, groups[1], byKey), '/sub');
+  assert.strictEqual(G.newChatFolder([groups[0]], groups[0], byKey), '/b');
+  assert.strictEqual(G.newChatFolder(groups, groups[2], byKey), null);
+});

@@ -27,6 +27,10 @@ const MAIN_LANE = '__main__';
  */
 function chatDefaults() {
   return {
+    /** Group a just-started chat is filed into once it has a session id ("New chat in this group"). */
+    newChatGroupId: null,
+    /** The chat's first message ({ text, at }) while it is new here: its sidebar row shows before the file exists. */
+    firstSent: null,
     outputs: [],
     bgTasks: [],
     contextUsage: null,

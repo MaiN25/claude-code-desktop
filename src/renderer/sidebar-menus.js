@@ -17,6 +17,37 @@ async function moveProjectChats(project, target) {
   renderSessions();
 }
 
+/** Copy a folder's full path; the result shows in the banner above the composer. */
+async function copyFolderPath(path) {
+  try {
+    await navigator.clipboard.writeText(path);
+    showResult(`Copied ${path}`);
+  } catch {
+    showBanner('Could not copy the path.');
+  }
+}
+
+/**
+ * Start a new chat with `dir` as its working folder (same path as the folder
+ * picker). The chat switch is made before any await, as in openSession;
+ * newChat focuses the composer. `groupId` files the chat once it has an id.
+ */
+async function newChatIn(dir, { groupId = null } = {}) {
+  const started = newChat({ keepFolder: true });
+  state.newChatGroupId = groupId;
+  let folder = null;
+  if (dir && dir !== state.cwd) {
+    folder = setCwd(dir);
+    bridge.setPrefs({ lastCwd: dir });
+  }
+  await Promise.all([started, folder]);
+}
+
+/** New chat in a group: folder of its latest chat (else the current one). */
+function newChatInGroup(group) {
+  return newChatIn(Groups.newChatFolder(state.groups, group, state.sessionsByKey), { groupId: group.id });
+}
+
 function projectMenuItems(project) {
   const items = [
     {
@@ -25,6 +56,8 @@ function projectMenuItems(project) {
     },
     { label: 'New group…', action: () => createGroup() },
   ];
+  if (project.id !== Groups.NO_FOLDER) items.unshift({ label: 'New chat in this folder', action: () => newChatIn(project.id) });
+  if (project.id !== Groups.NO_FOLDER) items.push({ label: 'Copy folder path', action: () => copyFolderPath(project.id) });
   const targets = groupTargets();
   if (targets.length) {
     items.push('sep', { heading: 'Move these chats to' });
@@ -37,6 +70,7 @@ function projectMenuItems(project) {
 
 function groupMenuItems(group) {
   const items = [
+    { label: 'New chat in this group', action: () => newChatInGroup(group) },
     { label: 'New subgroup…', action: () => createGroup({ parentId: group.id }) },
     { label: 'Rename group…', action: () => renameGroup(group) },
   ];

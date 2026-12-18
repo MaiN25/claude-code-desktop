@@ -113,6 +113,15 @@ function wirePanel() {
   dom.newChat.addEventListener('click', () => newChat({ keepFolder: true }));
   dom.refresh.addEventListener('click', refreshSessions);
   dom.cwdBtn.addEventListener('click', pickFolder);
+  const copyCwd = () => {
+    if (state.cwd && !String(getSelection()).length) copyFolderPath(state.cwd);
+  };
+  dom.slCwd.addEventListener('click', copyCwd);
+  dom.slCwd.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    if (!e.repeat) copyCwd();
+  });
   dom.themeBtn.addEventListener('click', toggleTheme);
   dom.panelBtn.addEventListener('click', togglePanel);
   dom.ctxRefresh.addEventListener('click', () => refreshContextUsage('full'));
