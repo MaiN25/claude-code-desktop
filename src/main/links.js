@@ -97,61 +97,41 @@ async function childrenOf(file) {
   return children;
 }
 
-/**
- * Parent -> children for one profile, with every child resolved to a real
- * session id where possible.
- *
- * @param {string} profileId
- * @param {Array<{sessionId:string,title:string}>} sessions  from sessions.listForProfile
- */
-async function hierarchy(profileId, sessions = []) {
-  const registry = readRegistry(profileId);
-  const known = new Set(sessions.map((s) => s.sessionId));
+/** Newest session wins a duplicated title. */
+function indexByTitle(sessions) {
   const byTitle = new Map();
   for (const s of sessions) {
-    // Newest session wins a duplicated title.
     const seen = byTitle.get(s.title);
     if (!seen || s.lastModified > seen.lastModified) byTitle.set(s.title, s);
   }
+  return byTitle;
+}
 
-  const parents = new Map(); // parentSessionId -> children[]
-  const childToParent = new Map();
+/** Resolve one transcript's spawn records to known sessions; unresolvable ones are dropped. */
+function resolveChildren(parentId, children, { registry, known, byTitle }) {
+  const resolved = [];
+  for (const child of children) {
+    const record = registry.get(child.hostId);
+    let sessionId = record?.sessionId || null;
+    let cwd = record?.cwd || null;
 
-  const files = [...transcriptIndex(profiles.configDirFor(profileId))].map(([sessionId, file]) => ({ sessionId, file }));
-  const results = await Promise.all(
-    files.map(async (entry) => ({ entry, children: await childrenOf(entry.file) })),
-  );
-
-  for (const { entry, children } of results) {
-    if (!children.length) continue;
-    const resolved = [];
-    for (const child of children) {
-      const record = registry.get(child.hostId);
-      let sessionId = record?.sessionId || null;
-      let status = record?.status || null;
-      let cwd = record?.cwd || null;
-
-      // The process may be gone; fall back to the title it was started with.
-      if (!sessionId || !known.has(sessionId)) {
-        const byName = byTitle.get(child.title);
-        if (byName) {
-          sessionId = byName.sessionId;
-          cwd = cwd || byName.cwd;
-        }
+    // The process may be gone; fall back to the title it was started with.
+    if (!sessionId || !known.has(sessionId)) {
+      const byName = byTitle.get(child.title);
+      if (byName) {
+        sessionId = byName.sessionId;
+        cwd = cwd || byName.cwd;
       }
-      if (!sessionId || !known.has(sessionId)) continue;
-      if (sessionId === entry.sessionId) continue; // never parent itself
-      resolved.push({ ...child, sessionId, status, cwd, live: Boolean(record) });
     }
-    if (!resolved.length) continue;
-    parents.set(entry.sessionId, resolved);
-    for (const child of resolved) {
-      // First parent wins, so a title collision cannot create two homes.
-      if (!childToParent.has(child.sessionId)) childToParent.set(child.sessionId, entry.sessionId);
-    }
+    if (!sessionId || !known.has(sessionId)) continue;
+    if (sessionId === parentId) continue; // never parent itself
+    resolved.push({ ...child, sessionId, status: record?.status || null, cwd, live: Boolean(record) });
   }
+  return resolved;
+}
 
-  // Break any cycle a title collision could still produce.
+/** Break any cycle a title collision could still produce. */
+function dropCycles(parents, childToParent) {
   for (const [child, parent] of childToParent) {
     let hop = parent;
     const seen = new Set([child]);
@@ -165,6 +145,38 @@ async function hierarchy(profileId, sessions = []) {
       if (siblings) parents.set(parent, siblings.filter((c) => c.sessionId !== child));
     }
   }
+}
+
+/**
+ * Parent -> children for one profile, with every child resolved to a real
+ * session id where possible.
+ *
+ * @param {string} profileId
+ * @param {Array<{sessionId:string,title:string}>} sessions  from sessions.listForProfile
+ */
+async function hierarchy(profileId, sessions = []) {
+  const registry = readRegistry(profileId);
+  const lookup = { registry, known: new Set(sessions.map((s) => s.sessionId)), byTitle: indexByTitle(sessions) };
+
+  const parents = new Map(); // parentSessionId -> children[]
+  const childToParent = new Map();
+
+  const files = [...transcriptIndex(profiles.configDirFor(profileId))];
+  const results = await Promise.all(
+    files.map(async ([sessionId, file]) => ({ sessionId, children: await childrenOf(file) })),
+  );
+
+  for (const { sessionId, children } of results) {
+    const resolved = resolveChildren(sessionId, children, lookup);
+    if (!resolved.length) continue;
+    parents.set(sessionId, resolved);
+    for (const child of resolved) {
+      // First parent wins, so a title collision cannot create two homes.
+      if (!childToParent.has(child.sessionId)) childToParent.set(child.sessionId, sessionId);
+    }
+  }
+
+  dropCycles(parents, childToParent);
 
   return {
     parents: [...parents.entries()].map(([sessionId, children]) => ({ sessionId, children })),
