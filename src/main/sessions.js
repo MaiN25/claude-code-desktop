@@ -16,9 +16,11 @@ const chats = require('./chats');
 const { loadSdk, serial } = require('./sdk');
 const { blocksOf } = require('./transcript-io');
 const { normalize } = require('./session-replay');
-const { readChatEntries, MAX_ENTRIES } = require('./session-files');
+const { readChatEntries, isHeadlessSession, MAX_ENTRIES } = require('./session-files');
 
 const oneAtATime = serial();
+/** Transcripts peeked at once when sorting chats from headless runs: a few files open, not hundreds. */
+const PEEK_BATCH = 32;
 
 /** Run `fn(sdk)` with CLAUDE_CONFIG_DIR pointed at `dir`, in the same one-at-a-time queue. */
 function withConfigDir(dir, fn) {
@@ -43,11 +45,20 @@ function withProfile(profileId, fn) {
 
 /** Sessions for one profile, newest first, tagged with the profile they came from. */
 async function listForProfile(profileId, { limit = 80 } = {}) {
-  const sessions = await withProfile(profileId, ({ listSessions }) =>
-    listSessions({ limit, includeProgrammatic: false }),
+  // Not the SDK's `includeProgrammatic: false`: that hides every chat started
+  // in this app, since they run through the SDK. Headless runs are dropped
+  // here instead (session-files.js `isHeadlessRun`).
+  const listed = await withProfile(profileId, ({ listSessions }) =>
+    listSessions({ limit, includeProgrammatic: true }),
   );
-  return sessions
-    .filter((s) => !s.archived)
+  const headless = new Set();
+  for (let i = 0; i < listed.length; i += PEEK_BATCH) {
+    const batch = listed.slice(i, i + PEEK_BATCH);
+    const flags = await Promise.all(batch.map((s) => isHeadlessSession(profileId, s.sessionId)));
+    batch.forEach((s, j) => flags[j] && headless.add(s.sessionId));
+  }
+  return listed
+    .filter((s) => !s.archived && !headless.has(s.sessionId))
     .map((s) => ({
       profileId,
       sessionId: s.sessionId,

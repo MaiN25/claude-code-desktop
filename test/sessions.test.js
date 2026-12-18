@@ -184,3 +184,21 @@ test('markup the person pasted survives — it is not harness machinery', () => 
 
   assert.equal(turn.text, text);
 });
+
+test('a chat started in this app is listed; headless runs are not', () => {
+  const { isHeadlessRun } = require('../src/main/session-files');
+  const line = (fields) => JSON.stringify({ type: 'user', parentUuid: null, userType: 'external', ...fields });
+  // This app's chats run through the TypeScript SDK and say so in every entry.
+  assert.equal(isHeadlessRun(`${line({ entrypoint: 'sdk-ts' })}\n`), false);
+  assert.equal(isHeadlessRun(`${line({ entrypoint: 'claude-desktop' })}\n`), false);
+  assert.equal(isHeadlessRun(`${line({ entrypoint: 'cli' })}\n`), false);
+  // `claude -p` and the Python SDK are scripts, not chats.
+  assert.equal(isHeadlessRun(`${line({ entrypoint: 'sdk-cli' })}\n`), true);
+  assert.equal(isHeadlessRun(`${line({ entrypoint: 'sdk-py' })}\n`), true);
+  // With no entry point in the head, the tail decides.
+  assert.equal(isHeadlessRun('{"type":"file-history-snapshot"}\n', `${line({ entrypoint: 'sdk-cli' })}\n`), true);
+  // A session another session's tool started, and a daemon.
+  assert.equal(isHeadlessRun(`${line({ entrypoint: 'cli', nestedSession: true })}\n`), true);
+  assert.equal(isHeadlessRun(`${line({ entrypoint: 'cli', sessionKind: 'daemon-worker' })}\n`), true);
+  assert.equal(isHeadlessRun(''), false);
+});

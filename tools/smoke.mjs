@@ -41,13 +41,19 @@ function freePort() {
   });
 }
 
-const port = await freePort();
-const app = spawn(electron, [root, `--remote-debugging-port=${port}`], {
-  env: { ...process.env, CCD_USER_DATA: dataDir, CCD_DATA_DIR: dataDir },
-  stdio: ['ignore', 'ignore', 'pipe'],
-});
+let port;
+let app;
 let appLog = '';
-app.stderr.on('data', (c) => (appLog += c));
+/** Start the app on a free debugging port, with the run's own data folder. */
+async function launch() {
+  port = await freePort();
+  app = spawn(electron, [root, `--remote-debugging-port=${port}`], {
+    env: { ...process.env, CCD_USER_DATA: dataDir, CCD_DATA_DIR: dataDir },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  app.stderr.on('data', (c) => (appLog += c));
+}
+await launch();
 
 let ws;
 let id = 0;
@@ -524,6 +530,33 @@ try {
     }
     if (left !== 0) throw new Error(`${left} process group(s) still tracked`);
     return 'none left';
+  });
+
+  await step('A new chat appears in Recent after its first reply, and after a restart', async () => {
+    const inRecent = (key) => `(state.sidebarMode === 'recent' || setSidebarMode('recent'), state.filter === '' || (state.filter = '', renderSessions()), dom.sessionList.querySelector('.session-row [data-session-key=' + JSON.stringify(${JSON.stringify(key)}) + ']'))`;
+    await ev(`await newChat({ keepFolder: true }); ${DROP_KEPT} dom.input.value = 'Reply with exactly the word RECENT-OK and nothing else.'; await send(); return true;`);
+    await until('state.busy === false && [...document.querySelectorAll("#messages .bubble-assistant")].some(b => b.textContent.includes("RECENT-OK"))');
+    const key = await ev(`return (state.activeProfileId || state.profileId) + ':' + state.activeSessionId;`);
+    created.add(key);
+    await until(inRecent(key), { timeout: 20_000 }).catch(() => {
+      throw new Error('not in Recent after its first reply');
+    });
+    // Quit with no chat open, so no Claude Code process outlives the app.
+    await ev(`await newChat({ keepFolder: true });
+      for (const v of [...state.views.values()]) { const closing = closeParked(v); if (!dom.dialog.hidden) dom.dialogOk.click(); await closing; }
+      return true;`);
+    for (const end = Date.now() + 8000; tracked() && Date.now() < end; ) await sleep(250);
+    ws.close();
+    app.kill('SIGTERM');
+    for (const end = Date.now() + 8000; app.exitCode === null && app.signalCode === null && Date.now() < end; ) await sleep(100);
+    if (app.exitCode === null && app.signalCode === null) throw new Error('the app did not quit');
+    await launch();
+    await connect();
+    await until('document.readyState === "complete" && window.api && state.profiles.length');
+    await until(inRecent(key), { timeout: 30_000 }).catch(() => {
+      throw new Error('not in Recent after a restart');
+    });
+    return 'listed after the reply and after reopening the app';
   });
 
   await step('No script errors during the run', async () => {

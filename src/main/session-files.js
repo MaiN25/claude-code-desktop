@@ -30,6 +30,63 @@ function legFiles(profileId, sessionId) {
   return out;
 }
 
+/**
+ * Entry points of headless runs that are not chats: `claude -p` and the
+ * Python SDK. `sdk-ts` is missing on purpose: it is what this app's own chats
+ * record, since they run through the TypeScript Agent SDK.
+ */
+const HEADLESS_ENTRYPOINTS = new Set(['sdk-cli', 'sdk-py']);
+
+/**
+ * Whether a transcript, from its first and last bytes, is a headless run
+ * rather than a chat: the same test as the SDK's `includeProgrammatic: false`
+ * (a headless entry point, a session another session's tool started, a
+ * daemon), except that the TypeScript SDK's sessions count as chats.
+ *
+ * The SDK's own test hid every chat started in this app: they all record
+ * `"entrypoint":"sdk-ts"`. Only chats first opened in Claude Desktop or the
+ * terminal were listed.
+ */
+function isHeadlessRun(head, tail = '') {
+  const entrypoint = (text) => /"entrypoint":\s*"([^"]*)"/.exec(text)?.[1];
+  const point = entrypoint(head) ?? entrypoint(tail);
+  if (point && HEADLESS_ENTRYPOINTS.has(point)) return true;
+  const firstEntry = head.split('\n').find((line) => line.includes('"parentUuid":')) || '';
+  if (/"nestedSession":\s*true/.test(firstEntry)) return true;
+  return /"sessionKind":\s*"daemon(-worker)?"/.test(firstEntry);
+}
+
+const PEEK_BYTES = 64 * 1024;
+
+/** The first and last bytes of a file, as text; empty strings when it cannot be read. */
+async function peek(file) {
+  let handle;
+  try {
+    handle = await fs.promises.open(file, 'r');
+    const { size } = await handle.stat();
+    const read = async (position, length) => {
+      const buf = Buffer.alloc(Math.max(0, Math.min(length, size - position)));
+      const { bytesRead } = await handle.read(buf, 0, buf.length, position);
+      return buf.toString('utf8', 0, bytesRead);
+    };
+    const head = await read(0, PEEK_BYTES);
+    const tail = size > PEEK_BYTES ? await read(Math.max(PEEK_BYTES, size - PEEK_BYTES), PEEK_BYTES) : '';
+    return { head, tail };
+  } catch {
+    return { head: '', tail: '' };
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+/** Whether a session's transcript is a headless run (see `isHeadlessRun`). No file: not one. */
+async function isHeadlessSession(profileId, sessionId) {
+  const file = transcriptPath(profileId, sessionId);
+  if (!file) return false;
+  const { head, tail } = await peek(file);
+  return isHeadlessRun(head, tail);
+}
+
 /** The `system` entries replay shows: what a local command printed, and a compaction. */
 const REPLAYED_SYSTEM = new Set(['local_command', 'compact_boundary']);
 
@@ -104,4 +161,13 @@ async function readChatEntries(profileId, sessionId) {
   return merged.length > MAX_ENTRIES ? merged.slice(-MAX_ENTRIES) : merged;
 }
 
-module.exports = { transcriptPath, legFiles, isConversationEntry, readTranscriptFile, readChatEntries, MAX_ENTRIES };
+module.exports = {
+  transcriptPath,
+  legFiles,
+  isConversationEntry,
+  isHeadlessRun,
+  isHeadlessSession,
+  readTranscriptFile,
+  readChatEntries,
+  MAX_ENTRIES,
+};
