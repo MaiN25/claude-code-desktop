@@ -158,7 +158,7 @@ test('a refresh adds, drops and reloads through the chat query', async () => {
 });
 
 test('a change reaches chats on its folder, or live from ~/.claude', () => {
-  const home = cli.DEFAULT_CONFIG_DIR;
+  const home = require('../src/main/profiles-store').DEFAULT_CONFIG_DIR;
   const own = { chatDir: '/p/own', chatCwd: '/w', live: { mcp: false, plugins: false } };
   const live = { chatDir: '/p/live', chatCwd: '/w', live: { mcp: true, plugins: true } };
   assert.equal(chats.reaches(own, { targetDir: '/p/own', cwd: '/w', scope: 'user', part: 'mcp' }), true);

@@ -12,11 +12,12 @@
 
 const os = require('node:os');
 const profiles = require('../profiles-store');
+const { DEFAULT_CONFIG_DIR } = profiles;
 const { resolveProfile } = require('../profiles');
 const { ROUTING_ENV } = require('../provider-routing');
 const setupSync = require('../setup-sync');
 const { claudeBinary } = require('../cli-binary');
-const { caller, ConfigError, DEFAULT_CONFIG_DIR } = require('../config-cli');
+const { caller, ConfigError } = require('../config-cli');
 const mcp = require('../mcp-servers');
 const plugins = require('../plugins');
 const { refreshChat, reaches, liveParts } = require('../chat-refresh');

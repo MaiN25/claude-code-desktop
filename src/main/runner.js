@@ -19,7 +19,7 @@ const subChats = require('./sub-chats');
 const { loadSdk } = require('./sdk');
 const { translate, usableCommands } = require('./messages');
 const { InputQueue, buildContent, compactText } = require('./chat-input');
-const { DEFAULT_HOLD_MS, readSettings, defaultModelOf, dialogExpiryMs, applyChatEnv, queryOptions } = require('./chat-options');
+const { SUBAGENT_USES, DEFAULT_HOLD_MS, readSettings, defaultModelOf, dialogExpiryMs, applyChatEnv, queryOptions } = require('./chat-options');
 const { accountOf, planUsageOf, connectorOf, modelOf, mcpAuthOf } = require('./sdk-shapes');
 const { ChatCards } = require('./chat-cards');
 
@@ -38,7 +38,7 @@ class Conversation {
    * @param {string[]} [opts.mcpOff]        connectors to switch off before the first turn
    * @param {string[]} [opts.allowTools]    tools from UNUSED_TOOLS this chat turned on, e.g. Artifact
    */
-  constructor({ profileId, cwd, resume, permissionMode = 'default', model, effort, compactAt, subagentModel, mcpOff = [], advancedTools, allowTools = [], subagentsWait = true, subagentUse = 'needed', emit }) {
+  constructor({ profileId, cwd, resume, permissionMode = 'default', model, effort, compactAt, subagentModel, mcpOff, advancedTools, allowTools, subagentsWait = true, subagentUse = 'needed', emit }) {
     this.id = randomUUID();
     this.model = model || undefined;
     this.effort = effort || undefined;
@@ -48,11 +48,11 @@ class Conversation {
     this.permissionMode = permissionMode;
     this.compactAt = compactAt || null;
     this.subagentModel = subagentModel || 'inherit';
-    this.mcpOff = mcpOff;
+    this.mcpOff = Array.isArray(mcpOff) ? mcpOff : [];
     this.advancedTools = Boolean(advancedTools);
     this.subagentsWait = subagentsWait !== false;
-    this.subagentUse = subagentUse;
-    this.allowTools = allowTools;
+    this.subagentUse = SUBAGENT_USES.includes(subagentUse) ? subagentUse : 'needed';
+    this.allowTools = Array.isArray(allowTools) ? allowTools : [];
     this.emit = emit;
 
     this.sessionId = resume || null;

@@ -292,7 +292,7 @@ function writeSnapshots(configDir, defaultDir, home, parts, result, fail) {
 }
 
 /** The parts loaded live, never written: listed as synced, but not counted when deciding whether the sync worked. */
-function liveParts(defaultDir, parts, mode) {
+function liveLabels(defaultDir, parts, mode) {
   const live = [];
   if (parts.plugins && enabledPlugins(defaultDir).length) live.push(labelOf('plugins'));
   if (mode !== 'manual') {
@@ -339,7 +339,7 @@ function syncSetup(configDir, parts, { defaultDir, home, mode = 'manual' }) {
   }
   for (const part of Object.keys(FOLDERS)) mirrorPart(part, configDir, defaultDir, Boolean(parts[part]), manifest, result, fail);
   setAsideOldPluginLists(configDir, defaultDir, result);
-  const live = liveParts(defaultDir, parts, mode);
+  const live = liveLabels(defaultDir, parts, mode);
   if (mode === 'manual') writeSnapshots(configDir, defaultDir, home, parts, result, fail);
 
   try {

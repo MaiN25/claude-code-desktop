@@ -20,7 +20,6 @@ const os = require('node:os');
 const path = require('node:path');
 
 const HOME = os.homedir();
-const DEFAULT_CONFIG_DIR = path.join(HOME, '.claude');
 
 const SCOPES = ['user', 'local', 'project'];
 const CONTROL = /[\u0000-\u001f\u007f]/;
@@ -195,6 +194,5 @@ module.exports = {
   bad,
   CONTROL,
   HOME,
-  DEFAULT_CONFIG_DIR,
   TIMEOUTS,
 };

@@ -12,7 +12,7 @@
 const path = require('node:path');
 const { samePath } = require('./platform');
 const setupSync = require('./setup-sync');
-const { DEFAULT_CONFIG_DIR } = require('./config-cli');
+const { DEFAULT_CONFIG_DIR } = require('./profiles-store');
 
 /** Servers this app handed a chat with setMcpServers, per chat: later calls must name them all, or they go. */
 const liveServers = new WeakMap();

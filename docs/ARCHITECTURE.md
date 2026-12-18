@@ -177,10 +177,10 @@ That is the rule that keeps the renderer testable without a browser.
    one `working`; its `turn-end` ends it like any parked chat: `done`,
    listed as Finished, badged and notified, closed after the same time.
 6. **Permission.** When a tool needs approval, the SDK calls `canUseTool`.
-   The runner emits `permission-request` and waits. Your choice comes back
+   `chat-cards.js` (`askPermission`) emits `permission-request` and waits. Your choice comes back
    on `conv:permission`. *Allow always* applies the CLI's own suggested
    rule, or a session rule for that tool when there is none.
-7. **Hooks** run inside the CLI's loop:
+7. **Hooks** (`chatHooks` in `chat-options.js`) run inside the CLI's loop:
    - `PostToolUse` on `mcp__*`: compress a large reply (`reply-cap.js`,
      `compress.js`, `tool-store.js`).
    - `PreToolUse` on `Agent`/`Task`: make sub-agents wait, and pick their

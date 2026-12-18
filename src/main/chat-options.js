@@ -237,7 +237,11 @@ function queryOptions(chat, { env, extraArgs, settings, mcpServers, plugins }, {
   };
 }
 
+/** The subagent settings a chat may have; anything else falls back to 'needed'. */
+const SUBAGENT_USES = Object.keys(SUBAGENT_POLICY);
+
 module.exports = {
+  SUBAGENT_USES,
   UNUSED_TOOLS,
   DEFAULT_HOLD_MS,
   readSettings,

@@ -17,8 +17,9 @@ const path = require('node:path');
 const { readJson } = require('./json-file');
 const { samePath } = require('./platform');
 const {
-  must, failureText, folderOf, bareUrl, checkScope, checkUrl, ConfigError, bad, CONTROL, HOME, DEFAULT_CONFIG_DIR, TIMEOUTS,
+  must, failureText, folderOf, bareUrl, checkScope, checkUrl, ConfigError, bad, CONTROL, HOME, TIMEOUTS,
 } = require('./config-cli');
+const { DEFAULT_CONFIG_DIR } = require('./profiles-store');
 
 const TRANSPORTS = ['stdio', 'http', 'sse'];
 
