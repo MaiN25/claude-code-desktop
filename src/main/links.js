@@ -63,6 +63,18 @@ function readRegistry(profileId) {
   return byHostId;
 }
 
+/**
+ * The live name of the session a CLI process runs, from its registry record
+ * (`<config>/sessions/<pid>.json`, read only): `{ name, nameSource }`, or null.
+ * nameSource is Claude Code's: 'user' for a name a person gave it.
+ */
+function liveName(profileId, pid) {
+  const configDir = profiles.configDirFor(profileId);
+  if (!configDir || !Number.isInteger(pid)) return null;
+  const entry = readJson(path.join(configDir, 'sessions', `${pid}.json`), null);
+  return entry?.name ? { name: entry.name, nameSource: entry.nameSource || null } : null;
+}
+
 /** Extract the spawn records from one transcript, caching on mtime and size. */
 async function childrenOf(file) {
   let stat;
@@ -227,4 +239,4 @@ async function toolCount(profileId, sessionId) {
   return null;
 }
 
-module.exports = { hierarchy, childrenOf, toolCount };
+module.exports = { hierarchy, childrenOf, toolCount, liveName };

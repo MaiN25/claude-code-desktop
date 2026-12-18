@@ -10,6 +10,7 @@ const os = require('node:os');
 const { Conversation } = require('../runner');
 const { loadPrefs, savePrefs, costPrefs } = require('../prefs');
 const { MODES } = require('../permissions');
+const chatNames = require('../chat-names');
 const { handle, onConv: onConvIn, okOr, existingDir, strings, str, maybeStr, oneOf, NOT_RUNNING } = require('./common');
 
 const DECISIONS = ['allow', 'allow-always', 'deny'];
@@ -40,7 +41,11 @@ function register({ conversations, send }) {
       ...costPrefs(loadPrefs()),
       mcpOff: strings(mcpOff),
       allowTools: strings(allowTools),
-      emit: (event) => send('conv:event', event),
+      emit: (event) => {
+        send('conv:event', event);
+        // After its first reply, the chat gets its one name (chat-names.js).
+        chatNames.onChatEvent(conversation, event, { send });
+      },
     });
     conversations.set(conversation.id, conversation);
     let info;

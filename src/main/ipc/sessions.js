@@ -16,6 +16,7 @@ const desktopGroups = require('../desktop-groups');
 const subagents = require('../subagents');
 const review = require('../review');
 const notes = require('../notes');
+const chatNames = require('../chat-names');
 const { dataDir } = require('../platform');
 const { cachedJson } = require('../json-file');
 const { loadPrefs } = require('../prefs');
@@ -29,7 +30,7 @@ const TITLE_MAX = 1000;
 const onChat = (channel, fn) =>
   handle(channel, (payload) => (str(payload.profileId) && str(payload.sessionId) ? fn(payload) : { ok: false, error: 'No chat named.' }));
 
-function register({ send }) {
+function register({ conversations, send }) {
   handle('sessions:list', async (opts) => {
     const list = notes.applyNotes(await sessions.listAll(opts));
     if (loadPrefs().autoTitles !== false) {
@@ -155,7 +156,8 @@ function register({ send }) {
 
   onChat('sessions:rename', async ({ profileId, sessionId, title }) => {
     if (!str(title, TITLE_MAX)) return { ok: false, error: `A title is 1 to ${TITLE_MAX} characters.` };
-    await sessions.rename(profileId, sessionId, title);
+    // A running chat is renamed in Claude Code too, so other sessions see the same name.
+    await chatNames.renameChat({ conversations, profileId, sessionId, title });
     return { ok: true };
   });
 

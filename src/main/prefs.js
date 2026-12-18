@@ -66,6 +66,8 @@ function rendererPrefs(prefs) {
     // Medium unless chosen otherwise: most chat turns do not need deep thinking.
     effort: 'effort' in prefs ? prefs.effort : 'medium',
     ...costPrefs(prefs),
+    // Name chats automatically after their first reply (chat-names.js); on unless turned off.
+    autoTitles: prefs.autoTitles !== false,
     chatModels: objectOr(prefs.chatModels, {}),
     chatTools: objectOr(prefs.chatTools, {}),
     lastProfile: prefs.lastProfile || null,
@@ -114,6 +116,7 @@ const RENDERER_PREFS = {
   subagentsWait: isBoolean,
   subagentUse: isString,
   keepIdle: isString,
+  autoTitles: isBoolean,
   chatModels: isMap,
   chatTools: isMap,
   lastProfile: isString,

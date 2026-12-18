@@ -102,6 +102,7 @@ that first. This table is the map.
 | `transcript-io.js` | Finding and reading transcript files: an index of a config folder's transcripts, line-by-line reading, message blocks and tool-result text. |
 | `chats.js` | Joins the transcripts that belong to one chat (each compaction or resume starts a new one) using Claude Desktop's session stores. Read-only. The read is kept until `watch.js` sees a store change. |
 | `notes.js` | Titles and summaries the title sub-agent wrote (`ai-notes.json`), and the background titling of recent untitled chats. |
+| `chat-names.js` | One name per chat: the automatic name after a chat's first reply, and the sidebar Rename of a running chat. See [Chat names](#chat-names). |
 | `links.js` | Which sessions a session started (linked sessions), from tool results and the CLI's live-session registry. |
 | `desktop-groups.js` | Groups made in Claude Desktop, read from its config. Read-only. |
 | `watch.js` | Watches transcript and store folders, debounced, and tells the renderer when history changed elsewhere. Ignores writes from chats this window is running. A store change drops the cached `chats.js` read at once. |
@@ -262,7 +263,7 @@ App data folder: `~/Library/Application Support/Claude Code` on macOS,
 |---|---|
 | `prefs.json` | Window size, sidebar mode, groups, pins, archive set, theme, per-chat model and connectors, cost settings |
 | `providers.json` | Providers. Secrets are encrypted with `safeStorage` (Keychain on macOS, DPAPI on Windows) or named Keychain items |
-| `ai-notes.json` | Titles and summaries written by the title sub-agent |
+| `ai-notes.json` | Titles and summaries written by the title sub-agent, and who named each chat (`autoTitle`, `userNamed`) |
 | `spend-index.json` | Parsed cost records, so spend is not re-read from every transcript |
 | `reviews.json` | Diff review cache |
 | `children.json` | Pids of running CLI processes, for crash cleanup |
@@ -298,6 +299,30 @@ never next to the file. It never writes a project or managed settings file.
 The `claude-code-sessions` stores and `claude_desktop_config.json` are read
 only, to join chat legs and bring over Desktop groups. The app never writes
 to them.
+
+## Chat names
+
+A chat has one name, shown in the sidebar and used by Claude Code (the
+`name` in its live-session record, which other sessions see in ListAgents
+and address with SendMessage). `Conversation.rename` sets both with one SDK
+control call, `query.renameSession(title, sessionId, source)`, which writes
+the transcript's custom title and renames the live session. `source` is
+`'host'` for a name the person gave (Claude Code's nameSource `user`) and
+`'model'` for an automatic one (nameSource `hook`).
+
+- **When:** at a chat's first reply that ends well in this run (`chat-names.js`,
+  from the `turn-end` event). A title the background titler already wrote is
+  reused; otherwise the title helper writes one. Old chats are named at their
+  first reply after opening, not on open, so looking at a chat never moves it
+  up in Recent. The `autoTitles` pref (Automatic chat names, in the info
+  panel's Cost controls) turns it off.
+- **The person's name wins:** a name is never replaced automatically when
+  Claude Code's nameSource is `user`, the note says `userNamed`, or the
+  custom title differs from the app's own `autoTitle`.
+- **Sidebar Rename** on a running chat goes through the same call with
+  `'host'`; on a closed chat it falls back to the SDK's transcript-only
+  `renameSession(sessionId, title)`. So does auto-naming when the query has
+  no `renameSession` (an SDK without it).
 
 ## Design decisions
 

@@ -153,6 +153,28 @@ class Conversation {
     });
   }
 
+  /**
+   * Name this chat. One control call (`rename_session`, an internal SDK call
+   * not in its types) writes the title into the transcript, which is the
+   * sidebar's title, and renames Claude Code's live session, the name other
+   * sessions see. `source` 'host' is a name the person chose (Claude Code's
+   * nameSource 'user'); 'model' an automatic one (nameSource 'hook'). Claude
+   * Code lets a later automatic name replace the person's, so it is refused
+   * here once the person has named the chat. Returns { ok, error }.
+   */
+  async rename(title, source = 'host') {
+    // Internal SDK call: feature-detected, so an SDK without it falls back to
+    // the transcript-only rename (sessions.rename) in chat-names.js.
+    if (typeof this.query?.renameSession !== 'function') {
+      return { ok: false, unsupported: true, error: 'This version of Claude Code cannot rename a running chat.' };
+    }
+    if (source === 'host') this.userNamed = true;
+    else if (this.userNamed) return { ok: false, error: 'This chat already has a name you gave it.' };
+    return this.#attempt(async () => {
+      await this.query.renameSession(title, this.sessionId || undefined, source);
+    });
+  }
+
   /** Switch this.mcpOff off quietly: a name this provider does not load is not an error. */
   async #switchOff() {
     if (!this.mcpOff.length) return;

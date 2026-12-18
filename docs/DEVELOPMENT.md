@@ -128,7 +128,7 @@ and confirm the CLI binary is under `app.asar.unpacked`, not inside it.
 
 - **Main process is CommonJS** with `'use strict'`. The Agent SDK is ESM
   only, so it is loaded once through a cached dynamic `import()`.
-- **The Agent SDK is pinned to an exact version** because the held-message card uses SDK control calls that are not in its public types (`decideHeldPeerMessage`, `setPeerDelivery`). Re-check that card before bumping it.
+- **The Agent SDK is pinned to an exact version** because the held-message card uses SDK control calls that are not in its public types (`decideHeldPeerMessage`, `setPeerDelivery`). Re-check that card before bumping it. Chat names use another one, the Query's `renameSession(title, sessionId, source)` (`rename_session`): re-check that a rename still reaches both the sidebar and Claude Code's live-session `name` (the smoke check does).
 - **Every module opens with a comment that says why it exists**: the
   problem it solves and the trap it avoids. Keep it current when the module
   changes.
