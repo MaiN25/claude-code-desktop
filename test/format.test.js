@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { formatTokens, relativeTime, dayGroup, money, dayKey, bytes, formatDuration, plural } = require('../src/renderer/format');
+const { DAY_MS, formatTokens, relativeTime, dayGroup, money, dayKey, bytes, formatDuration, countdown, plural } = require('../src/renderer/format');
 
 test('token counts read as K and M, with a dash for no number', () => {
   assert.equal(formatTokens(950), '950');
@@ -32,10 +32,12 @@ test('day headings are Today, Yesterday, Previous 7 days, then the month', () =>
   assert.equal(dayGroup(old, now), new Date(old).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }));
 });
 
-test('money shows tenths of a cent below a dollar, cents below $100, whole above', () => {
-  assert.equal(money(0.0042), '$0.004');
+test('money is two decimals with thousands separators', () => {
+  assert.equal(money(0.0042), '$0.00');
   assert.equal(money(3.456), '$3.46');
-  assert.equal(money(250.4), '$250');
+  assert.equal(money(250.4), '$250.40');
+  assert.equal(money(17338), '$17,338.00');
+  assert.equal(money(NaN), '$0.00');
 });
 
 test('day keys are local YYYY-MM-DD', () => {
@@ -60,4 +62,14 @@ test('plural adds an s to every count but one', () => {
   assert.equal(plural(1, 'chat'), '1 chat');
   assert.equal(plural(0, 'chat'), '0 chats');
   assert.equal(plural(3, 'linked session'), '3 linked sessions');
+});
+
+test('a countdown reads as minutes and two-digit seconds', () => {
+  assert.equal(countdown(245), '4:05');
+  assert.equal(countdown(59), '0:59');
+  assert.equal(countdown(600), '10:00');
+});
+
+test('a day is 24 hours of milliseconds', () => {
+  assert.equal(DAY_MS, 24 * 60 * 60 * 1000);
 });

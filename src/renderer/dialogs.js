@@ -109,8 +109,10 @@ function openDialog({ title, body = '', value = null, okLabel = 'Save', danger =
 }
 
 const askName = (title, value, okLabel = 'Save') => openDialog({ title, value, okLabel });
-const askConfirm = (title, body, okLabel = 'Delete') =>
-  openDialog({ title, body, okLabel, danger: true });
+// Red only when the button destroys something; a restorable action keeps the accent.
+const DESTRUCTIVE_LABEL = /^(delete|remove|stop|discard|uninstall)/i;
+const askConfirm = (title, body, okLabel = 'Delete', { danger = DESTRUCTIVE_LABEL.test(okLabel) } = {}) =>
+  openDialog({ title, body, okLabel, danger });
 
 /** Pop a menu next to `anchor`. Items: {label, action, danger} | {heading} | 'sep'. */
 function openMenu(anchor, items) {
@@ -159,7 +161,7 @@ function closeMenu() {
 
 /**
  * A sheet over the window: a titled head with a close button, and a muted
- * line under it for the caller to fill. The backdrop, the ✕ and Escape close
+ * line under it for the caller to fill. The backdrop, the close button and Escape close
  * it, then `onClose` runs. Returns the parts, and the close to use everywhere.
  */
 function openSheet({ title, className = '', onClose = null }) {
@@ -194,7 +196,7 @@ function openSheet({ title, className = '', onClose = null }) {
   const h = node('h2');
   h.textContent = title;
   const x = node('button', 'icon-btn');
-  x.textContent = '✕';
+  x.appendChild(icon('close', { size: 14 }));
   x.title = 'Close';
   x.setAttribute('aria-label', 'Close');
   x.addEventListener('click', close);

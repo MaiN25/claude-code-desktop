@@ -78,7 +78,8 @@ function updateSlashPopup() {
   const caretAt = dom.input.selectionStart === dom.input.selectionEnd ? dom.input.selectionStart : -1;
   const query = caretAt < 0 ? null : Commands.slashQuery(value, caretAt);
   if (query === null || slash.dismissed === value || dom.input.readOnly) return hideSlashPopup();
-  const matches = Commands.matchCommands(availableCommands(), query);
+  const groups = Commands.groupCommands(Commands.matchCommands(availableCommands(), query));
+  const matches = groups.flatMap((g) => g.items.map((c) => ({ ...c, group: g.group })));
   if (!matches.length) return hideSlashPopup();
   const was = slash.items[slash.index]?.name;
   slash.items = matches;
@@ -91,6 +92,12 @@ function renderSlashRows() {
   const box = slashPopup();
   box.innerHTML = '';
   slash.items.forEach((c, i) => {
+    if (c.group !== slash.items[i - 1]?.group) {
+      const head = node('div', 'slash-group');
+      head.setAttribute('role', 'presentation');
+      head.textContent = c.group;
+      box.appendChild(head);
+    }
     const row = node('div', `slash-row${i === slash.index ? ' active' : ''}`);
     row.setAttribute('role', 'option');
     row.setAttribute('aria-selected', String(i === slash.index));
@@ -112,7 +119,7 @@ function renderSlashRows() {
   box.style.setProperty('--slash-rows', String(SLASH_VISIBLE_ROWS));
   box.hidden = false;
   dom.input.setAttribute('aria-expanded', 'true');
-  box.children[slash.index]?.scrollIntoView({ block: 'nearest' });
+  box.querySelectorAll('.slash-row')[slash.index]?.scrollIntoView({ block: 'nearest' });
 }
 
 /** Put `/name ` in the box in place of the typed word; the popup closes. */

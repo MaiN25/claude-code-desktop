@@ -21,23 +21,24 @@
           <div class="sidebar-filter">
             <div class="search-row">
               <span class="nav-glyph" aria-hidden="true">⌕</span>
-              <input id="session-search" class="search-input" type="search" placeholder="Search chats · Enter searches inside" autocomplete="off" />
+              <input id="session-search" class="search-input" type="search" placeholder="Search chats" autocomplete="off" aria-describedby="search-hint" />
             </div>
+            <div id="search-hint" class="search-hint">Enter searches inside messages</div>
           </div>
           <div class="sidebar-modes-row">
             <div id="sidebar-modes" class="sidebar-modes" role="group" aria-label="Group chats by">
               <button data-mode="recent" class="active">Recent</button>
-              <button data-mode="project">Project</button>
+              <button data-mode="project">Folders</button>
               <button data-mode="group">Groups</button>
             </div>
             <button id="collapse-all" class="btn btn-ghost btn-sm icon-only" title="Collapse all" data-shortcut-title="collapse-sidebar" aria-label="Collapse all"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 4 5 5 5-5"/><path d="m7 20 5-5 5 5"/></svg></button>
-            <button id="new-group" class="btn btn-ghost btn-sm icon-only" title="New group" aria-label="New group">+</button>
+            <button id="new-group" class="btn btn-ghost btn-sm icon-only" title="New group" aria-label="New group"></button>
           </div>
           <nav id="session-list" class="session-list" aria-label="Chat history"></nav>
           <div class="sidebar-foot">
             <span id="session-count" class="muted small"></span>
             <button id="tidy-link" class="link-btn small" hidden></button>
-            <button id="refresh-sessions" class="btn btn-ghost btn-sm" title="Reload chat history">Refresh</button>
+            <button id="refresh-sessions" class="btn btn-ghost btn-sm icon-only" title="Refresh" aria-label="Refresh"></button>
           </div>
         </aside>
 
@@ -47,22 +48,22 @@
         <main class="main">
           <header class="topbar">
             <div class="topbar-row">
-              <div id="profile-switch" class="segmented" role="group" aria-label="Claude backend"></div>
-              <button id="cwd-btn" class="chip" title="Working directory for this chat">
+              <div id="profile-switch" class="provider-switch" role="group" aria-label="Claude provider"></div>
+              <button id="cwd-btn" class="chip" title="Folder for this chat">
                 <span class="chip-label">Folder</span>
                 <span id="cwd-text" class="chip-value">~</span>
               </button>
               <div class="spacer"></div>
-              <button id="fold-btn" class="icon-btn" title="Collapse all steps" data-shortcut-title="collapse-steps" data-title-after=" · ⌥-click to expand all">⊟</button>
-              <button id="theme-btn" class="icon-btn" title="Theme: follow system (⌘⇧L)">◐</button>
-              <button id="panel-btn" class="icon-btn" title="Toggle info panel" data-shortcut-title="toggle-panel">☰</button>
+              <button id="fold-btn" class="icon-btn" title="Collapse or expand all steps" aria-label="Collapse or expand all steps" data-shortcut-title="collapse-steps" data-title-after=" · ⌥-click to expand all"></button>
+              <button id="theme-btn" class="icon-btn" title="Switch theme" data-shortcut-title="toggle-theme"></button>
+              <button id="panel-btn" class="icon-btn" title="Hide info panel" aria-label="Hide info panel" data-shortcut-title="toggle-panel"></button>
             </div>
           </header>
 
           <section id="messages" class="messages" aria-live="polite">
             <div id="empty-state" class="empty">
               <h1>Claude Code</h1>
-              <p class="muted">Pick a backend and a folder, then start typing. Your CLI chats are in the sidebar.</p>
+              <p class="muted">Pick a provider and a folder, then start typing. Your CLI chats are in the sidebar.</p>
             </div>
           </section>
 
@@ -70,13 +71,13 @@
             <div id="banner" class="banner" hidden></div>
             <div id="attachments" class="attachments" hidden></div>
             <div id="composer" class="composer">
-              <button id="attach-btn" class="icon-btn" title="Attach files">+</button>
+              <button id="attach-btn" class="icon-btn" title="Attach files" aria-label="Attach files"></button>
               <textarea id="input" class="textarea" rows="1" placeholder="Reply to Claude…"></textarea>
               <button id="send-btn" class="send-btn" title="Send (Enter)" aria-label="Send">↑</button>
               <button id="stop-btn" class="send-btn stop" title="Stop" data-shortcut-title="interrupt" aria-label="Stop" hidden>■</button>
             </div>
             <div class="composer-meta">
-              <span id="status-line" class="composer-hint">Enter to send · Shift+Enter for a new line</span>
+              <span id="status-line" class="composer-hint">Enter to send · ⇧Enter new line</span>
               <span id="composer-model" class="composer-model" hidden></span>
               <select id="model-select" class="meta-select" title="Model for this chat. Switching mid-chat re-reads the history uncached, so pick before you start.">
                 <option value="">Default model</option>
@@ -96,6 +97,7 @@
                 <option value="plan" title="Claude plans and reads but changes nothing until you approve the plan">Plan mode</option>
                 <option value="bypassPermissions" title="Nothing asks. Use only in a folder you can afford to lose">Bypass (no prompts)</option>
               </select>
+              <button id="permission-rules" class="link-btn meta-link" type="button" title="See and change permission rules (allow, ask, deny)">Rules…</button>
             </div>
           </footer>
           <div id="menu" class="menu" role="menu" hidden></div>
@@ -131,25 +133,25 @@
         <div id="panel-resizer" class="resizer" role="separator" aria-orientation="vertical"
              aria-label="Resize info panel" tabindex="0" title="Drag to resize · double-click to reset"></div>
 
-        <aside id="panel" class="panel" aria-label="Session info">
+        <aside id="panel" class="panel" aria-label="Chat info">
           <div class="panel-section">
             <div class="panel-title">Environment</div>
             <div class="panel-row">
-              <span class="glyph">▣</span>
+              <span class="glyph"><svg class="icon icon-monitor" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h18v12H3z"/><path d="M8 20h8M12 16.5V20"/></svg></span>
               <span class="value">This computer</span>
               <span id="env-backend" class="trail"></span>
             </div>
             <div class="panel-row">
-              <span class="glyph">▤</span>
+              <span class="glyph"><svg class="icon icon-folder" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z"/></svg></span>
               <span id="env-project" class="value">—</span>
               <span id="env-parent" class="trail"></span>
             </div>
             <div class="panel-row dim">
-              <span class="glyph">⑂</span>
+              <span class="glyph"><svg class="icon icon-branch" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v11"/><path d="M4.5 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0"/><path d="M14.5 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0"/><path d="M17 9.5c0 4-10 2.5-10 5.5"/></svg></span>
               <span id="env-branch" class="value">—</span>
             </div>
             <div class="panel-row dim">
-              <span class="glyph">◎</span>
+              <span class="glyph"><svg class="icon icon-settings" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><path d="M14 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M6 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/></svg></span>
               <span id="env-model" class="value">—</span>
             </div>
           </div>
@@ -157,7 +159,7 @@
           <div class="panel-section">
             <div class="panel-title">
               <span>Context</span>
-              <button id="ctx-refresh" class="btn btn-ghost btn-sm" title="Recount context">↻</button>
+              <button id="ctx-refresh" class="btn btn-ghost btn-sm icon-only" title="Refresh" aria-label="Refresh context"><svg class="icon icon-refresh" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-4.2L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.5 4.2L20 15"/><path d="M20 20v-5h-5"/></svg></button>
             </div>
             <div class="ctx-head">
               <span id="ctx-pct" class="ctx-pct">—</span>
@@ -167,7 +169,19 @@
             <div id="ctx-list" class="ctx-list"></div>
             <div class="ctx-foot">
               <span id="ctx-until" class="muted small"></span>
-              <button id="compact-btn" class="btn btn-sm">Compact session</button>
+              <button id="compact-btn" class="btn btn-sm">Compact chat</button>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="panel-title"><span>Account</span></div>
+            <div class="panel-row">
+              <span class="glyph"><svg class="icon icon-key" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/></svg></span>
+              <span id="account-value" class="value">—</span>
+            </div>
+            <div id="plan-usage-box" hidden>
+              <div class="panel-subtitle">Plan usage</div>
+              <div id="plan-usage" class="plan-usage"></div>
             </div>
           </div>
 
@@ -177,6 +191,7 @@
               <span class="muted small" title="From Claude Code's own cost records for every chat on this computer (terminal and other apps too), plus this app's helper jobs. Estimates at list price: a gateway or cloud may bill differently.">estimated</span>
             </div>
             <div id="spend"></div>
+            <div class="panel-subtitle">Cost controls</div>
             <div class="cost-controls">
               <label class="cost-row" title="Compact long chats at this size. Every turn re-sends the whole history, so a smaller window costs less per turn.">
                 <span class="spend-label">Compact at</span>
@@ -189,7 +204,7 @@
                 </select>
               </label>
               <label class="cost-row" title="Model for subagents Claude starts, when their definition names none. A chat already on that model or cheaper keeps its own.">
-                <span class="spend-label">Subagents use</span>
+                <span class="spend-label">Subagent model</span>
                 <select id="subagent-select" class="meta-select">
                   <option value="auto" title="Haiku for lookups and searches, Sonnet for anything that needs judgement">Picked per task</option>
                   <option value="sonnet">Sonnet</option>
@@ -198,7 +213,7 @@
                 </select>
               </label>
               <label class="cost-row" title="A subagent starts with fresh context of its own, and its report lands in the chat too. Only when needed: Claude does focused work itself and delegates only large, separable work, or when you or a skill ask. Never: the subagent tool is off.">
-                <span class="spend-label">Use subagents</span>
+                <span class="spend-label">When to use subagents</span>
                 <select id="subagent-use-select" class="meta-select">
                   <option value="needed">Only when needed</option>
                   <option value="free">When Claude decides</option>
@@ -206,7 +221,7 @@
                 </select>
               </label>
               <label class="cost-row" title="Wait: the answer comes after every subagent has reported back (several still run side by side). Background: Claude may answer first and pick up their findings in later turns.">
-                <span class="spend-label">Subagents run</span>
+                <span class="spend-label">Wait for subagents</span>
                 <select id="subagents-wait-select" class="meta-select">
                   <option value="wait">Wait for results</option>
                   <option value="background">In the background</option>
@@ -220,14 +235,14 @@
                 </select>
               </label>
               <label class="cost-row" title="When you come back to a chat past 50k tokens after its cache expired (1 hour on a subscription, 5 minutes otherwise), offer to compact before sending.">
-                <span class="spend-label">Expired cache</span>
+                <span class="spend-label">After a long break</span>
                 <select id="cold-compact-select" class="meta-select">
                   <option value="on">Offer to compact</option>
                   <option value="off">Never</option>
                 </select>
               </label>
               <label class="cost-row" title="In a chat past 40k tokens, Sonnet checks whether your message starts a new piece of work, and if so offers a new chat. About $0.004 per check. After a push: offered for the next message without a check.">
-                <span class="spend-label">New task, new chat</span>
+                <span class="spend-label">Suggest new chats</span>
                 <select id="topic-check-select" class="meta-select">
                   <option value="on">Suggest it</option>
                   <option value="push">Suggest it, and after a push</option>
@@ -250,7 +265,7 @@
           <div class="panel-section">
             <div class="panel-title">
               <span>Connectors</span>
-              <button id="mcp-refresh" class="btn btn-ghost btn-sm" title="Re-check connectors">↻</button>
+              <button id="mcp-refresh" class="btn btn-ghost btn-sm icon-only" title="Refresh" aria-label="Refresh connectors"><svg class="icon icon-refresh" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-4.2L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.5 4.2L20 15"/><path d="M20 20v-5h-5"/></svg></button>
             </div>
             <div id="connectors"><div class="panel-empty">Start a chat to see connectors.</div></div>
           </div>
@@ -275,13 +290,12 @@
       </div>
 
       <footer id="statusline" class="statusline">
-        <span class="status-item"><span id="sl-dot" class="status-dot"></span><span id="sl-state">idle</span></span>
-        <span class="status-item"><span class="status-key">model</span><span id="sl-model">—</span></span>
-        <span class="status-item"><span class="status-key">ctx</span><span id="sl-meter" class="meter"><span class="meter-fill"></span></span><span id="sl-ctx">—</span></span>
-        <span class="status-item"><span class="status-key">tools</span><span id="sl-tools">—</span></span>
-        <span class="status-item"><span class="status-key">cost</span><span id="sl-cost">$0.0000</span></span>
-        <span id="sl-limit" class="status-item status-limit" hidden><span class="status-key">usage</span><span id="sl-limit-text"></span></span>
-        <span class="status-item grow"><span class="status-key">cwd</span><span id="sl-cwd">~</span></span>
+        <span class="status-item"><span id="sl-dot" class="status-dot"></span><span id="sl-state">Ready</span></span>
+        <span class="status-item"><span class="status-key">Model</span><span id="sl-model">—</span></span>
+        <span class="status-item"><span class="status-key">Context</span><span id="sl-meter" class="meter"><span class="meter-fill"></span></span><span id="sl-ctx">—</span></span>
+        <span class="status-item"><span class="status-key">Cost</span><span id="sl-cost">$0.00</span></span>
+        <span id="sl-limit" class="status-item status-limit" hidden><span class="status-key">Usage</span><span id="sl-limit-text"></span></span>
+        <span class="status-item grow"><span class="status-key">Folder</span><span id="sl-cwd">~</span></span>
         <span class="status-item"><span id="sl-branch"></span></span>
       </footer>
     </div>
@@ -293,6 +307,7 @@
     <script src="spend.js"></script>
     <script src="shortcuts.js"></script>
     <script src="format.js"></script>
+    <script src="icons.js"></script>
     <script src="core.js"></script>
     <script src="transcript.js"></script>
     <script src="selection.js"></script>
@@ -300,8 +315,11 @@
     <script src="sidebar.js"></script>
     <script src="providers.js"></script>
     <script src="panel.js"></script>
+    <script src="manage.js"></script>
+    <script src="permissions.js"></script>
     <script src="commands.js"></script>
     <script src="slash.js"></script>
+    <script src="views.js"></script>
     <script src="chat.js"></script>
     <script src="keymap.js"></script>
     <script src="boot.js"></script>

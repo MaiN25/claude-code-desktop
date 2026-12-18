@@ -108,7 +108,7 @@ function openShortcuts() {
         bridge.setShortcutRecording({ on: true });
       });
       const reset = node('button', 'btn btn-ghost btn-sm shortcut-reset');
-      reset.textContent = '↺';
+      reset.appendChild(icon('reset'));
       reset.title = `Back to the default (${Shortcuts.display(cmd.default, IS_MAC) || 'none'})`;
       reset.setAttribute('aria-label', `Reset ${cmd.label}`);
       reset.hidden = !(cmd.id in state.shortcuts);

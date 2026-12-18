@@ -1,7 +1,7 @@
 'use strict';
 /*
  * How numbers, sizes, times and counts read in the window: tokens as "1.2M",
- * money to the cent or tenth of a cent, "3h ago", "2 chats". Kept in one
+ * money to the cent, "3h ago", "2 chats". Kept in one
  * place so every panel says them the same way.
  *
  * No DOM, so it is testable under node, the same way markdown.js works.
@@ -42,8 +42,12 @@
     return new Date(ms).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
   }
 
-  /** Dollars: whole above $100, cents above $1, tenths of a cent below. */
-  const money = (usd) => (usd >= 100 ? `$${usd.toFixed(0)}` : usd >= 1 ? `$${usd.toFixed(2)}` : `$${usd.toFixed(3)}`);
+  /** Dollars everywhere the same way: two decimals and thousands separators, "$17,338.00". */
+  const money = (usd) => {
+    const n = typeof usd === 'number' && isFinite(usd) ? usd : 0;
+    const body = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return `${n < 0 ? '-' : ''}$${body}`;
+  };
 
   /** 'YYYY-MM-DD' in local time: the key a day's spend is stored under. */
   const dayKey = (d = new Date()) =>
@@ -59,8 +63,11 @@
     return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
   }
 
+  /** A countdown in seconds as "4:05": minutes, then two-digit seconds. */
+  const countdown = (secs) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+
   /** "1 chat", "3 chats": a count with its word, made plural by an s. */
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-  return { formatTokens, relativeTime, dayGroup, money, dayKey, bytes, formatDuration, plural };
+  return { DAY_MS, formatTokens, relativeTime, dayGroup, money, dayKey, bytes, formatDuration, countdown, plural };
 });

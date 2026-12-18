@@ -16,32 +16,38 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  /** In menu order. `group` is the heading in the settings sheet. */
+  /**
+   * In menu order. `group` is the heading in the settings sheet. `dialog`
+   * marks a command that opens a sheet or dialog: the menu adds "…" to it.
+   * Menu items and tooltips take their wording from `label`.
+   */
   const COMMANDS = [
     { id: 'new-chat', label: 'New chat', group: 'Chats', default: 'CmdOrCtrl+N' },
-    { id: 'pick-folder', label: 'Open folder', group: 'Chats', default: 'CmdOrCtrl+O' },
-    { id: 'interrupt', label: 'Stop the reply', group: 'Chats', default: 'CmdOrCtrl+.' },
-    { id: 'compact', label: 'Compact the chat', group: 'Chats', default: '' },
-    { id: 'focus-input', label: 'Go to the message box', group: 'Chats', default: '' },
+    { id: 'pick-folder', label: 'Open folder', dialog: true, group: 'Chats', default: 'CmdOrCtrl+O' },
+    { id: 'interrupt', label: 'Stop reply', group: 'Chats', default: 'CmdOrCtrl+.' },
+    { id: 'compact', label: 'Compact chat', group: 'Chats', default: '' },
+    { id: 'focus-input', label: 'Go to message box', group: 'Chats', default: '' },
     { id: 'search-chats', label: 'Search chats', group: 'Chats', default: 'CmdOrCtrl+K' },
-    { id: 'toggle-sidebar', label: 'Show or hide the sidebar', group: 'View', default: 'CmdOrCtrl+B' },
+    { id: 'toggle-sidebar', label: 'Show or hide sidebar', group: 'View', default: 'CmdOrCtrl+B' },
     { id: 'toggle-panel', label: 'Show or hide the info panel', group: 'View', default: 'CmdOrCtrl+I' },
     { id: 'toggle-theme', label: 'Switch dark and light', group: 'View', default: 'CmdOrCtrl+Shift+L' },
-    { id: 'follow-system-theme', label: 'Follow the system appearance', group: 'View', default: '' },
+    { id: 'follow-system-theme', label: 'Follow system appearance', group: 'View', default: '' },
     { id: 'mode-recent', label: 'Sidebar: Recent', group: 'Sidebar', default: 'CmdOrCtrl+1' },
-    { id: 'mode-project', label: 'Sidebar: By project', group: 'Sidebar', default: 'CmdOrCtrl+2' },
+    { id: 'mode-project', label: 'Sidebar: Folders', group: 'Sidebar', default: 'CmdOrCtrl+2' },
     { id: 'mode-group', label: 'Sidebar: Groups', group: 'Sidebar', default: 'CmdOrCtrl+3' },
-    { id: 'collapse-sidebar', label: 'Collapse all in the sidebar', group: 'Sidebar', default: 'Alt+CmdOrCtrl+Left' },
+    { id: 'collapse-sidebar', label: 'Collapse all in sidebar', group: 'Sidebar', default: 'Alt+CmdOrCtrl+Left' },
     { id: 'expand-groups', label: 'Expand all groups', group: 'Sidebar', default: 'Alt+CmdOrCtrl+Right' },
     { id: 'show-archived', label: 'Show archived chats', group: 'Sidebar', default: 'CmdOrCtrl+Shift+A' },
     { id: 'collapse-steps', label: 'Collapse all steps', group: 'Transcript', default: 'Alt+CmdOrCtrl+[' },
     { id: 'expand-steps', label: 'Expand all steps', group: 'Transcript', default: 'Alt+CmdOrCtrl+]' },
-    { id: 'review-stale', label: 'Review inactive chats', group: 'Tidy up', default: '' },
-    { id: 'compress-archived', label: 'Compress archived chats', group: 'Tidy up', default: '' },
-    { id: 'worktrees', label: 'Clean up worktrees', group: 'Tidy up', default: '' },
-    { id: 'providers', label: 'Providers', group: 'App', default: 'CmdOrCtrl+,' },
+    { id: 'review-stale', label: 'Tidy up idle chats', dialog: true, group: 'Tidy up', default: '' },
+    { id: 'compress-archived', label: 'Compress archived chats', dialog: true, group: 'Tidy up', default: '' },
+    { id: 'worktrees', label: 'Clean up worktrees', dialog: true, group: 'Tidy up', default: '' },
+    { id: 'providers', label: 'Providers', dialog: true, group: 'App', default: 'CmdOrCtrl+,' },
     { id: 'sync-setup', label: 'Sync setup to all providers', group: 'App', default: '' },
-    { id: 'shortcuts', label: 'Keyboard shortcuts', group: 'App', default: 'CmdOrCtrl+/' },
+    { id: 'manage-config', label: 'Connectors and plugins', dialog: true, group: 'App', default: '' },
+    { id: 'permissions', label: 'Permissions', dialog: true, group: 'App', default: '' },
+    { id: 'shortcuts', label: 'Keyboard shortcuts', dialog: true, group: 'App', default: 'CmdOrCtrl+/' },
   ];
   const BY_ID = new Map(COMMANDS.map((c) => [c.id, c]));
 
@@ -265,5 +271,11 @@
     return next;
   }
 
-  return { COMMANDS, normalize, canonical, usable, reservedBy, keyOfCode, fromEvent, display, sanitizeOverrides, effective, assign, reset };
+  /** The menu's wording for a command: its label, plus "…" when it opens a dialog; no "Sidebar: " prefix. */
+  function menuLabel(id) {
+    const c = BY_ID.get(id);
+    return c ? c.label.replace(/^Sidebar: /, '') + (c.dialog ? '…' : '') : id;
+  }
+
+  return { COMMANDS, menuLabel, normalize, canonical, usable, reservedBy, keyOfCode, fromEvent, display, sanitizeOverrides, effective, assign, reset };
 });
