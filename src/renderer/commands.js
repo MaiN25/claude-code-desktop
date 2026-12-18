@@ -150,5 +150,5 @@
     return command ? { ...command, args: parsed.args } : null;
   }
 
-  return { APP_COMMANDS, oneLine, groupCommands, mergeCommands, slashQuery, matchCommands, complete, parseSlash, appCommandFor };
+  return { APP_COMMANDS, groupCommands, mergeCommands, slashQuery, matchCommands, complete, parseSlash, appCommandFor };
 });

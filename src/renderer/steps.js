@@ -170,5 +170,5 @@
     return null;
   }
 
-  return { toolVerb, stepCategory, summarizeSteps, outlineSteps, applyPlanTool };
+  return { toolVerb, summarizeSteps, outlineSteps, applyPlanTool };
 });

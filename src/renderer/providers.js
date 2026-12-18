@@ -399,7 +399,6 @@ function providerFormActions(form, draft, { isNew, secret, onSaved, rerender }) 
       ...(secret.clear ? { secret: '' } : secret.value ? { secret: secret.value } : {}),
     };
     delete payload.hasStoredSecret;
-    delete payload.shareConnectors;
     const r = await bridge.saveProvider(payload);
     if (!r.ok) return (error.textContent = `${r.error}${r.remedy ? ' ' + r.remedy : ''}`);
     await onSaved(r.id);

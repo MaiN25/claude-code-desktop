@@ -251,5 +251,5 @@
     return { groups, added, toppedUp };
   }
 
-  return { byId, childGroups, inSubtree, groupPath, subgroupsOf, subtreeKeys, groupTargets, normalizeGroups, NO_FOLDER, projectRows, isClaimed, mergeDesktopGroups };
+  return { byId, childGroups, inSubtree, groupPath, subtreeKeys, groupTargets, normalizeGroups, NO_FOLDER, projectRows, isClaimed, mergeDesktopGroups };
 });

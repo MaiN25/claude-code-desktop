@@ -316,5 +316,5 @@
     return parts.length ? parts.join(' · ') : null;
   }
 
-  return { WEIGHT, splitCost, addToDay, mergeDays, tokensOf, cacheTtlMs, cacheExpired, fromRecords, helpersOnly, contextNumbers, limitLabel, windowLabel, resetText, limitLevel, limitSummary, planLimits, mergePlanLimits, planName, providerName, accountText };
+  return { splitCost, addToDay, mergeDays, cacheExpired, fromRecords, helpersOnly, contextNumbers, limitLabel, windowLabel, resetText, limitLevel, limitSummary, planLimits, mergePlanLimits, planName, accountText };
 });
