@@ -146,13 +146,7 @@ function permFileErrors(res) {
 /** The provider picker and the refresh button. */
 function permTargetBar(targets, target) {
   const top = node('div', 'manage-top');
-  const pick = node('select', 'input');
-  for (const t of targets) {
-    const o = node('option');
-    o.value = t.id;
-    o.textContent = t.isDefault && t.id !== '~' ? `${t.label} (uses ~/.claude)` : t.label;
-    pick.appendChild(o);
-  }
+  const pick = manageTargetPicker(targets);
   pick.value = target.id;
   const reload = node('button', 'btn btn-sm');
   reload.type = 'button';
