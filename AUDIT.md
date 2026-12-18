@@ -121,8 +121,10 @@ Design rules. Every sub-agent is a one-shot SDK `query()` with:
 
 Use one only for narrow, read-heavy jobs with a small result. Never for edits to files the main chat is touching.
 
-| # | Feature | Sub-agent | Time |
-|---|---|---|---|
-| S1 | Chat titles and sidebar summaries | Haiku, no tools, first few messages as input | 1–2 h |
-| S2 | "Review this diff" button on edit cards | Sonnet, Read/Grep/Glob only; posts a short review into the chat | 2 h |
-| S3 | Full-text search across past chats | Haiku, Read/Grep over transcripts; returns matches so they never load into the main chat | 3 h |
+| # | Feature | Sub-agent | Time | Status |
+|---|---|---|---|---|
+| S1 | Chat titles and sidebar summaries | Haiku, no tools, first few messages as input | 1–2 h | Done: `titleChat` in `src/main/subagents.js`, `notes.js` |
+| S2 | "Review this diff" button on edit cards | Sonnet, Read/Grep/Glob only; posts a short review into the chat | 2 h | Done: `reviewDiff` in `src/main/subagents.js`, `transcript-tools.js` |
+| S3 | Full-text search across past chats | Haiku, Read/Grep over transcripts; returns matches so they never load into the main chat | 3 h | Done: `rankSearch` in `src/main/subagents.js`, `session-search.js`, `sidebar.js` |
+
+Status checked 2026-12-18: all three are built and wired. No unit test calls their model jobs, and they have not been exercised in the running app.
