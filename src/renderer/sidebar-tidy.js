@@ -196,7 +196,7 @@ function openTidyUp() {
   const list = node('div', 'wt-list');
   const section = (label, sessions, defaultAction) =>
     renderTidySection(list, { label, sessions, defaultAction, choice, onChange: update });
-  section('Archived in Claude Desktop', fromDesktop, 'archive');
+  section('Archived in this app', fromDesktop, 'archive');
   for (const [label, sessions] of staleByBucket(stale)) section(label, sessions, 'keep');
   sheet.appendChild(list);
   update();

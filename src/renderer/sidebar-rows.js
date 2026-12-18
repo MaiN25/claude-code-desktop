@@ -25,11 +25,12 @@ let sidebarChromeDone = false;
 function setupSidebarChrome() {
   if (sidebarChromeDone) return;
   sidebarChromeDone = true;
+  setupListKeys(dom.sessionList);
   const put = (id, name, size) => {
     const target = el(id);
     if (target) target.replaceChildren(icon(name, { size }));
   };
-  put('new-group', 'folder-plus', 15);
+  put('new-group', 'tag', 15);
   put('refresh-sessions', 'refresh', 14);
   const plus = document.querySelector('#new-chat .nav-glyph');
   if (plus) plus.replaceChildren(icon('plus', { size: 16 }));
@@ -157,10 +158,10 @@ function renderSessionNode(session, container, { showProject = true, nest = true
 
   const row = node('div', 'session-row');
   const caret = node('button', `session-caret${children.length ? '' : ' leaf'}${children.length && !collapsed ? ' open' : ''}`, children.length ? CARET_SVG : '');
+  caret.tabIndex = -1;
   if (children.length) {
     setBranchCaret(caret, collapsed);
   } else {
-    caret.tabIndex = -1;
     caret.setAttribute('aria-hidden', 'true');
   }
 
@@ -196,6 +197,9 @@ function attachMenu(row, getItems, title = 'Options') {
   button.appendChild(icon('more', { size: 16 }));
   button.title = title;
   button.setAttribute('aria-label', title);
+  // Not a Tab stop of its own: the list is one (see rovingList); the menu opens
+  // from the keyboard with the context-menu key on the row.
+  button.tabIndex = -1;
   button.addEventListener('click', (e) => {
     e.stopPropagation();
     openMenu(button, getItems());
@@ -248,7 +252,7 @@ function setOpen(key, open) {
 }
 
 /** The clickable part of a tree row: caret, name, suffix, last activity, count. */
-function treeRowButton({ label, suffix, count, when, title }) {
+function treeRowButton({ label, suffix, count, when, title, open }) {
   const button = node('button', 'browse-main');
   button.appendChild(node('span', 'browse-caret', CARET_SVG));
   const text = node('span', 'browse-label');
@@ -271,6 +275,7 @@ function treeRowButton({ label, suffix, count, when, title }) {
     button.appendChild(badge);
   }
   if (title) button.title = title;
+  button.setAttribute('aria-expanded', String(Boolean(open)));
   return button;
 }
 
@@ -285,7 +290,7 @@ function treeRow(container, { label, suffix = null, count = null, when = null, o
   const open = isOpen(openKey);
   if (open) wrap.classList.add('open');
 
-  row.appendChild(treeRowButton({ label, suffix, count, when, title }));
+  row.appendChild(treeRowButton({ label, suffix, count, when, title, open }));
   if (onMenu) row.appendChild(attachMenu(row, onMenu));
 
   const body = node('div', 'tree-body');
@@ -305,6 +310,7 @@ function treeRow(container, { label, suffix = null, count = null, when = null, o
     }
     body.hidden = !nowOpen;
     wrap.classList.toggle('open', nowOpen);
+    row.querySelector('.browse-main')?.setAttribute('aria-expanded', String(nowOpen));
     setOpen(openKey, nowOpen);
   });
 
@@ -331,4 +337,57 @@ function renderLimited(into, sessions, draw) {
     more.replaceWith(frag);
   });
   into.appendChild(more);
+}
+
+/* ------------------------ one Tab stop for the list ------------------------ */
+
+/** What the arrow keys move between: chats, folder and group rows, "Show more", search hits. */
+const LIST_STOPS = '.session-item, .browse-main, .show-more, .search-hit';
+
+/** The stops that are on screen (not inside a closed row), in order. */
+const visibleStops = (list) => [...list.querySelectorAll(LIST_STOPS)].filter((b) => b.offsetParent !== null);
+
+/** Make `target` the list's one Tab stop. */
+function setListStop(list, target) {
+  for (const b of list.querySelectorAll(LIST_STOPS)) b.tabIndex = b === target ? 0 : -1;
+}
+
+/** After each render: the open chat is the Tab stop, else the first row. */
+function resetListStops(list) {
+  const stops = visibleStops(list);
+  setListStop(list, stops.find((b) => b.classList.contains('active')) || stops[0] || null);
+}
+
+/**
+ * Roving tabindex: Tab enters the chat list once and leaves it once, and
+ * ArrowUp/Down/Home/End move inside. ArrowRight/Left open and close a chat's
+ * branches or a folder or group row. Wired once; renders call resetListStops.
+ */
+function setupListKeys(list) {
+  list.addEventListener('focusin', (e) => {
+    if (e.target.matches?.(LIST_STOPS)) setListStop(list, e.target);
+  });
+  list.addEventListener('keydown', (e) => {
+    const current = e.target.closest?.(LIST_STOPS);
+    if (!current || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const stops = visibleStops(list);
+    const at = stops.indexOf(current);
+    let next = null;
+    if (e.key === 'ArrowDown') next = stops[Math.min(stops.length - 1, at + 1)];
+    else if (e.key === 'ArrowUp') next = stops[Math.max(0, at - 1)];
+    else if (e.key === 'Home') next = stops[0];
+    else if (e.key === 'End') next = stops[stops.length - 1];
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      const wantOpen = e.key === 'ArrowRight';
+      const toggle = current.classList.contains('browse-main') ? current : current.closest('.session-row')?.querySelector('.session-caret');
+      if (toggle?.getAttribute('aria-expanded') === String(!wantOpen)) {
+        e.preventDefault();
+        toggle.click();
+      }
+      return;
+    }
+    else return;
+    e.preventDefault();
+    if (next) next.focus();
+  });
 }
